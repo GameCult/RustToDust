@@ -882,6 +882,8 @@ namespace RustToDust.Core
                 }
                 SionFloodlights = new SionFloodlightDestructionState(
                     SionFloodlightCatalog.CreateSionDefault(Terrain, SionMap.Streets));
+                SionCuratedProps = new SionCuratedPropDestructionState(
+                    SionCuratedPropCatalog.LoadOrCreateForSion(SionMap));
                 ScarLedger = new ArenaScarLedger(SionMap.AssetFingerprint);
                 ArenaCoverBoxes = Array.Empty<ArenaBoxSpec>();
                 DesertOutposts = Array.Empty<DesertOutpostSpec>();
@@ -1132,6 +1134,7 @@ namespace RustToDust.Core
         public SionCityDestructionState? SionCity { get; }
         public SionTreeDestructionState? SionTrees { get; }
         public SionFloodlightDestructionState? SionFloodlights { get; }
+        public SionCuratedPropDestructionState? SionCuratedProps { get; }
         public List<ContenderState> Contenders { get; } = new();
 
         public void ApplyPersistentScars(ArenaScarLedgerSnapshot snapshot)
@@ -1141,6 +1144,7 @@ namespace RustToDust.Core
             SionCity?.ApplyScarEntries(ScarLedger.Buildings.Values);
             SionTrees?.ApplyScarEntries(ScarLedger.Trees.Values);
             SionFloodlights?.ApplyScarEntries(ScarLedger.Floodlights.Values);
+            SionCuratedProps?.ApplyScarEntries(ScarLedger.CuratedProps.Values);
             if (Nav is not null)
             {
                 var terrainScars = ScarLedger.Terrain;
@@ -1219,6 +1223,19 @@ namespace RustToDust.Core
             return true;
         }
 
+        public bool ApplyCuratedPropState(ushort propId, CuratedPropState state, bool recordInLedger = true)
+        {
+            if (SionCuratedProps is null || !SionCuratedProps.SetState(propId, state))
+            {
+                return false;
+            }
+            if (recordInLedger)
+            {
+                ScarLedger.RecordCuratedPropState(propId, (byte)state);
+            }
+            return true;
+        }
+
         public void ApplyTerrainStamp(TerrainStampEvent stamp, bool recordInLedger = true)
         {
             switch ((TerrainStampKind)stamp.Kind)
@@ -1254,6 +1271,7 @@ namespace RustToDust.Core
             SionCity?.RepairAll();
             SionTrees?.RepairAll();
             SionFloodlights?.RepairAll();
+            SionCuratedProps?.RepairAll();
             ScarLedger.Clear();
             Occupancy?.Refresh(this);
             Nav?.MarkAllDirty();

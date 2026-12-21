@@ -396,8 +396,8 @@ namespace RustToDust.Tests
         [Fact]
         public void WireProtocolV12_MessagePackRoundTripsEvents_ZeroCorePvsBloat_AndPeerOnlyDelivery()
         {
-            Assert.Equal((ushort)13, ServerMatchHost.ProtocolVersion);
-            Assert.Equal(13, new DirectoryHeartbeatRequest().ProtocolVersion);
+            Assert.Equal((ushort)14, ServerMatchHost.ProtocolVersion);
+            Assert.Equal(14, new DirectoryHeartbeatRequest().ProtocolVersion);
 
             // 1. CorePvs zero-byte invariance
             var cleanState = new MatchState(seed: 3823, ArenaMapKind.Desert, skipInitialDrop: true);

@@ -1,0 +1,1679 @@
+{
+  "version": 1,
+  "bounds": {
+    "chateaux_alley/chateaux_alley_drain_manhole.glb": {
+      "minY": -0.14,
+      "maxY": 0.025,
+      "hx": 0.44,
+      "hz": 0.44
+    },
+    "chateaux_alley/chateaux_alley_garage_cellar_door.glb": {
+      "minY": -0.4,
+      "maxY": 2.8,
+      "hx": 1.25,
+      "hz": 0.5
+    },
+    "chateaux_alley/chateaux_alley_granite_bollard.glb": {
+      "minY": -0.3,
+      "maxY": 0.92,
+      "hx": 0.188,
+      "hz": 0.17
+    },
+    "chateaux_alley/chateaux_alley_iron_balustrade.glb": {
+      "minY": -0.08,
+      "maxY": 1.08,
+      "hx": 1.268,
+      "hz": 0.044
+    },
+    "chateaux_alley/chateaux_alley_stair_flight.glb": {
+      "minY": -0.8,
+      "maxY": 2.1,
+      "hx": 1.38,
+      "hz": 2.62
+    },
+    "chateaux_alley/chateaux_alley_wall_lantern.glb": {
+      "minY": -0.235,
+      "maxY": 0.8648,
+      "hx": 0.1915,
+      "hz": 0.9459
+    },
+    "chateaux_alley/chateaux_alley_wall_pier.glb": {
+      "minY": -0.8,
+      "maxY": 2.28,
+      "hx": 0.385,
+      "hz": 0.385
+    },
+    "chateaux_alley/chateaux_alley_wall_plaster_bay.glb": {
+      "minY": -0.8,
+      "maxY": 2.12,
+      "hx": 1.5,
+      "hz": 0.575
+    },
+    "chateaux_alley/chateaux_alley_wall_rubble_stepped.glb": {
+      "minY": -0.8,
+      "maxY": 2.52,
+      "hx": 1.5,
+      "hz": 0.575
+    },
+    "civic_plaza/civic_plaza_cafe_parasol.glb": {
+      "minY": 0.0,
+      "maxY": 2.75,
+      "hx": 1.4043,
+      "hz": 1.4043
+    },
+    "civic_plaza/civic_plaza_cafe_set.glb": {
+      "minY": -0.0062,
+      "maxY": 0.8055,
+      "hx": 0.8534,
+      "hz": 0.365
+    },
+    "civic_plaza/civic_plaza_crosswalk_bollard.glb": {
+      "minY": -0.03,
+      "maxY": 0.908,
+      "hx": 0.088,
+      "hz": 0.088
+    },
+    "civic_plaza/civic_plaza_curved_bench.glb": {
+      "minY": -0.02,
+      "maxY": 0.5689,
+      "hx": 1.261,
+      "hz": 0.4031
+    },
+    "civic_plaza/civic_plaza_market_canopy.glb": {
+      "minY": 0.0,
+      "maxY": 3.17,
+      "hx": 1.525,
+      "hz": 1.525
+    },
+    "civic_plaza/civic_plaza_planter_box.glb": {
+      "minY": 0.0,
+      "maxY": 0.92,
+      "hx": 0.495,
+      "hz": 0.255
+    },
+    "civic_plaza/civic_plaza_smartshuttle_totem.glb": {
+      "minY": -0.02,
+      "maxY": 2.075,
+      "hx": 0.37,
+      "hz": 0.13
+    },
+    "civic_plaza/civic_plaza_street_bin.glb": {
+      "minY": -0.02,
+      "maxY": 1.03,
+      "hx": 0.215,
+      "hz": 0.2096
+    },
+    "civic_plaza/civic_plaza_streetlamp_goblet.glb": {
+      "minY": -0.04,
+      "maxY": 4.415,
+      "hx": 0.184,
+      "hz": 0.184
+    },
+    "civic_plaza/civic_plaza_theatres_fountain.glb": {
+      "minY": -0.12,
+      "maxY": 1.358,
+      "hx": 1.9401,
+      "hz": 1.9401
+    },
+    "civic_plaza/civic_plaza_wall_lamp_bracket.glb": {
+      "minY": -0.45,
+      "maxY": 0.2678,
+      "hx": 0.1862,
+      "hz": 0.935
+    },
+    "civic_plaza/civic_plaza_water_jet_basin.glb": {
+      "minY": -0.1,
+      "maxY": 0.494,
+      "hx": 1.48,
+      "hz": 1.48
+    },
+    "landmarks/cathedral/cathedral_notre_dame.glb": {
+      "minY": -3.8,
+      "maxY": 49.62,
+      "hx": 36.4,
+      "hz": 25.19
+    },
+    "landmarks/gare_cff/gare_cff_platform_canopy_1.glb": {
+      "minY": -2.7,
+      "maxY": 5.12,
+      "hx": 133.4024,
+      "hz": 45.2966
+    },
+    "landmarks/gare_cff/gare_cff_platform_canopy_island.glb": {
+      "minY": -2.9,
+      "maxY": 5.16,
+      "hx": 134.003,
+      "hz": 60.2616
+    },
+    "landmarks/gare_cff/gare_cff_station_hall.glb": {
+      "minY": -2.4,
+      "maxY": 15.73,
+      "hx": 54.4829,
+      "hz": 21.3884
+    },
+    "landmarks/hotel_de_ville/hotel_de_ville_sion.glb": {
+      "minY": -7.2,
+      "maxY": 31.55,
+      "hx": 11.5927,
+      "hz": 11.3186
+    },
+    "landmarks/hotel_de_ville/tour_des_sorciers.glb": {
+      "minY": -12.0,
+      "maxY": 17.08,
+      "hx": 5.0119,
+      "hz": 4.2793
+    },
+    "landmarks/oldtown_churches/oldtown_jesuites_church.glb": {
+      "minY": -20.5,
+      "maxY": 42.37,
+      "hx": 27.8272,
+      "hz": 37.7175
+    },
+    "landmarks/oldtown_churches/oldtown_saint_theodule.glb": {
+      "minY": -4.2,
+      "maxY": 32.15,
+      "hx": 22.3654,
+      "hz": 14.9364
+    },
+    "landmarks/oldtown_patrician/la_grenette_sion.glb": {
+      "minY": -3.35,
+      "maxY": 21.3,
+      "hx": 7.7209,
+      "hz": 11.9359
+    },
+    "landmarks/oldtown_patrician/maison_supersaxo.glb": {
+      "minY": -3.45,
+      "maxY": 19.85,
+      "hx": 14.42,
+      "hz": 11.05
+    },
+    "landmarks/stade_tourbillon/stade_pitch_and_field.glb": {
+      "minY": -2.25,
+      "maxY": 2.91,
+      "hx": 76.6678,
+      "hz": 71.4919
+    },
+    "landmarks/stade_tourbillon/stade_tribune_est.glb": {
+      "minY": -2.25,
+      "maxY": 22.8798,
+      "hx": 93.1734,
+      "hz": 78.678
+    },
+    "landmarks/stade_tourbillon/stade_tribune_nord.glb": {
+      "minY": -2.25,
+      "maxY": 15.6341,
+      "hx": 81.8066,
+      "hz": 82.8446
+    },
+    "landmarks/stade_tourbillon/stade_tribune_ouest.glb": {
+      "minY": -2.25,
+      "maxY": 14.94,
+      "hx": 94.6784,
+      "hz": 79.6654
+    },
+    "landmarks/stade_tourbillon/stade_tribune_sud.glb": {
+      "minY": -2.25,
+      "maxY": 15.5325,
+      "hx": 82.2056,
+      "hz": 85.6303
+    },
+    "landmarks/tourbillon/tourbillon_chapel.glb": {
+      "minY": -4.6053,
+      "maxY": 19.85,
+      "hx": 9.3121,
+      "hz": 5.8394
+    },
+    "landmarks/tourbillon/tourbillon_gatehouse.glb": {
+      "minY": -8.6055,
+      "maxY": 14.3417,
+      "hx": 5.2101,
+      "hz": 11.2373
+    },
+    "landmarks/tourbillon/tourbillon_keep_donjon.glb": {
+      "minY": -24.0,
+      "maxY": 21.3687,
+      "hx": 22.4536,
+      "hz": 24.9914
+    },
+    "landmarks/tourbillon/tourbillon_rampart_east.glb": {
+      "minY": -14.2287,
+      "maxY": 19.85,
+      "hx": 23.3032,
+      "hz": 30.0117
+    },
+    "landmarks/tourbillon/tourbillon_rampart_west.glb": {
+      "minY": -19.0333,
+      "maxY": 19.21,
+      "hx": 24.3819,
+      "hz": 23.6471
+    },
+    "landmarks/valere/valere_basilica_church.glb": {
+      "minY": -20.0,
+      "maxY": 24.91,
+      "hx": 23.9,
+      "hz": 10.95
+    },
+    "landmarks/valere/valere_bell_tower.glb": {
+      "minY": -20.0,
+      "maxY": 34.4,
+      "hx": 6.0,
+      "hz": 6.0
+    },
+    "landmarks/valere/valere_canon_wing.glb": {
+      "minY": -15.5,
+      "maxY": 15.92,
+      "hx": 11.55,
+      "hz": 6.05
+    },
+    "landmarks/valere/valere_courtyard_details.glb": {
+      "minY": -9.1279,
+      "maxY": 4.05,
+      "hx": 32.5975,
+      "hz": 15.3991
+    },
+    "landmarks/valere/valere_curtain_bastion.glb": {
+      "minY": -47.0368,
+      "maxY": 17.7996,
+      "hx": 75.2,
+      "hz": 51.2418
+    },
+    "landmarks/valere/valere_gatehouse_portal.glb": {
+      "minY": -12.0,
+      "maxY": 9.52,
+      "hx": 6.8,
+      "hz": 5.5
+    },
+    "landmarks/valere_ramparts/valere_majorie_south_hall.glb": {
+      "minY": -6.1655,
+      "maxY": 21.28,
+      "hx": 15.4267,
+      "hz": 12.4188
+    },
+    "landmarks/valere_ramparts/valere_rampart_ridge_east.glb": {
+      "minY": -12.6481,
+      "maxY": 24.0052,
+      "hx": 54.4421,
+      "hz": 36.226
+    },
+    "landmarks/valere_ramparts/valere_rampart_ridge_west.glb": {
+      "minY": -18.2567,
+      "maxY": 18.8104,
+      "hx": 25.8685,
+      "hz": 23.6737
+    },
+    "landmarks/valere_ramparts/valere_rampart_sw.glb": {
+      "minY": -22.4326,
+      "maxY": 27.325,
+      "hx": 43.8715,
+      "hz": 33.9025
+    },
+    "landmarks/valere_ramparts/valere_terrace_north.glb": {
+      "minY": -7.3722,
+      "maxY": 21.3,
+      "hx": 31.3914,
+      "hz": 13.5342
+    },
+    "modern_commercial/modern_commercial_corner_chamfer_loggia.glb": {
+      "minY": 0.0,
+      "maxY": 3.1,
+      "hx": 1.27,
+      "hz": 1.18
+    },
+    "modern_commercial/modern_commercial_ground_arcade_glass.glb": {
+      "minY": -1.2,
+      "maxY": 3.1,
+      "hx": 1.25,
+      "hz": 1.116
+    },
+    "modern_commercial/modern_commercial_roof_parapet_louver.glb": {
+      "minY": 0.0,
+      "maxY": 0.75,
+      "hx": 1.25,
+      "hz": 0.45
+    },
+    "modern_commercial/modern_commercial_wall_balcony_curved.glb": {
+      "minY": 0.0,
+      "maxY": 3.1,
+      "hx": 1.258,
+      "hz": 0.916
+    },
+    "modern_commercial/modern_commercial_wall_curtain_glass.glb": {
+      "minY": 0.0,
+      "maxY": 3.1,
+      "hx": 1.25,
+      "hz": 0.45
+    },
+    "modern_commercial/modern_commercial_wall_precast_grid.glb": {
+      "minY": 0.0,
+      "maxY": 3.1,
+      "hx": 1.25,
+      "hz": 0.45
+    },
+    "oldtown_expansion/oldtown_heritage_eave_timber_bracket.glb": {
+      "minY": 0.0,
+      "maxY": 0.92,
+      "hx": 1.25,
+      "hz": 1.123
+    },
+    "oldtown_expansion/oldtown_heritage_ground_arcade_colonnade.glb": {
+      "minY": -1.2,
+      "maxY": 3.1,
+      "hx": 2.5,
+      "hz": 2.25
+    },
+    "oldtown_expansion/oldtown_heritage_ground_rusticated_arch.glb": {
+      "minY": -1.2,
+      "maxY": 3.1,
+      "hx": 1.25,
+      "hz": 0.45
+    },
+    "oldtown_expansion/oldtown_heritage_roof_chimney_valais.glb": {
+      "minY": -0.8,
+      "maxY": 2.196,
+      "hx": 0.518,
+      "hz": 0.38
+    },
+    "oldtown_expansion/oldtown_heritage_roof_dormer_lucarne.glb": {
+      "minY": -0.3,
+      "maxY": 2.355,
+      "hx": 0.85,
+      "hz": 1.6
+    },
+    "oldtown_expansion/oldtown_heritage_wall_juliette_balcony.glb": {
+      "minY": 0.0,
+      "maxY": 3.1,
+      "hx": 1.25,
+      "hz": 0.45
+    },
+    "oldtown_heritage/oldtown_heritage_corner_pilaster.glb": {
+      "minY": 0.0,
+      "maxY": 3.1,
+      "hx": 0.25,
+      "hz": 0.45
+    },
+    "oldtown_heritage/oldtown_heritage_cornice_eave.glb": {
+      "minY": 0.0,
+      "maxY": 0.75,
+      "hx": 1.25,
+      "hz": 0.71
+    },
+    "oldtown_heritage/oldtown_heritage_ground_arch_no_awning.glb": {
+      "minY": -1.2,
+      "maxY": 3.1,
+      "hx": 1.25,
+      "hz": 0.45
+    },
+    "oldtown_heritage/oldtown_heritage_ground_shop.glb": {
+      "minY": -1.2,
+      "maxY": 3.1,
+      "hx": 1.25,
+      "hz": 0.886
+    },
+    "oldtown_heritage/oldtown_heritage_wall_balcony.glb": {
+      "minY": 0.0,
+      "maxY": 3.1,
+      "hx": 1.25,
+      "hz": 0.5
+    },
+    "oldtown_heritage/oldtown_heritage_wall_solid.glb": {
+      "minY": 0.0,
+      "maxY": 3.1,
+      "hx": 1.25,
+      "hz": 0.45
+    },
+    "oldtown_heritage/oldtown_heritage_wall_window_a.glb": {
+      "minY": 0.0,
+      "maxY": 3.1,
+      "hx": 1.25,
+      "hz": 0.45
+    },
+    "oldtown_heritage/oldtown_heritage_wall_window_b.glb": {
+      "minY": 0.0,
+      "maxY": 3.1,
+      "hx": 1.25,
+      "hz": 0.45
+    },
+    "props/avenue_de_france/france_boulevard_planter_bollard.glb": {
+      "minY": -0.14,
+      "maxY": 2.7122,
+      "hx": 1.035,
+      "hz": 0.675
+    },
+    "props/avenue_de_france/france_directional_sign_blue.glb": {
+      "minY": -0.14,
+      "maxY": 2.83,
+      "hx": 1.48,
+      "hz": 0.285
+    },
+    "props/avenue_de_france/france_roundabout_island.glb": {
+      "minY": -0.35,
+      "maxY": 4.632,
+      "hx": 5.58,
+      "hz": 5.58
+    },
+    "props/avenue_de_france/france_traffic_signal_cantilever.glb": {
+      "minY": -0.14,
+      "maxY": 5.82,
+      "hx": 4.026,
+      "hz": 0.375
+    },
+    "props/avenue_de_france/france_transit_map_vitrine.glb": {
+      "minY": -0.14,
+      "maxY": 2.408,
+      "hx": 1.732,
+      "hz": 0.4285
+    },
+    "props/avenue_de_la_gare/gare_bike_rack_and_bollard.glb": {
+      "minY": -0.04,
+      "maxY": 0.918,
+      "hx": 1.84,
+      "hz": 0.45
+    },
+    "props/avenue_de_la_gare/gare_hiking_fingerpost.glb": {
+      "minY": -0.04,
+      "maxY": 3.195,
+      "hx": 0.7572,
+      "hz": 0.7448
+    },
+    "props/avenue_de_la_gare/gare_level_crossing_and_prail.glb": {
+      "minY": -0.04,
+      "maxY": 3.085,
+      "hx": 0.9561,
+      "hz": 0.1689
+    },
+    "props/avenue_de_la_gare/gare_rail_buffer_and_cabinet.glb": {
+      "minY": -0.05,
+      "maxY": 1.8225,
+      "hx": 1.94,
+      "hz": 1.375
+    },
+    "props/avenue_de_la_gare/gare_sbb_bus_shelter.glb": {
+      "minY": -0.06,
+      "maxY": 2.6955,
+      "hx": 2.21,
+      "hz": 1.0395
+    },
+    "props/avenue_du_midi_scex/midi_corner_clock_sign.glb": {
+      "minY": -0.18,
+      "maxY": 4.38,
+      "hx": 1.42,
+      "hz": 0.28
+    },
+    "props/avenue_du_midi_scex/midi_stepped_planter_bench.glb": {
+      "minY": -0.2,
+      "maxY": 1.68,
+      "hx": 1.74,
+      "hz": 1.003
+    },
+    "props/avenue_du_midi_scex/midi_tree_grate_and_signpost.glb": {
+      "minY": -0.16,
+      "maxY": 3.14,
+      "hx": 1.245,
+      "hz": 0.78
+    },
+    "props/avenue_du_midi_scex/scex_cliff_terrace_railing.glb": {
+      "minY": -0.26,
+      "maxY": 1.22,
+      "hx": 2.0,
+      "hz": 0.165
+    },
+    "props/avenue_du_midi_scex/scex_plaza_seating_island.glb": {
+      "minY": -0.28,
+      "maxY": 4.08,
+      "hx": 2.452,
+      "hz": 1.48
+    },
+    "props/cathedrale_rawil/oldtown_cafe_terracotta_set.glb": {
+      "minY": -0.001,
+      "maxY": 2.09,
+      "hx": 1.0807,
+      "hz": 1.14
+    },
+    "props/cathedrale_rawil/oldtown_fluted_pedestal_lamp.glb": {
+      "minY": -0.08,
+      "maxY": 3.9254,
+      "hx": 0.34,
+      "hz": 0.34
+    },
+    "props/cathedrale_rawil/oldtown_rubble_curb_pier.glb": {
+      "minY": -0.23,
+      "maxY": 1.1428,
+      "hx": 1.74,
+      "hz": 0.32
+    },
+    "props/cathedrale_rawil/oldtown_tavern_sign_lantern.glb": {
+      "minY": -0.3286,
+      "maxY": 1.014,
+      "hx": 0.2401,
+      "hz": 1.1879
+    },
+    "props/cathedrale_rawil/oldtown_tree_grate_guard.glb": {
+      "minY": -0.06,
+      "maxY": 0.902,
+      "hx": 0.72,
+      "hz": 0.72
+    },
+    "props/clavau_vineyards/clavau_barrel_crate_stack.glb": {
+      "minY": -0.75,
+      "maxY": 0.98,
+      "hx": 1.25,
+      "hz": 0.934
+    },
+    "props/clavau_vineyards/clavau_dry_stone_wall_10m.glb": {
+      "minY": -2.0,
+      "maxY": 2.6378,
+      "hx": 5.085,
+      "hz": 1.05
+    },
+    "props/clavau_vineyards/clavau_dry_stone_wall_6m.glb": {
+      "minY": -1.8,
+      "maxY": 2.3323,
+      "hx": 3.105,
+      "hz": 1.05
+    },
+    "props/clavau_vineyards/clavau_mazot_guerite.glb": {
+      "minY": -2.0,
+      "maxY": 5.06,
+      "hx": 2.62,
+      "hz": 2.325
+    },
+    "props/clavau_vineyards/clavau_stair_gatepost_sign.glb": {
+      "minY": -1.4,
+      "maxY": 2.701,
+      "hx": 1.78,
+      "hz": 1.46
+    },
+    "props/clavau_vineyards/clavau_vine_trellis_row_6m.glb": {
+      "minY": -1.1018,
+      "maxY": 1.9473,
+      "hx": 3.5259,
+      "hz": 0.5511
+    },
+    "props/gare_forecourt/carpostal_swiss_bus.glb": {
+      "minY": 0.0074,
+      "maxY": 3.23,
+      "hx": 1.645,
+      "hz": 5.96
+    },
+    "props/gare_forecourt/gare_bus_bay_canopy.glb": {
+      "minY": -0.45,
+      "maxY": 3.78,
+      "hx": 6.21,
+      "hz": 1.876
+    },
+    "props/gare_forecourt/gare_departure_board_gantry.glb": {
+      "minY": -0.45,
+      "maxY": 4.28,
+      "hx": 1.38,
+      "hz": 0.51
+    },
+    "props/gare_forecourt/gare_forecourt_paving_island.glb": {
+      "minY": -0.45,
+      "maxY": 5.7345,
+      "hx": 7.01,
+      "hz": 5.0
+    },
+    "props/gare_forecourt/gare_taxi_stand_shelter.glb": {
+      "minY": -0.45,
+      "maxY": 3.09,
+      "hx": 2.81,
+      "hz": 1.2
+    },
+    "props/majorie_chateaux_heritage/chateaux_bronze_statue_plinth.glb": {
+      "minY": -1.2,
+      "maxY": 3.9356,
+      "hx": 0.9,
+      "hz": 0.9
+    },
+    "props/majorie_chateaux_heritage/chateaux_stone_planter_railing.glb": {
+      "minY": -1.0,
+      "maxY": 1.238,
+      "hx": 1.18,
+      "hz": 0.5
+    },
+    "props/majorie_chateaux_heritage/majorie_museum_banner_totem.glb": {
+      "minY": -1.0,
+      "maxY": 2.495,
+      "hx": 0.928,
+      "hz": 0.36
+    },
+    "props/majorie_chateaux_heritage/medieval_wrought_iron_lantern_post.glb": {
+      "minY": -1.0,
+      "maxY": 4.1,
+      "hx": 0.34,
+      "hz": 0.34
+    },
+    "props/majorie_chateaux_heritage/oldtown_heritage_plaque_lectern.glb": {
+      "minY": -0.9,
+      "maxY": 1.1789,
+      "hx": 0.64,
+      "hz": 0.42
+    },
+    "props/majorie_chateaux_heritage/valais_carved_stone_bassin.glb": {
+      "minY": -1.0,
+      "maxY": 2.48,
+      "hx": 1.12,
+      "hz": 0.76
+    },
+    "props/midi_downtown_craft/midi_boulevard_plane_tree.glb": {
+      "minY": -0.45,
+      "maxY": 7.4064,
+      "hx": 2.7502,
+      "hz": 2.5715
+    },
+    "props/midi_downtown_craft/midi_boutique_cafe_terrace.glb": {
+      "minY": -0.45,
+      "maxY": 3.12,
+      "hx": 2.23,
+      "hz": 1.43
+    },
+    "props/midi_downtown_craft/midi_civic_clock_column.glb": {
+      "minY": -0.45,
+      "maxY": 4.53,
+      "hx": 0.84,
+      "hz": 0.84
+    },
+    "props/midi_downtown_craft/midi_granite_oak_seating_island.glb": {
+      "minY": -0.45,
+      "maxY": 2.6503,
+      "hx": 2.2,
+      "hz": 1.1
+    },
+    "props/midi_downtown_craft/midi_granite_stepped_fountain.glb": {
+      "minY": -0.45,
+      "maxY": 1.782,
+      "hx": 2.6,
+      "hz": 1.6
+    },
+    "props/midi_downtown_craft/midi_wayfinding_monolith_bollard.glb": {
+      "minY": -0.45,
+      "maxY": 2.755,
+      "hx": 1.05,
+      "hz": 0.42
+    },
+    "props/midi_gare_civic/civic_bike_shelter_station.glb": {
+      "minY": -0.07,
+      "maxY": 2.6023,
+      "hx": 2.43,
+      "hz": 1.16
+    },
+    "props/midi_gare_civic/gare_bus_hub_totem.glb": {
+      "minY": -0.06,
+      "maxY": 3.54,
+      "hx": 0.58,
+      "hz": 0.29
+    },
+    "props/midi_gare_civic/midi_cafe_kiosk_pergola.glb": {
+      "minY": -0.08,
+      "maxY": 3.58,
+      "hx": 2.8,
+      "hz": 2.61
+    },
+    "props/midi_gare_civic/midi_civic_planter_bench.glb": {
+      "minY": -0.06,
+      "maxY": 2.6403,
+      "hx": 1.83,
+      "hz": 1.053
+    },
+    "props/midi_gare_civic/sbb_catenary_portal_gantry.glb": {
+      "minY": -0.28,
+      "maxY": 7.81,
+      "hx": 9.61,
+      "hz": 2.0
+    },
+    "props/midi_gare_civic/sbb_flirt_end_car.glb": {
+      "minY": -0.032,
+      "maxY": 5.2675,
+      "hx": 1.4595,
+      "hz": 9.77
+    },
+    "props/midi_gare_civic/sbb_flirt_mid_car.glb": {
+      "minY": -0.032,
+      "maxY": 4.08,
+      "hx": 1.4595,
+      "hz": 9.065
+    },
+    "props/oldtown_boutiques/oldtown_artisan_bookstall.glb": {
+      "minY": -0.45,
+      "maxY": 2.52,
+      "hx": 1.11,
+      "hz": 0.6225
+    },
+    "props/oldtown_boutiques/oldtown_bakery_patisserie_stand.glb": {
+      "minY": -0.45,
+      "maxY": 2.3,
+      "hx": 1.1766,
+      "hz": 0.66
+    },
+    "props/oldtown_boutiques/oldtown_carnotzet_wine_bar.glb": {
+      "minY": -0.45,
+      "maxY": 2.63,
+      "hx": 1.38,
+      "hz": 0.96
+    },
+    "props/oldtown_boutiques/oldtown_copper_chestnut_roaster.glb": {
+      "minY": -0.45,
+      "maxY": 2.675,
+      "hx": 0.8766,
+      "hz": 0.55
+    },
+    "props/oldtown_boutiques/oldtown_flower_trough_arch.glb": {
+      "minY": -0.45,
+      "maxY": 2.76,
+      "hx": 0.98,
+      "hz": 0.4697
+    },
+    "props/oldtown_boutiques/oldtown_stone_newsstand_kiosk.glb": {
+      "minY": -0.45,
+      "maxY": 3.97,
+      "hx": 1.0532,
+      "hz": 1.0712
+    },
+    "props/oldtown_craft/oldtown_bollard_chain_barrier.glb": {
+      "minY": -0.06,
+      "maxY": 0.97,
+      "hx": 1.42,
+      "hz": 0.17
+    },
+    "props/oldtown_craft/oldtown_cafe_terrace_set.glb": {
+      "minY": -0.04,
+      "maxY": 2.7,
+      "hx": 1.6342,
+      "hz": 1.49
+    },
+    "props/oldtown_craft/oldtown_market_stall.glb": {
+      "minY": -0.05,
+      "maxY": 2.6113,
+      "hx": 1.46,
+      "hz": 0.96
+    },
+    "props/oldtown_craft/oldtown_park_bench.glb": {
+      "minY": -0.0441,
+      "maxY": 0.8624,
+      "hx": 0.95,
+      "hz": 0.3709
+    },
+    "props/oldtown_craft/oldtown_tree_planter_grate.glb": {
+      "minY": -0.06,
+      "maxY": 3.4427,
+      "hx": 1.14,
+      "hz": 1.13
+    },
+    "props/oldtown_craft/oldtown_valais_fountain.glb": {
+      "minY": -0.08,
+      "maxY": 3.15,
+      "hx": 1.525,
+      "hz": 1.14
+    },
+    "props/oldtown_craft/oldtown_wayfinding_signpost.glb": {
+      "minY": -0.06,
+      "maxY": 3.35,
+      "hx": 0.9896,
+      "hz": 0.9239
+    },
+    "props/oldtown_craft/oldtown_wrought_iron_lantern.glb": {
+      "minY": -0.06,
+      "maxY": 4.24,
+      "hx": 0.382,
+      "hz": 0.2771
+    },
+    "props/place_de_la_planta/planta_cantonal_flagpole_trio.glb": {
+      "minY": -1.0,
+      "maxY": 7.705,
+      "hx": 2.755,
+      "hz": 0.72
+    },
+    "props/place_de_la_planta/planta_granite_bench_planter_bay.glb": {
+      "minY": -0.9,
+      "maxY": 4.18,
+      "hx": 1.9608,
+      "hz": 0.92
+    },
+    "props/place_de_la_planta/planta_market_pavilion_kiosk.glb": {
+      "minY": -1.0,
+      "maxY": 3.56,
+      "hx": 2.32,
+      "hz": 1.9755
+    },
+    "props/place_de_la_planta/planta_monument_obelisk.glb": {
+      "minY": -1.2,
+      "maxY": 6.59,
+      "hx": 1.6,
+      "hz": 1.6
+    },
+    "props/place_de_la_planta/planta_parking_glass_pavilion.glb": {
+      "minY": -1.2,
+      "maxY": 3.18,
+      "hx": 2.8,
+      "hz": 1.65
+    },
+    "props/place_de_la_planta/planta_water_mirror_basin.glb": {
+      "minY": -1.0,
+      "maxY": 1.36,
+      "hx": 2.62,
+      "hz": 1.41
+    },
+    "props/rhone_promenade/rhone_cycling_signpost.glb": {
+      "minY": -0.28,
+      "maxY": 3.1575,
+      "hx": 1.088,
+      "hz": 0.3319
+    },
+    "props/rhone_promenade/rhone_km_bollard_pair.glb": {
+      "minY": -0.3,
+      "maxY": 1.3,
+      "hx": 0.89,
+      "hz": 0.36
+    },
+    "props/rhone_promenade/rhone_larch_steel_railing_6m.glb": {
+      "minY": -0.35,
+      "maxY": 1.12,
+      "hx": 3.27,
+      "hz": 0.27
+    },
+    "props/rhone_promenade/rhone_poplar_willow_cluster.glb": {
+      "minY": -0.377,
+      "maxY": 10.173,
+      "hx": 3.2592,
+      "hz": 2.8591
+    },
+    "props/rhone_promenade/rhone_stone_timber_overlook.glb": {
+      "minY": -0.35,
+      "maxY": 1.0243,
+      "hx": 2.43,
+      "hz": 1.34
+    },
+    "props/rhone_promenade/rhone_timber_picnic_set.glb": {
+      "minY": -0.23,
+      "maxY": 1.1025,
+      "hx": 1.71,
+      "hz": 1.49
+    },
+    "props/ronquoz_industrial_life/industrial_forklift_pallet_dock.glb": {
+      "minY": -0.6,
+      "maxY": 2.61,
+      "hx": 2.7,
+      "hz": 2.1
+    },
+    "props/ronquoz_industrial_life/industrial_fuel_storage_tank.glb": {
+      "minY": -0.6,
+      "maxY": 3.37,
+      "hx": 3.1,
+      "hz": 1.7
+    },
+    "props/ronquoz_industrial_life/industrial_lumber_pipe_rack.glb": {
+      "minY": -0.6,
+      "maxY": 3.86,
+      "hx": 3.2,
+      "hz": 1.4
+    },
+    "props/ronquoz_industrial_life/industrial_solar_carport_bay.glb": {
+      "minY": -0.6,
+      "maxY": 3.9273,
+      "hx": 6.06,
+      "hz": 2.82
+    },
+    "props/ronquoz_industrial_life/industrial_substation_cage.glb": {
+      "minY": -0.6,
+      "maxY": 3.3976,
+      "hx": 2.6722,
+      "hz": 2.245
+    },
+    "props/ronquoz_industrial_life/industrial_yellow_tower_crane.glb": {
+      "minY": -0.8,
+      "maxY": 30.31,
+      "hx": 18.5,
+      "hz": 2.3
+    },
+    "props/ronquoz_yard/ronquoz_cargo_pallets.glb": {
+      "minY": -0.04,
+      "maxY": 1.72,
+      "hx": 1.42,
+      "hz": 0.6
+    },
+    "props/ronquoz_yard/ronquoz_container_20ft.glb": {
+      "minY": -0.06,
+      "maxY": 2.65,
+      "hx": 3.18,
+      "hz": 1.37
+    },
+    "props/ronquoz_yard/ronquoz_container_40ft.glb": {
+      "minY": -0.06,
+      "maxY": 2.65,
+      "hx": 6.245,
+      "hz": 1.37
+    },
+    "props/ronquoz_yard/ronquoz_flatbed_gantry.glb": {
+      "minY": -0.06,
+      "maxY": 4.65,
+      "hx": 4.3,
+      "hz": 2.18
+    },
+    "props/ronquoz_yard/ronquoz_security_fence.glb": {
+      "minY": -0.08,
+      "maxY": 2.51,
+      "hx": 2.234,
+      "hz": 0.464
+    },
+    "props/ronquoz_yard/ronquoz_silo_pair.glb": {
+      "minY": -0.14,
+      "maxY": 11.92,
+      "hx": 3.88,
+      "hz": 2.0
+    },
+    "props/rooftop_equipment/roof_ductwork_vent_cluster.glb": {
+      "minY": -0.26,
+      "maxY": 2.79,
+      "hx": 2.96,
+      "hz": 1.275
+    },
+    "props/rooftop_equipment/roof_glass_atrium_skylight.glb": {
+      "minY": -0.25,
+      "maxY": 1.97,
+      "hx": 3.21,
+      "hz": 1.85
+    },
+    "props/rooftop_equipment/roof_hvac_chiller_unit.glb": {
+      "minY": -0.25,
+      "maxY": 2.4225,
+      "hx": 2.55,
+      "hz": 1.29
+    },
+    "props/rooftop_equipment/roof_penthouse_access_shed.glb": {
+      "minY": -0.25,
+      "maxY": 3.34,
+      "hx": 2.16,
+      "hz": 2.345
+    },
+    "props/rooftop_equipment/roof_solar_pv_array.glb": {
+      "minY": -0.25,
+      "maxY": 1.06,
+      "hx": 3.45,
+      "hz": 1.93
+    },
+    "props/rooftop_equipment/roof_telecom_mast_dishes.glb": {
+      "minY": -0.25,
+      "maxY": 6.4,
+      "hx": 1.43,
+      "hz": 1.3684
+    },
+    "props/rue_du_grand_pont/grand_pont_bistro_terrace.glb": {
+      "minY": -0.0108,
+      "maxY": 0.9326,
+      "hx": 1.3093,
+      "hz": 0.494
+    },
+    "props/rue_du_grand_pont/grand_pont_chained_bollards.glb": {
+      "minY": -0.08,
+      "maxY": 0.792,
+      "hx": 1.6,
+      "hz": 0.25
+    },
+    "props/rue_du_grand_pont/grand_pont_fontaine_du_lion.glb": {
+      "minY": -0.14,
+      "maxY": 4.574,
+      "hx": 1.8725,
+      "hz": 1.8725
+    },
+    "props/rue_du_grand_pont/grand_pont_heritage_sign_kiosk.glb": {
+      "minY": -0.08,
+      "maxY": 3.3,
+      "hx": 1.352,
+      "hz": 0.22
+    },
+    "props/rue_du_grand_pont/grand_pont_prismatic_lamp.glb": {
+      "minY": -0.08,
+      "maxY": 4.675,
+      "hx": 0.35,
+      "hz": 0.3447
+    },
+    "props/sion_airfield_aviation/air_glaciers_rescue_heli.glb": {
+      "minY": -0.0,
+      "maxY": 3.1614,
+      "hx": 5.0396,
+      "hz": 6.6708
+    },
+    "props/sion_airfield_aviation/airfield_jet_fuel_bowser.glb": {
+      "minY": 0.0,
+      "maxY": 3.185,
+      "hx": 1.9625,
+      "hz": 3.11
+    },
+    "props/sion_airfield_aviation/alpine_glider_trailer_stand.glb": {
+      "minY": -0.55,
+      "maxY": 2.283,
+      "hx": 1.75,
+      "hz": 4.15
+    },
+    "props/sion_airfield_aviation/lsgs_apron_floodlight_sign.glb": {
+      "minY": -0.9,
+      "maxY": 8.68,
+      "hx": 1.8,
+      "hz": 0.6
+    },
+    "props/sion_airfield_aviation/lsgs_atc_radar_windsock.glb": {
+      "minY": -1.0,
+      "maxY": 7.9,
+      "hx": 2.6928,
+      "hz": 1.4
+    },
+    "props/sion_airfield_aviation/swiss_alpine_turboprop.glb": {
+      "minY": 0.0,
+      "maxY": 4.8626,
+      "hx": 6.9697,
+      "hz": 6.21
+    },
+    "props/sion_bridges_waterfront/bridge_abutment_pylon.glb": {
+      "minY": -1.2,
+      "maxY": 4.05,
+      "hx": 0.84,
+      "hz": 0.75
+    },
+    "props/sion_bridges_waterfront/bridge_parapet_bay_8m.glb": {
+      "minY": -1.5,
+      "maxY": 1.4018,
+      "hx": 4.02,
+      "hz": 0.32
+    },
+    "props/sion_bridges_waterfront/bridge_twin_luminaire.glb": {
+      "minY": -0.8,
+      "maxY": 6.72,
+      "hx": 2.24,
+      "hz": 0.4
+    },
+    "props/sion_bridges_waterfront/canal_parapet_bench_bay_6m.glb": {
+      "minY": -1.0,
+      "maxY": 1.12,
+      "hx": 3.06,
+      "hz": 1.01
+    },
+    "props/sion_bridges_waterfront/footbridge_obs_balcony.glb": {
+      "minY": -1.5,
+      "maxY": 1.3883,
+      "hx": 2.43,
+      "hz": 1.81
+    },
+    "props/sion_bridges_waterfront/river_flood_gauge_pier.glb": {
+      "minY": -1.5,
+      "maxY": 2.56,
+      "hx": 1.6,
+      "hz": 1.262
+    },
+    "props/sion_civic_parks/park_alpine_pergola_walkway.glb": {
+      "minY": -0.6,
+      "maxY": 3.9112,
+      "hx": 2.0051,
+      "hz": 3.4853
+    },
+    "props/sion_civic_parks/park_drinking_fountain_lamp.glb": {
+      "minY": -0.6,
+      "maxY": 4.56,
+      "hx": 1.0347,
+      "hz": 1.0347
+    },
+    "props/sion_civic_parks/park_formal_flowerbed_fountain.glb": {
+      "minY": -0.6,
+      "maxY": 2.2749,
+      "hx": 2.3097,
+      "hz": 2.3097
+    },
+    "props/sion_civic_parks/park_heritage_cedar_grove.glb": {
+      "minY": -0.6,
+      "maxY": 7.6525,
+      "hx": 3.186,
+      "hz": 2.846
+    },
+    "props/sion_civic_parks/park_petanque_court_pad.glb": {
+      "minY": -0.6,
+      "maxY": 2.01,
+      "hx": 5.26,
+      "hz": 2.59
+    },
+    "props/sion_civic_parks/park_swiss_bandstand_kiosk.glb": {
+      "minY": -0.8,
+      "maxY": 6.92,
+      "hx": 3.2224,
+      "hz": 3.84
+    },
+    "props/sion_commercial_avenues/boulevard_cafe_parasol_set.glb": {
+      "minY": -0.9,
+      "maxY": 2.96,
+      "hx": 1.8,
+      "hz": 1.585
+    },
+    "props/sion_commercial_avenues/boulevard_corten_tree_bench_bay.glb": {
+      "minY": -0.9,
+      "maxY": 1.2508,
+      "hx": 1.84,
+      "hz": 0.88
+    },
+    "props/sion_commercial_avenues/modern_stainless_drinking_fountain.glb": {
+      "minY": -0.9,
+      "maxY": 1.215,
+      "hx": 0.7,
+      "hz": 0.56
+    },
+    "props/sion_commercial_avenues/swiss_architectural_bike_rack.glb": {
+      "minY": -0.9,
+      "maxY": 1.196,
+      "hx": 1.88,
+      "hz": 0.96
+    },
+    "props/sion_commercial_avenues/swiss_citylight_poster_vitrine.glb": {
+      "minY": -0.9,
+      "maxY": 2.455,
+      "hx": 0.88,
+      "hz": 0.38
+    },
+    "props/sion_commercial_avenues/swiss_pharmacy_clock_column.glb": {
+      "minY": -0.9,
+      "maxY": 3.08,
+      "hx": 0.89,
+      "hz": 0.5
+    },
+    "props/sion_rhone_greenway/alpine_calisthenics_workout_rig.glb": {
+      "minY": -1.0,
+      "maxY": 2.57,
+      "hx": 2.2,
+      "hz": 1.5
+    },
+    "props/sion_rhone_greenway/ofev_hydrology_gauge_cabin.glb": {
+      "minY": -1.2,
+      "maxY": 4.145,
+      "hx": 1.42,
+      "hz": 1.43
+    },
+    "props/sion_rhone_greenway/rhone_timber_overlook_deck.glb": {
+      "minY": -1.4,
+      "maxY": 1.5668,
+      "hx": 2.3,
+      "hz": 1.4
+    },
+    "props/sion_rhone_greenway/suissemobile_cycling_kiosk.glb": {
+      "minY": -1.0,
+      "maxY": 2.56,
+      "hx": 1.2,
+      "hz": 0.8
+    },
+    "props/sion_rhone_greenway/valais_riverside_grill_shelter.glb": {
+      "minY": -1.0,
+      "maxY": 3.48,
+      "hx": 2.5,
+      "hz": 1.9919
+    },
+    "props/sion_rhone_greenway/willow_boardwalk_lounger_bay.glb": {
+      "minY": -1.0,
+      "maxY": 1.064,
+      "hx": 2.1396,
+      "hz": 1.3
+    },
+    "props/sion_transit_civic/bus_sedunois_glass_shelter.glb": {
+      "minY": -0.8,
+      "maxY": 2.79,
+      "hx": 1.96,
+      "hz": 0.92
+    },
+    "props/sion_transit_civic/hopital_helipad_ambulance_bay.glb": {
+      "minY": -1.2,
+      "maxY": 5.37,
+      "hx": 7.5,
+      "hz": 7.5
+    },
+    "props/sion_transit_civic/publibike_ev_dock_station.glb": {
+      "minY": -0.7,
+      "maxY": 2.46,
+      "hx": 2.35,
+      "hz": 0.85
+    },
+    "props/sion_transit_civic/sion_wayfinding_totem_pillar.glb": {
+      "minY": -0.8,
+      "maxY": 2.935,
+      "hx": 1.23,
+      "hz": 0.45
+    },
+    "props/sion_transit_civic/swiss_ev_charger_bay.glb": {
+      "minY": -0.8,
+      "maxY": 3.07,
+      "hx": 2.8,
+      "hz": 2.1
+    },
+    "props/sion_transit_civic/swiss_postbox_hydrant_corner.glb": {
+      "minY": -0.8,
+      "maxY": 1.4967,
+      "hx": 1.25,
+      "hz": 0.65
+    },
+    "props/sion_urban_vehicles/sion_delivery_box_truck.glb": {
+      "minY": -0.0,
+      "maxY": 3.08,
+      "hx": 1.295,
+      "hz": 3.35
+    },
+    "props/sion_urban_vehicles/sion_municipal_utility_van.glb": {
+      "minY": 0.0,
+      "maxY": 2.685,
+      "hx": 1.24,
+      "hz": 2.802
+    },
+    "props/sion_urban_vehicles/swiss_alpine_crossover_red.glb": {
+      "minY": 0.0,
+      "maxY": 1.69,
+      "hx": 1.155,
+      "hz": 2.205
+    },
+    "props/sion_urban_vehicles/swiss_compact_hatchback_silver.glb": {
+      "minY": 0.0,
+      "maxY": 1.545,
+      "hx": 1.085,
+      "hz": 2.125
+    },
+    "props/sion_urban_vehicles/swiss_post_delivery_van.glb": {
+      "minY": 0.0,
+      "maxY": 2.24,
+      "hx": 1.2,
+      "hz": 2.572
+    },
+    "props/sion_urban_vehicles/swiss_station_wagon_navy.glb": {
+      "minY": 0.0,
+      "maxY": 1.8383,
+      "hx": 1.115,
+      "hz": 2.365
+    },
+    "props/stade_tourbillon/industrial_hydrant_guardrail_pack.glb": {
+      "minY": -0.08,
+      "maxY": 1.21,
+      "hx": 2.02,
+      "hz": 0.72
+    },
+    "props/stade_tourbillon/stade_entrance_gantry_scoreboard.glb": {
+      "minY": -0.1,
+      "maxY": 6.28,
+      "hx": 4.24,
+      "hz": 0.52
+    },
+    "props/stade_tourbillon/stade_team_dugout_canopy.glb": {
+      "minY": -0.08,
+      "maxY": 2.54,
+      "hx": 2.86,
+      "hz": 1.39
+    },
+    "props/stade_tourbillon/stade_turnstile_fence_bay.glb": {
+      "minY": -0.08,
+      "maxY": 2.5136,
+      "hx": 2.02,
+      "hz": 0.6265
+    },
+    "props/stade_tourbillon/stade_vauban_crowd_barrier.glb": {
+      "minY": -0.08,
+      "maxY": 2.5,
+      "hx": 2.4236,
+      "hz": 1.6033
+    },
+    "props/suburban_sports_grounds/schoolyard_multisport_court.glb": {
+      "minY": -1.2,
+      "maxY": 4.115,
+      "hx": 4.5,
+      "hz": 7.5
+    },
+    "props/suburban_sports_grounds/suburban_allotment_shed_garden.glb": {
+      "minY": -1.0,
+      "maxY": 3.065,
+      "hx": 2.8,
+      "hz": 2.4
+    },
+    "props/suburban_sports_grounds/suburban_pergola_mailbox_cluster.glb": {
+      "minY": -1.0,
+      "maxY": 2.805,
+      "hx": 2.7,
+      "hz": 1.6
+    },
+    "props/suburban_sports_grounds/swiss_clay_tennis_court.glb": {
+      "minY": -1.2,
+      "maxY": 2.815,
+      "hx": 5.0,
+      "hz": 9.4
+    },
+    "props/suburban_sports_grounds/swiss_ecopoint_recycling.glb": {
+      "minY": -1.0,
+      "maxY": 2.21,
+      "hx": 2.6,
+      "hz": 1.3
+    },
+    "props/suburban_sports_grounds/swiss_school_play_structure.glb": {
+      "minY": -1.0,
+      "maxY": 3.97,
+      "hx": 3.4,
+      "hz": 2.6
+    },
+    "props/tourbillon_clavau_dense/clavau_vine_parcel_3x6m.glb": {
+      "minY": -1.52,
+      "maxY": 1.7822,
+      "hx": 3.04,
+      "hz": 1.6
+    },
+    "props/tourbillon_clavau_dense/tourbillon_banner_flagstaff.glb": {
+      "minY": -1.2,
+      "maxY": 6.95,
+      "hx": 1.48,
+      "hz": 0.59
+    },
+    "props/tourbillon_clavau_dense/tourbillon_cobble_courtyard_pad.glb": {
+      "minY": -1.2,
+      "maxY": 0.1,
+      "hx": 3.55,
+      "hz": 2.65
+    },
+    "props/tourbillon_clavau_dense/tourbillon_courtyard_bench_rack.glb": {
+      "minY": -1.2,
+      "maxY": 2.43,
+      "hx": 1.9064,
+      "hz": 0.86
+    },
+    "props/tourbillon_clavau_dense/tourbillon_courtyard_well.glb": {
+      "minY": -1.2,
+      "maxY": 4.025,
+      "hx": 1.4597,
+      "hz": 1.4597
+    },
+    "props/tourbillon_clavau_dense/tourbillon_ruin_archway.glb": {
+      "minY": -1.2,
+      "maxY": 4.1,
+      "hx": 2.13,
+      "hz": 0.69
+    },
+    "props/valais_hillside_bisses/alpine_overlook_picnic_arbor.glb": {
+      "minY": -1.8,
+      "maxY": 2.8061,
+      "hx": 1.88,
+      "hz": 1.48
+    },
+    "props/valais_hillside_bisses/bisse_larch_sluice_section.glb": {
+      "minY": -1.8,
+      "maxY": 2.056,
+      "hx": 2.68,
+      "hz": 0.87
+    },
+    "props/valais_hillside_bisses/valais_dry_stone_shrine_bench.glb": {
+      "minY": -1.5,
+      "maxY": 2.49,
+      "hx": 1.29,
+      "hz": 0.89
+    },
+    "props/valais_hillside_bisses/valais_heritage_wine_press.glb": {
+      "minY": -1.6,
+      "maxY": 3.08,
+      "hx": 1.67,
+      "hz": 1.3369
+    },
+    "props/valais_hillside_bisses/valais_hiking_trail_signpost.glb": {
+      "minY": -1.2,
+      "maxY": 2.8,
+      "hx": 0.8137,
+      "hz": 0.555
+    },
+    "props/valais_hillside_bisses/valais_stone_guerite_hut.glb": {
+      "minY": -2.0,
+      "maxY": 2.945,
+      "hx": 1.62,
+      "hz": 1.37
+    },
+    "props/vissigen_parks/vissigen_alpine_courtyard_grove.glb": {
+      "minY": -0.44,
+      "maxY": 6.1514,
+      "hx": 2.1946,
+      "hz": 1.6018
+    },
+    "props/vissigen_parks/vissigen_bus_shelter_sedunois.glb": {
+      "minY": -0.45,
+      "maxY": 2.83,
+      "hx": 2.26,
+      "hz": 1.0358
+    },
+    "props/vissigen_parks/vissigen_courtyard_bench_hedge.glb": {
+      "minY": -0.42,
+      "maxY": 1.0724,
+      "hx": 1.87,
+      "hz": 0.4
+    },
+    "props/vissigen_parks/vissigen_crosswalk_zone30_beacon.glb": {
+      "minY": -0.45,
+      "maxY": 3.03,
+      "hx": 0.675,
+      "hz": 0.43
+    },
+    "props/vissigen_parks/vissigen_larch_playground_set.glb": {
+      "minY": -0.45,
+      "maxY": 3.395,
+      "hx": 2.94,
+      "hz": 2.26
+    },
+    "props/vissigen_parks/vissigen_post_kiosk_pad.glb": {
+      "minY": -0.45,
+      "maxY": 2.1871,
+      "hx": 1.335,
+      "hz": 0.625
+    },
+    "rhone_embankment/passerelle_vissigen_detail.glb": {
+      "minY": -0.8,
+      "maxY": 14.18,
+      "hx": 29.5,
+      "hz": 3.5
+    },
+    "rhone_embankment/pont_chandoline_pylon_detail.glb": {
+      "minY": -0.8,
+      "maxY": 24.7,
+      "hx": 32.0,
+      "hz": 6.136
+    },
+    "rhone_embankment/rhone_bus_shelter_4m.glb": {
+      "minY": 0.0,
+      "maxY": 2.505,
+      "hx": 2.3,
+      "hz": 0.98
+    },
+    "rhone_embankment/rhone_bus_stop_totem.glb": {
+      "minY": 0.0,
+      "maxY": 2.766,
+      "hx": 0.506,
+      "hz": 0.14
+    },
+    "rhone_embankment/rhone_embankment_parapet_4m.glb": {
+      "minY": -0.45,
+      "maxY": 1.742,
+      "hx": 2.0,
+      "hz": 0.27
+    },
+    "rhone_embankment/rhone_guardrail_barrier_4m.glb": {
+      "minY": -0.1,
+      "maxY": 1.095,
+      "hx": 2.0,
+      "hz": 0.1
+    },
+    "rhone_embankment/rhone_milepost_sign.glb": {
+      "minY": 0.0,
+      "maxY": 2.19,
+      "hx": 0.32,
+      "hz": 0.12
+    },
+    "rhone_embankment/rhone_promenade_bench.glb": {
+      "minY": 0.0,
+      "maxY": 0.86,
+      "hx": 0.9,
+      "hz": 0.32
+    },
+    "rhone_embankment/rhone_promenade_lamp.glb": {
+      "minY": 0.0,
+      "maxY": 4.2624,
+      "hx": 0.1522,
+      "hz": 1.06
+    },
+    "rhone_embankment/rhone_refuge_bollard.glb": {
+      "minY": 0.0,
+      "maxY": 0.942,
+      "hx": 0.42,
+      "hz": 0.42
+    },
+    "rhone_embankment/rhone_riprap_bank_4m.glb": {
+      "minY": -0.55,
+      "maxY": 1.95,
+      "hx": 2.1131,
+      "hz": 2.3407
+    },
+    "rhone_embankment/rhone_trash_bin.glb": {
+      "minY": 0.0,
+      "maxY": 1.04,
+      "hx": 0.192,
+      "hz": 0.468
+    },
+    "ronquoz_expansion/ronquoz_industrial_clerestory_bay.glb": {
+      "minY": 0.0,
+      "maxY": 4.0,
+      "hx": 2.5,
+      "hz": 0.45
+    },
+    "ronquoz_expansion/ronquoz_industrial_loading_canopy.glb": {
+      "minY": -1.2,
+      "maxY": 4.0,
+      "hx": 2.5,
+      "hz": 2.705
+    },
+    "ronquoz_expansion/ronquoz_industrial_office_entry.glb": {
+      "minY": -1.2,
+      "maxY": 4.0,
+      "hx": 2.5,
+      "hz": 1.68
+    },
+    "ronquoz_expansion/ronquoz_industrial_roof_hvac.glb": {
+      "minY": 0.0,
+      "maxY": 1.97,
+      "hx": 2.48,
+      "hz": 1.78
+    },
+    "ronquoz_industrial/ronquoz_industrial_corner_pilaster.glb": {
+      "minY": 0.0,
+      "maxY": 4.0,
+      "hx": 0.3,
+      "hz": 0.3
+    },
+    "ronquoz_industrial/ronquoz_industrial_cornice_eave.glb": {
+      "minY": 0.0,
+      "maxY": 0.85,
+      "hx": 2.5,
+      "hz": 0.45
+    },
+    "ronquoz_industrial/ronquoz_industrial_ground_shop.glb": {
+      "minY": -1.2,
+      "maxY": 4.0,
+      "hx": 2.5,
+      "hz": 0.45
+    },
+    "ronquoz_industrial/ronquoz_industrial_wall_balcony.glb": {
+      "minY": 0.0,
+      "maxY": 4.0,
+      "hx": 2.5,
+      "hz": 0.965
+    },
+    "ronquoz_industrial/ronquoz_industrial_wall_solid.glb": {
+      "minY": 0.0,
+      "maxY": 4.0,
+      "hx": 2.5,
+      "hz": 0.45
+    },
+    "ronquoz_industrial/ronquoz_industrial_wall_window_a.glb": {
+      "minY": 0.0,
+      "maxY": 4.0,
+      "hx": 2.5,
+      "hz": 0.45
+    },
+    "ronquoz_industrial/ronquoz_industrial_wall_window_b.glb": {
+      "minY": 0.0,
+      "maxY": 4.0,
+      "hx": 2.5,
+      "hz": 0.45
+    },
+    "swiss_crepis/swiss_crepis_corner_pilaster.glb": {
+      "minY": 0.0,
+      "maxY": 3.1,
+      "hx": 0.25,
+      "hz": 0.25
+    },
+    "swiss_crepis/swiss_crepis_cornice_eave.glb": {
+      "minY": 0.0,
+      "maxY": 0.75,
+      "hx": 1.25,
+      "hz": 0.734
+    },
+    "swiss_crepis/swiss_crepis_ground_shop.glb": {
+      "minY": -1.2,
+      "maxY": 3.1,
+      "hx": 1.25,
+      "hz": 0.878
+    },
+    "swiss_crepis/swiss_crepis_wall_balcony.glb": {
+      "minY": 0.0,
+      "maxY": 3.1,
+      "hx": 1.25,
+      "hz": 0.964
+    },
+    "swiss_crepis/swiss_crepis_wall_solid.glb": {
+      "minY": 0.0,
+      "maxY": 3.1,
+      "hx": 1.25,
+      "hz": 0.45
+    },
+    "swiss_crepis/swiss_crepis_wall_window_a.glb": {
+      "minY": 0.0,
+      "maxY": 3.1,
+      "hx": 1.25,
+      "hz": 0.45
+    },
+    "swiss_crepis/swiss_crepis_wall_window_b.glb": {
+      "minY": 0.0,
+      "maxY": 3.1,
+      "hx": 1.25,
+      "hz": 0.45
+    },
+    "vissigen_concrete/vissigen_concrete_corner_pilaster.glb": {
+      "minY": 0.0,
+      "maxY": 3.1,
+      "hx": 0.25,
+      "hz": 0.25
+    },
+    "vissigen_concrete/vissigen_concrete_cornice_eave.glb": {
+      "minY": 0.0,
+      "maxY": 0.75,
+      "hx": 1.25,
+      "hz": 0.45
+    },
+    "vissigen_concrete/vissigen_concrete_ground_shop.glb": {
+      "minY": -1.2,
+      "maxY": 3.1,
+      "hx": 1.25,
+      "hz": 0.45
+    },
+    "vissigen_concrete/vissigen_concrete_wall_balcony.glb": {
+      "minY": 0.0,
+      "maxY": 3.1,
+      "hx": 1.25,
+      "hz": 0.585
+    },
+    "vissigen_concrete/vissigen_concrete_wall_solid.glb": {
+      "minY": 0.0,
+      "maxY": 3.1,
+      "hx": 1.25,
+      "hz": 0.45
+    },
+    "vissigen_concrete/vissigen_concrete_wall_window_a.glb": {
+      "minY": 0.0,
+      "maxY": 3.1,
+      "hx": 1.25,
+      "hz": 0.45
+    },
+    "vissigen_concrete/vissigen_concrete_wall_window_b.glb": {
+      "minY": 0.0,
+      "maxY": 3.1,
+      "hx": 1.25,
+      "hz": 0.45
+    }
+  }
+}

@@ -428,7 +428,7 @@ public sealed class ConstructiveGrammarTests
     [Fact]
     public void ProtocolV3AndConstructivePersistence_ReloadAndLateJoinPreserveMemberKindWithZeroSolvers()
     {
-        Assert.Equal((ushort)13, ServerMatchHost.ProtocolVersion);
+        Assert.Equal((ushort)14, ServerMatchHost.ProtocolVersion);
         Assert.Equal("rtd-14a", JoinReqMsg.CurrentClientVersion);
 
         string tempDir = Path.Combine(Path.GetTempPath(), "rtd-cut18b2a-persist-" + Guid.NewGuid().ToString("N"));

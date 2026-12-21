@@ -204,7 +204,7 @@ namespace RustToDust.Tests
         {
             Assert.Equal(15000L, ServerMatchHost.IdleTimeoutMs);
             Assert.Equal(15000L, RemoteArenaSession.ClientDisconnectTimeoutMs);
-            Assert.Equal((ushort)13, ServerMatchHost.ProtocolVersion);
+            Assert.Equal((ushort)14, ServerMatchHost.ProtocolVersion);
             Assert.Equal("rtd-14a", JoinReqMsg.CurrentClientVersion);
         }
     }

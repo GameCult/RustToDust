@@ -1375,7 +1375,7 @@ namespace RustToDust.Tests
         [Fact]
         public void Vtol_MouseYawAndDiagonalStrafe_NetPredictionParity_Under5cm_AndProtocolV10()
         {
-            Assert.Equal((ushort)13, ServerMatchHost.ProtocolVersion);
+            Assert.Equal((ushort)14, ServerMatchHost.ProtocolVersion);
 
             static void PinEngineWarm(ChassisGrid grid)
             {

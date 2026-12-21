@@ -410,10 +410,10 @@ namespace RustToDust.Tests
         public void MultiplayerUdp_RemoteJettisonReplicatesToPeer_AndServerRejectsForgedPackets()
         {
             // Protocol v11 / rtd-14a pins
-            Assert.Equal((ushort)13, ServerMatchHost.ProtocolVersion);
+            Assert.Equal((ushort)14, ServerMatchHost.ProtocolVersion);
             Assert.Equal("rtd-14a", JoinReqMsg.CurrentClientVersion);
-            Assert.Equal(13, new DirectoryHeartbeatRequest().ProtocolVersion);
-            Assert.Equal(13, new DirectoryHeartbeatSnapshot("Test", "127.0.0.1", 7777, "desert", 42, 0, 13, "Active", 0).ProtocolVersion);
+            Assert.Equal(14, new DirectoryHeartbeatRequest().ProtocolVersion);
+            Assert.Equal(14, new DirectoryHeartbeatSnapshot("Test", "127.0.0.1", 7777, "desert", 42, 0, 14, "Active", 0).ProtocolVersion);
 
             // ListenHost local check
             using (var listenHost = new ListenHostArenaSession(IPAddress.Loopback, 0, seed: 42, mapKind: ArenaMapKind.Desert, maxHumans: 4))

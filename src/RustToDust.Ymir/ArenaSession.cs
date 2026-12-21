@@ -120,6 +120,10 @@ namespace RustToDust.Ymir
         private readonly List<WallBreachEvent> _wallBreachScratch = new(16);
         private readonly List<TreeStateEvent> _treeEventsScratch = new(16);
         private readonly List<FloodlightStateEvent> _floodlightEventsScratch = new(8);
+        private readonly List<CuratedPropStateEvent> _curatedPropEventsScratch = new(16);
+        private readonly List<CuratedPropStateEvent> _secondaryPropEventsScratch = new(16);
+        private readonly List<Vector3> _explosivePropPopCentersScratch = new(4);
+        private bool _inSecondaryPropBlast;
         private readonly List<DroneDestroyedNotice> _droneDestroyedScratch = new(8);
         private readonly List<OrdnanceNetEvent> _ordnanceNetScratch = new(64);
         private readonly Func<float, float, float, float, float, float, bool> _hasLineOfSightFunc;
@@ -1578,6 +1582,7 @@ namespace RustToDust.Ymir
                 EnsureActivePhysicsTilesAndFlush();
                 ApplyPhysicsDrives();
                 PreStepVehicleTreeTrampleSweep();
+                PreStepCuratedPropTrampleSweep();
                 _world.Step(FixedDt, subSteps);
                 PostStepWalkers();
                 SyncBodiesFromWorld();
@@ -1614,6 +1619,7 @@ namespace RustToDust.Ymir
             EnsureActivePhysicsTilesAndFlush();
             ApplyPhysicsDrives();
             PreStepVehicleTreeTrampleSweep();
+            PreStepCuratedPropTrampleSweep();
             long t3 = Stopwatch.GetTimestamp();
             _world.Step(FixedDt, subSteps);
             PostStepWalkers();
@@ -3718,6 +3724,77 @@ namespace RustToDust.Ymir
                 return true;
             }
             return false;
+        }
+
+        private void PreStepCuratedPropTrampleSweep()
+        {
+            if (State.SionCuratedProps is not { } props || props.Catalog.Count == 0)
+            {
+                return;
+            }
+
+            for (int i = 0; i < State.Contenders.Count; i++)
+            {
+                var c = State.Contenders[i];
+                if (!c.IsGroundedActive || c.Grid.Spec.IsVtol ||
+                    !_contenderBodies.TryGetValue(c.Id, out var handle))
+                {
+                    continue;
+                }
+                SweepEntityCuratedPropTrample(handle, c.Grid.Spec, props);
+            }
+
+            for (int i = 0; i < State.Spectators.Spectators.Count; i++)
+            {
+                var s = State.Spectators.Spectators[i];
+                if (!s.Alive || s.Grid.Spec.IsVtol ||
+                    _sleepingSpectatorWalkers.Contains(s.Id) ||
+                    !_spectatorBodies.TryGetValue(s.Id, out var handle))
+                {
+                    continue;
+                }
+                SweepEntityCuratedPropTrample(handle, s.Grid.Spec, props);
+            }
+        }
+
+        private void SweepEntityCuratedPropTrample(Box3DSoaBodyHandle handle, ChassisSpec spec, SionCuratedPropDestructionState props)
+        {
+            var view = _world.View;
+            int lane = handle.Lane;
+            float px = view.PositionX[lane];
+            float py = view.PositionY[lane];
+            float pz = view.PositionZ[lane];
+            float vx = view.VelocityX[lane];
+            float vz = view.VelocityZ[lane];
+
+            float wRad;
+            if (spec.IsWalker)
+            {
+                WalkerLocomotion.GetWalkerCapsuleParams(spec, out float capR, out _);
+                wRad = capR + 0.15f;
+            }
+            else
+            {
+                wRad = MathF.Max(spec.HalfWidth, spec.HalfLength);
+            }
+
+            float walkerMinY = py - spec.HalfHeight;
+            float walkerMaxY = py + spec.HalfHeight;
+
+            _curatedPropEventsScratch.Clear();
+            var res = props.ApplyWalkerTrample(
+                px, walkerMinY, walkerMaxY, pz, wRad, spec.MassKg, vx, vz, FixedDt,
+                _curatedPropEventsScratch, State.Time);
+            if (_curatedPropEventsScratch.Count > 0)
+            {
+                EmitCuratedPropStateEvents(_curatedPropEventsScratch);
+            }
+            if (res.DestroyedCount > 0)
+            {
+                _world.SetBodyMotion(
+                    handle,
+                    linearVelocity: (vx * res.SpeedRetention, view.VelocityY[lane], vz * res.SpeedRetention));
+            }
         }
 
         private void ApplyPhysicsDrives()
@@ -8666,6 +8743,15 @@ namespace RustToDust.Ymir
                     EmitFloodlightStateEvents(_floodlightEventsScratch);
                 }
             }
+            if (State.SionCuratedProps is { } sionCuratedProps && splashDamage > 0f)
+            {
+                var propScratch = _inSecondaryPropBlast ? _secondaryPropEventsScratch : _curatedPropEventsScratch;
+                propScratch.Clear();
+                if (sionCuratedProps.ApplyBlast(center, radius, splashDamage, propScratch) > 0)
+                {
+                    EmitCuratedPropStateEvents(propScratch);
+                }
+            }
             if (State.CameraDrones is { Count: > 0 } drones && splashDamage > 0f)
             {
                 _droneDestroyedScratch.Clear();
@@ -9045,6 +9131,26 @@ namespace RustToDust.Ymir
                 anyHit = true;
             }
 
+            if (State.SionCuratedProps is { } curatedProps &&
+                curatedProps.TryRaycastProps(
+                    origin.X, origin.Y, origin.Z,
+                    dir.X, dir.Y, dir.Z,
+                    bestDist,
+                    out int pTile,
+                    out _,
+                    out Vector3 pPt,
+                    out Vector3 pN,
+                    out float pDist) &&
+                pDist < bestDist)
+            {
+                bestDist = pDist;
+                stableId = Box3DPhysicsTileSync.CuratedPropTileStableIdBase + (ulong)pTile;
+                point = pPt;
+                normal = pN;
+                distance = pDist;
+                anyHit = true;
+            }
+
             return anyHit;
         }
 
@@ -9144,6 +9250,73 @@ namespace RustToDust.Ymir
                 if (floodlights.ApplyImpact(hitPoint, MathF.Max(2.2f, splashRadius), damage, _floodlightEventsScratch, directId) > 0)
                 {
                     EmitFloodlightStateEvents(_floodlightEventsScratch);
+                }
+            }
+        }
+
+        void IOrdnanceTargetSink.ApplyCuratedPropImpact(ulong targetStableId, Vector3 hitPoint, float splashRadius, float damage)
+        {
+            if (State.SionCuratedProps is { } props && Box3DPhysicsTileSync.IsCuratedPropTileStableId(targetStableId))
+            {
+                int tileIdx = (int)(targetStableId - Box3DPhysicsTileSync.CuratedPropTileStableIdBase);
+                int tx = tileIdx % SionCuratedPropCatalog.TileGrid;
+                int tz = tileIdx / SionCuratedPropCatalog.TileGrid;
+                var scratch = _inSecondaryPropBlast ? _secondaryPropEventsScratch : _curatedPropEventsScratch;
+                scratch.Clear();
+                if (props.ApplyDirectImpact(tx, tz, hitPoint, damage, scratch) > 0)
+                {
+                    EmitCuratedPropStateEvents(scratch);
+                }
+            }
+        }
+
+        private void EmitCuratedPropStateEvents(List<CuratedPropStateEvent> events)
+        {
+            if (!_inSecondaryPropBlast)
+            {
+                _explosivePropPopCentersScratch.Clear();
+            }
+
+            for (int i = 0; i < events.Count; i++)
+            {
+                var ev = events[i];
+                if (!ev.IsCrackOnly && ev.State == (byte)CuratedPropState.Destroyed)
+                {
+                    State.ScarLedger.RecordCuratedPropState(ev.PropId, ev.State);
+                    if (!_inSecondaryPropBlast && ev.IsExplosive && _explosivePropPopCentersScratch.Count < 4)
+                    {
+                        _explosivePropPopCentersScratch.Add(new Vector3(ev.ImpactX, ev.ImpactY, ev.ImpactZ));
+                    }
+                }
+                EmitStepEvent(ev);
+            }
+
+            if (!_inSecondaryPropBlast && _explosivePropPopCentersScratch.Count > 0)
+            {
+                _inSecondaryPropBlast = true;
+                try
+                {
+                    for (int i = 0; i < _explosivePropPopCentersScratch.Count; i++)
+                    {
+                        Vector3 popCenter = _explosivePropPopCentersScratch[i];
+                        ((IOrdnanceTargetSink)this).ApplySplashDamage(
+                            popCenter,
+                            radius: 5.0f,
+                            splashDamage: 40f,
+                            heatTransfer: 12f,
+                            WeaponVisualClass.Explosive,
+                            "prop_fuel_pop",
+                            shooterContender: null,
+                            shooterLabel: "EXPLOSIVE PROP",
+                            isSpectatorShooter: false,
+                            shooterEntityId: -1,
+                            ignoreStableId: 0UL);
+                    }
+                }
+                finally
+                {
+                    _explosivePropPopCentersScratch.Clear();
+                    _inSecondaryPropBlast = false;
                 }
             }
         }
