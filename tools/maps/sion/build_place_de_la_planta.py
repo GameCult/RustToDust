@@ -773,13 +773,13 @@ def _build_in_blender(out_dir: pathlib.Path, preview_dir: pathlib.Path | None) -
                     ff.material_index = mi
                     for lp, uv in zip(ff.loops, [(u0, v0), (u0, v1), (u1, v1), (u1, v0)]):
                         lp[self.uv_layer].uv = uv
-                    # Back face (-Y outward, flip u so cross/stars read right!)
+                    # Back face (-Y outward; keep hoist at ix=0 -> u=0 so white hoist stays at flagpole on BOTH sides!)
                     fb = self.bm.faces.new([
                         back_grid[ix + 1][iz], back_grid[ix + 1][iz + 1],
                         back_grid[ix][iz + 1], back_grid[ix][iz],
                     ])
                     fb.material_index = mi
-                    for lp, uv in zip(fb.loops, [(1.0 - u1, v0), (1.0 - u1, v1), (1.0 - u0, v1), (1.0 - u0, v0)]):
+                    for lp, uv in zip(fb.loops, [(u1, v0), (u1, v1), (u0, v1), (u0, v0)]):
                         lp[self.uv_layer].uv = uv
 
         def finish(self):
@@ -1427,26 +1427,14 @@ def _place_in_venv(out_dir: pathlib.Path, preview_dir: pathlib.Path | None) -> N
             if min_graded_cut_dist(px, pz) < 6.0:
                 return None
 
-        # Exact SionMapLoader.SampleBaseDemBilinear dense grounding across actual rotated GLB XZ bounds
+        # Full dense 0.5 m interior RSTR deck + RCGA + clearance verification (grounding="street" uses real RSTR deck Y!)
+        center_s = rstr_sample_fast(x, z)
+        if center_s is None or center_s[1] != 1 or center_s[2] != 0:
+            return None
+        cy = float(center_s[0])
+
         dense_pts = sample_dense_grid_pts(x, z, yaw_deg, xmin, xmax, zmin, zmax, grid_step=0.5)
-        ys = sample_hm_batch(dense_pts)
-        cy = sample_hm(x, z)
-        min_y, max_y = float(ys.min()), float(ys.max())
-        max_dem_dy = max_y - min_y
-        if max_dem_dy > max_dy:
-            return None
-
-        y_off = max(0.0, math.ceil((max_y - cy + 0.048 - pad_top) * 1000.0) / 1000.0)
-        if y_off > max_yoff:
-            return None
-        deck_y = cy + y_off + pad_top
-        deck_margin = deck_y - max_y
-        skirt_bot = cy + y_off - skirt
-        worst_skirt_margin = min_y - skirt_bot
-        if deck_margin < 0.045 or worst_skirt_margin <= 0.25:
-            return None
-
-        # Full dense interior RSTR + RCGA + clearance verification
+        rstr_ys: list[float] = []
         for px, pz in dense_pts:
             s = rstr_sample_fast(px, pz)
             if s is None or s[1] != 1 or s[2] != 0:
@@ -1461,6 +1449,22 @@ def _place_in_venv(out_dir: pathlib.Path, preview_dir: pathlib.Path | None) -> N
                 return None
             if min_graded_cut_dist(px, pz) < 6.0:
                 return None
+            rstr_ys.append(float(s[0]))
+
+        min_y, max_y = min(rstr_ys), max(rstr_ys)
+        max_rstr_dy = max_y - min_y
+        if max_rstr_dy > max_dy:
+            return None
+
+        y_off = max(0.0, math.ceil((max_y - cy + 0.048 - pad_top) * 1000.0) / 1000.0)
+        if y_off > max_yoff:
+            return None
+        deck_y = cy + y_off + pad_top
+        deck_margin = deck_y - max_y
+        skirt_bot = cy + y_off - skirt
+        worst_skirt_margin = min_y - skirt_bot
+        if deck_margin < 0.045 or worst_skirt_margin <= 0.25:
+            return None
 
         return {
             "kit": "props/place_de_la_planta",
@@ -1473,9 +1477,9 @@ def _place_in_venv(out_dir: pathlib.Path, preview_dir: pathlib.Path | None) -> N
             "alignToSlope": False,
             "cullDistM": sp["cull"],
             "shadow": True,
-            "grounding": "terrain",
-            "demY": round(cy, 3),
-            "maxDemDyM": round(max_dem_dy, 3),
+            "grounding": "street",
+            "rstrDeckY": round(cy, 3),
+            "maxRstrDyM": round(max_rstr_dy, 3),
             "deckMarginM": round(deck_margin, 3),
             "skirtMarginM": round(worst_skirt_margin, 3),
             "_rad": rad,
@@ -1612,7 +1616,7 @@ def _place_in_venv(out_dir: pathlib.Path, preview_dir: pathlib.Path | None) -> N
                 if cand is None:
                     continue
                 same_d = min((math.hypot(sx - px, sz - pz) for px, pz, _, pa in placed_bounds if pa == asset), default=99.0)
-                score = min(same_d, 26.0) - cand["maxDemDyM"] * 18.0
+                score = min(same_d, 26.0) - cand["maxRstrDyM"] * 18.0
                 if best is None or score > best[0]:
                     best = (score, cand)
             if best is not None:
@@ -1667,14 +1671,21 @@ def _place_in_venv(out_dir: pathlib.Path, preview_dir: pathlib.Path | None) -> N
         xmin, xmax, zmin, zmax = bxmin * sc, bxmax * sc, bzmin * sc, bzmax * sc
         pad_top = sp["pad_top"] * sc
         skirt = (-bymin) * sc
-        cy = sample_hm(p["x"], p["z"])
+        assert p["grounding"] == "street", f"Expected grounding='street', got {p['grounding']!r}"
+        center_s = rstr_sample_fast(p["x"], p["z"])
+        if center_s is None or center_s[1] != 1 or center_s[2] != 0:
+            rstr_bad += 1
+            continue
+        cy = float(center_s[0])
 
         dense_pts = sample_dense_grid_pts(p["x"], p["z"], p["yawDeg"], xmin, xmax, zmin, zmax, grid_step=0.5)
-        ys = sample_hm_batch(dense_pts)
+        rstr_ys: list[float] = []
         for px, pz in dense_pts:
             s = rstr_sample_fast(px, pz)
             if s is None or s[1] != 1 or s[2] != 0:
                 rstr_bad += 1
+            else:
+                rstr_ys.append(float(s[0]))
             if bldg_hit_fast(px, pz, 0.8):
                 bldg_bad += 1
             if water_alpha_radius(px, pz, 4.0):
@@ -1683,7 +1694,7 @@ def _place_in_venv(out_dir: pathlib.Path, preview_dir: pathlib.Path | None) -> N
             min_edist = min(min_edist, min_existing_dist(px, pz))
             min_tdist = min(min_tdist, min_tree_dist(px, pz))
 
-        d_min, d_max = float(ys.min()), float(ys.max())
+        d_min, d_max = min(rstr_ys), max(rstr_ys)
         worst_dy = max(worst_dy, d_max - d_min)
         worst_deck = min(worst_deck, (cy + p["yOffset"] + pad_top) - d_max)
         worst_skirt = min(worst_skirt, d_min - (cy + p["yOffset"] - skirt))
@@ -1693,6 +1704,7 @@ def _place_in_venv(out_dir: pathlib.Path, preview_dir: pathlib.Path | None) -> N
     assert rstr_bad == 0, f"rstr non-plaza/straddle hits = {rstr_bad}"
     assert bldg_bad == 0, f"RCGA building hits = {bldg_bad}"
     assert water_bad == 0, f"water hits = {water_bad}"
+    assert min_edist >= 3.0, f"existing prop dist {min_edist:.2f} < 3.0 m"
     assert min_gdist >= 6.0, f"graded cut dist {min_gdist:.2f} < 6.0 m"
 
     counts = Counter(p["asset"] for p in placed)
@@ -1700,13 +1712,13 @@ def _place_in_venv(out_dir: pathlib.Path, preview_dir: pathlib.Path | None) -> N
     manifest = {
         "version": 1,
         "zone": "place_de_la_planta",
-        "notes": "Place de la Planta Grand Civic Esplanade & Valais Cantonal Plaza (-0.90..-1.20 m skirts, pads >= +0.12 m). Verified with exact SionMapLoader.SampleBaseDemBilinear and 0.5 m dense interior grid across actual GLB bounds + RSTR class==1/flags==0 pedestrian plaza check. Zero C# edits; auto-loaded by SionCuratedPropsRenderer.",
+        "notes": "Place de la Planta Grand Civic Esplanade & Valais Cantonal Plaza (-0.90..-1.20 m skirts, pads >= +0.12 m). Grounded via grounding='street' and audited against actual streets_sion.rstr deck triangle Y on a 0.5 m dense interior grid across actual rotated GLB bounds + RSTR class==1/flags==0 pedestrian plaza check. Zero C# edits; auto-loaded by SionCuratedPropsRenderer.",
         "total_bytes": total_bytes,
         "count": len(placed),
         "y_offset_range": [min_yoff, max_yoff],
         "worst_dense_deck_margin_m": round(worst_deck, 3),
         "worst_skirt_margin_m": round(worst_skirt, 3),
-        "max_dense_dem_dy_m": round(worst_dy, 3),
+        "max_dense_rstr_dy_m": round(worst_dy, 3),
         "min_graded_cut_dist_m": round(min_gdist, 2),
         "min_existing_prop_dist_m": round(min_edist, 2),
         "min_tree_dist_m": round(min_tdist, 2),
