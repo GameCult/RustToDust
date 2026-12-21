@@ -6,6 +6,7 @@ uniform sampler2D base_surface_tex : source_color, filter_linear_mipmap, repeat_
 uniform sampler2D base_mask_tex : filter_linear_mipmap, repeat_disable;
 uniform sampler2D cutout_mask_tex : filter_nearest, repeat_disable;
 uniform float has_cutout_mask = 0.0;
+uniform float cutout_max_dist_m = 436.0;
 uniform sampler2D outer_dem_tex : filter_linear, repeat_disable;
 uniform sampler2D outer_mask_tex : filter_linear_mipmap, repeat_disable;
 uniform sampler2D delta_height_tex : filter_linear, repeat_disable;
@@ -883,17 +884,18 @@ void fragment() {
 	float half_arena = map_size * 0.5;
 	float border_dist = length(max(abs(wp.xz) - vec2(half_arena), vec2(0.0)));
 
-	// Cut 43d (Fork 2 = A): Crisp fragment discard on baked conservative urban_cutout_eroded mask
-	// (tucked 0.5 m inside curb/plinth/retaining-wall bases so zero sky-void seams appear).
-	// Derivatives dpx_*/dpy_* are already hoisted above for GLSL 330 / Forward+ safety.
-	if (is_sion > 0.5 && has_cutout_mask > 0.5 && border_dist <= 0.001) {
+	// Cut 55a: Crisp fragment discard on baked urban cutout mask ONLY inside StreetRenderer's
+	// loaded safe radius (`cutout_max_dist_m`), so valley-wide drop-pod/distant views render
+	// real terrain instead of punching a sky void past street culling distance.
+	vec3 cam_d = CAMERA_POSITION_WORLD - wp;
+	float cam_dist_xz = length(cam_d.xz);
+	if (is_sion > 0.5 && has_cutout_mask > 0.5 && border_dist <= 0.001 && cam_dist_xz < cutout_max_dist_m) {
 		vec2 cutout_uv = (wp.xz + half_arena) / map_size;
 		if (textureLod(cutout_mask_tex, cutout_uv, 0.0).r > 0.5) {
 			discard;
 		}
 	}
 
-	vec3 cam_d = CAMERA_POSITION_WORLD - wp;
 	float dist2 = dot(cam_d, cam_d);
 	float cam_dist = sqrt(dist2);
 	vec3 view_dir = cam_d / max(1e-4, cam_dist);
