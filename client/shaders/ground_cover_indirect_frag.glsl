@@ -60,17 +60,19 @@ float evalScreenSpaceGrassShadow(vec3 worldPos, vec3 sunDir, float camDist, floa
         return 1.0;
     }
 
-    float rayLen = clamp(7.5 + camDist * 0.14, 7.5, 22.0);
+    float rayLen = clamp(8.0 + camDist * 0.14, 8.0, 20.0);
     float ign = interleavedGradientNoise(gl_FragCoord.xy);
-    vec3 rayOrigin = worldPos + vec3(0.0, 0.05, 0.0);
+    vec3 rayOrigin = worldPos + vec3(0.0, 0.08, 0.0);
 
     float occ = 0.0;
     const int STEPS = 12;
     const float INV_STEPS = 1.0 / float(STEPS);
 
+    // Start beyond ContactShadowsCompositorEffect's 0..0.65m near contact range so mid-range building/wall/tree
+    // shadows blend smoothly without double-darkening or coarse near-field IGN stipple.
     for (int i = 0; i < STEPS; ++i) {
-        float s = (float(i) + 0.38 + ign * 0.48) * INV_STEPS;
-        float stepDist = rayLen * (0.18 * s + 0.82 * s * s);
+        float s = (float(i) + 0.42 + ign * 0.36) * INV_STEPS;
+        float stepDist = 0.70 + rayLen * (0.22 * s + 0.78 * s * s);
         vec3 sampleWorld = rayOrigin + sunDir * stepDist;
         vec4 clip = u_frame.viewProj * vec4(sampleWorld, 1.0);
         if (clip.w <= zNear) {
@@ -92,20 +94,20 @@ float evalScreenSpaceGrassShadow(vec3 worldPos, vec3 sunDir, float camDist, floa
         float sampleLinearZ = linearizeReverseZ(sDepth, zNear, zFar);
         float rayLinearZ = clip.w;
         float delta = rayLinearZ - sampleLinearZ;
-        float bias = max(0.06, rayLinearZ * 0.0045 + stepDist * 0.012);
-        float maxThick = clamp(0.45 + stepDist * 0.42 + rayLinearZ * 0.025, 0.45, 6.5);
+        float bias = max(0.09, rayLinearZ * 0.005 + stepDist * 0.015);
+        float maxThick = clamp(0.65 + stepDist * 0.45 + rayLinearZ * 0.025, 0.65, 6.5);
         if (delta > bias && delta < maxThick) {
-            float hitNear = smoothstep(bias, bias * 2.6, delta);
-            float hitFar = 1.0 - smoothstep(maxThick * 0.65, maxThick, delta);
-            float rayFade = 1.0 - s * 0.30;
+            float hitNear = smoothstep(bias, bias * 3.2, delta);
+            float hitFar = 1.0 - smoothstep(maxThick * 0.62, maxThick, delta);
+            float rayFade = 1.0 - s * 0.28;
             occ = max(occ, hitNear * hitFar * rayFade * edgeFade);
-            if (occ > 0.92) {
+            if (occ > 0.90) {
                 break;
             }
         }
     }
 
-    return 1.0 - occ * 0.86 * distFade;
+    return 1.0 - occ * 0.80 * distFade;
 }
 
 float hash21(vec2 p) {
@@ -367,25 +369,31 @@ void main() {
     vec3 sunColor = u_frame.sunColorHorizon.rgb;
     float horizonElev = u_frame.sunColorHorizon.w;
 
-    // Ground & botanical self-AO darkening near roots/interior (lifted shrub floor prevents charcoal blotches in shade)
-    float aoFloor = isRock ? 0.68 : (isShrub ? 0.66 : 0.56);
-    float ao = mix(aoFloor, 1.0, smoothstep(0.0, 0.78, tip)) * mix(0.68, 1.0, atlasAo);
+    // Ground & botanical self-AO darkening near roots/interior: deep grounded grass roots (0.24 -> 1.0)
+    // prevent flat pastel-sticker look while lifted shrub floor resists charcoal blotches in understory shade.
+    float aoFloor = isRock ? 0.68 : (isShrub ? 0.54 : 0.24);
+    float aoRamp = isShrub ? smoothstep(0.0, 0.72, tip) : smoothstep(0.0, 0.65, tip);
+    float atlasAoFloor = isShrub ? 0.68 : 0.55;
+    float ao = mix(aoFloor, 1.0, aoRamp) * mix(atlasAoFloor, 1.0, atlasAo);
 
     // SkyView LUT hemisphere IBL scaled by live skyExposure + matching nocturnal ambient floor from AtmosphereSystem
     float skyExposure = max(0.05, u_frame.liveAtmoParams.x);
     float nightFactor = clamp(u_frame.liveAtmoParams.z, 0.0, 1.0);
 
-    // Screen-space contact & building/wall/tree/ridge shadows against pre-grass opaque depth buffer
+    // Mid-range screen-space building/wall/tree/ridge shadows against pre-grass opaque depth buffer
     float ssShadow = evalScreenSpaceGrassShadow(v_worldPos, sunDir, camDist, nightFactor);
     float directVis = max(0.18, terrainSunTerm) * ssShadow;
 
-    // Diffuse sun + terrain/screen-space shadow (matte bark & faceted stone vs soft wrap on chlorophyll blades/leaves)
-    float wrapNdotL = clamp(dot(n, sunDir) * 0.55 + 0.45, 0.0, 1.0);
+    // Diffuse sun + terrain/screen-space shadow: tightened wrap (0.22 on grass) for crisp sunlit-vs-shaded 3D blade contrast
+    float wrapFloor = isShrub ? 0.30 : 0.22;
+    float wrapNdotL = clamp(dot(n, sunDir) * (1.0 - wrapFloor) + wrapFloor, 0.0, 1.0);
     float lambert = max(dot(n, sunDir), 0.0);
     float diffTerm = isRock
         ? (lambert * 0.65 + 0.35 * wrapNdotL)
         : mix(lambert * 0.55 + 0.45 * wrapNdotL, wrapNdotL, leafMask);
-    vec3 directSun = sunColor * sunEnergy * (diffTerm * directVis);
+    // Grounded basal self-shadowing: roots receive reduced direct sun so blades emerge from dark turf shadow
+    float rootSunOcc = isRock ? 1.0 : mix(isShrub ? 0.62 : 0.38, 1.0, smoothstep(0.0, 0.55, tip));
+    vec3 directSun = sunColor * sunEnergy * (diffTerm * directVis * rootSunOcc);
 
     // Chlorophyll subsurface translucency when backlit by the sun (modulated by ormt.a & ssShadow; ZERO on wood & scree rocks)
     vec3 subsurface = vec3(0.0);
