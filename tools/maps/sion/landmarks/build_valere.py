@@ -475,14 +475,20 @@ def _build_textured_material(
     return mat
 
 
-def _build_flat_pbr_material(name: str, rgba: tuple[float, float, float, float], metallic: float, roughness: float, emission=None) -> bpy.types.Material:
+def _build_flat_pbr_material(name: str, rgba: tuple[float, float, float, float], metallic: float, roughness: float, emission=None, blend: bool = False) -> bpy.types.Material:
     mat = bpy.data.materials.new(name=name)
     mat.use_nodes = True
     mat.use_backface_culling = True
     bsdf = mat.node_tree.nodes["Principled BSDF"]
-    bsdf.inputs["Base Color"].default_value = rgba
+    bsdf.inputs["Base Color"].default_value = (rgba[0], rgba[1], rgba[2], 1.0)
     bsdf.inputs["Metallic"].default_value = metallic
     bsdf.inputs["Roughness"].default_value = roughness
+    if blend or rgba[3] < 0.999:
+        bsdf.inputs["Alpha"].default_value = rgba[3]
+        if hasattr(mat, "blend_method"):
+            mat.blend_method = "BLEND"
+        if hasattr(mat, "surface_render_method"):
+            mat.surface_render_method = "BLENDED"
     if emission is not None and "Emission Color" in bsdf.inputs:
         bsdf.inputs["Emission Color"].default_value = (*emission, 1.0)
         bsdf.inputs["Emission Strength"].default_value = 2.2
@@ -503,10 +509,10 @@ def build_materials() -> dict[str, bpy.types.Material]:
     mats["timber_warm"] = _build_textured_material("timber_warm", *_make_timber_maps(RES, 707, brightness=1.15), metallic=0.0, normal_strength=0.90)
     mats["cobble_apron"] = _build_textured_material("cobble_apron", *_make_cobble_maps(RES, 808), metallic=0.02, normal_strength=1.20)
     mats["cliff_rock"] = _build_textured_material("cliff_rock", *_make_cliff_rock_maps(RES, 909), metallic=0.01, normal_strength=1.30)
-    mats["blush_plaster"] = _build_textured_material("blush_plaster", *_make_plaster_maps(RES, 1111, (0.72, 0.63, 0.60)), metallic=0.0, normal_strength=0.55)
+    mats["blush_plaster"] = _build_textured_material("blush_plaster", *_make_plaster_maps(RES, 1111, (0.48, 0.43, 0.39)), metallic=0.0, normal_strength=0.65)
     mats["metal_dark"] = _build_flat_pbr_material("metal_dark", (0.040, 0.042, 0.046, 1.0), metallic=0.86, roughness=0.40)
     mats["belfry_shadow"] = _build_flat_pbr_material("belfry_shadow", (0.015, 0.015, 0.018, 1.0), metallic=0.0, roughness=0.96)
-    mats["window_glass"] = _build_flat_pbr_material("window_glass", (0.020, 0.032, 0.052, 1.0), metallic=0.14, roughness=0.08)
+    mats["window_glass"] = _build_flat_pbr_material("window_glass", (0.04, 0.06, 0.09, 0.52), metallic=0.14, roughness=0.08, blend=True)
     mats["lamp_glow"] = _build_flat_pbr_material("lamp_glow", (0.95, 0.78, 0.44, 1.0), metallic=0.0, roughness=0.25, emission=(1.0, 0.74, 0.32))
     mats["water_dark"] = _build_flat_pbr_material("water_dark", (0.04, 0.09, 0.11, 1.0), metallic=0.12, roughness=0.06)
     return mats
@@ -732,33 +738,45 @@ class WatertightBuilder:
                     self.add_box_rot(mx, y1 + mh + 0.11, mz, mw + 0.16, 0.22, thick * 0.96 + 0.18, yaw_deg, "stone_trim", 2.2)
 
     def add_arched_window(self, cx, cy, cz, w, h, depth, yaw_deg: float, glass_mat="window_glass", frame_mat="stone_trim", blush_surround: bool = False):
-        """Recessed arched or stone-framed window protrusion with dark glass + stone voussoir cap."""
+        """Deeply recessed Valais limestone embrasure with dark interior backing, stone sill, lintel & mullions."""
+        # Dark recessed interior backing cavity (prevents bright white cutout look from any angle)
+        bx, by, bz = rot_y_gltf((0, 0, depth * 0.14), yaw_deg)
+        self.add_box_rot(cx + bx, cy + by, cz + bz, w * 0.96, h * 0.96, 0.10, yaw_deg, "belfry_shadow", 1.0)
+        # Translucent untextured glass pane recessed inside stone reveal
+        gx, gy, gz = rot_y_gltf((0, 0, depth * 0.34), yaw_deg)
+        self.add_box_rot(cx + gx, cy + gy, cz + gz, w * 0.94, h * 0.94, 0.06, yaw_deg, glass_mat, 1.0)
         if blush_surround:
-            # Pale blush-cream Valere canon-house plastered surround
-            self.add_box_rot(cx, cy, cz, w + 0.36, h + 0.36, depth, yaw_deg, "blush_plaster", 2.5)
-            # Inner glass pane proud of surround slightly
-            gx, gy, gz = rot_y_gltf((0, 0, depth * 0.52), yaw_deg)
-            self.add_box_rot(cx + gx, cy + gy, cz + gz, w, h, 0.08, yaw_deg, glass_mat, 1.0)
-            # Central timber mullion cross
-            self.add_box_rot(cx + gx * 1.12, cy + gy, cz + gz * 1.12, 0.09, h, 0.08, yaw_deg, "timber_warm", 1.5)
-            self.add_box_rot(cx + gx * 1.12, cy + gy + h * 0.08, cz + gz * 1.12, w, 0.08, 0.08, yaw_deg, "timber_warm", 1.5)
+            # Chamfered dark-timber mullion/transom recessed cleanly inside stone reveal
+            mx, my, mz = rot_y_gltf((0, 0, depth * 0.42), yaw_deg)
+            self.add_box_rot(cx + mx, cy + my, cz + mz, 0.09, h * 0.96, 0.07, yaw_deg, "timber_dark", 1.5)
+            self.add_box_rot(cx + mx, cy + my + h * 0.12, cz + mz, w * 0.96, 0.08, 0.07, yaw_deg, "timber_dark", 1.5)
+            # Weathered limestone jambs projecting proud for real shadow depth
+            for sgn in (-1.0, 1.0):
+                jx, jy, jz = rot_y_gltf((sgn * (w * 0.5 + 0.13), 0, depth * 0.62), yaw_deg)
+                self.add_box_rot(cx + jx, cy + jy, cz + jz, 0.26, h + 0.04, depth * 0.98, yaw_deg, frame_mat, 2.2)
+            # Projecting sloped stone sill with drip ledge
+            sx, sy, sz = rot_y_gltf((0, -h * 0.5 - 0.11, depth * 0.78), yaw_deg)
+            self.add_box_rot(cx + sx, cy + sy, cz + sz, w + 0.64, 0.22, depth * 1.32, yaw_deg, frame_mat, 2.0)
+            # Heavy dressed limestone lintel hood + keystone block
+            lx, ly, lz = rot_y_gltf((0, h * 0.5 + 0.14, depth * 0.72), yaw_deg)
+            self.add_box_rot(cx + lx, cy + ly, cz + lz, w + 0.56, 0.28, depth * 1.18, yaw_deg, frame_mat, 2.0)
+            kx, ky, kz = rot_y_gltf((0, h * 0.5 + 0.20, depth * 0.80), yaw_deg)
+            self.add_box_rot(cx + kx, cy + ky, cz + kz, 0.24, 0.36, depth * 1.18, yaw_deg, frame_mat, 2.0)
+            # Recessed timber corbel/shutter brackets under sill for medieval Valais character
+            for sgn in (-1.0, 1.0):
+                cx_s, cy_s, cz_s = rot_y_gltf((sgn * (w * 0.42), -h * 0.5 - 0.28, depth * 0.56), yaw_deg)
+                self.add_box_rot(cx + cx_s, cy + cy_s, cz + cz_s, 0.18, 0.18, depth * 0.86, yaw_deg, "stone_trim", 2.0)
         else:
             # Stone surround jambs + sill + arched lintel + recessed dark glass
-            ox, oy, oz = rot_y_gltf((0, 0, depth * 0.5), yaw_deg)
-            # Jambs
             for sgn in (-1.0, 1.0):
-                jx, jy, jz = rot_y_gltf((sgn * (w * 0.5 + 0.12), 0, depth * 0.45), yaw_deg)
-                self.add_box_rot(cx + jx, cy + jy, cz + jz, 0.24, h, depth * 0.9, yaw_deg, frame_mat, 2.2)
-            # Sill
-            sx, sy, sz = rot_y_gltf((0, -h * 0.5 - 0.10, depth * 0.65), yaw_deg)
-            self.add_box_rot(cx + sx, cy + sy, cz + sz, w + 0.58, 0.20, depth * 1.25, yaw_deg, frame_mat, 2.0)
-            # Stepped arch crown
-            ax, ay, az = rot_y_gltf((0, h * 0.5 + 0.14, depth * 0.5), yaw_deg)
-            self.add_box_rot(cx + ax, cy + ay, cz + az, w + 0.44, 0.28, depth, yaw_deg, frame_mat, 2.0)
-            ax2, ay2, az2 = rot_y_gltf((0, h * 0.5 + 0.36, depth * 0.45), yaw_deg)
-            self.add_box_rot(cx + ax2, cy + ay2, cz + az2, w * 0.72, 0.22, depth * 0.9, yaw_deg, frame_mat, 2.0)
-            # Glass panel
-            self.add_box_rot(cx + ox * 0.55, cy + oy, cz + oz * 0.55, w, h + 0.08, 0.12, yaw_deg, glass_mat, 1.0)
+                jx, jy, jz = rot_y_gltf((sgn * (w * 0.5 + 0.12), 0, depth * 0.56), yaw_deg)
+                self.add_box_rot(cx + jx, cy + jy, cz + jz, 0.24, h, depth * 0.96, yaw_deg, frame_mat, 2.2)
+            sx, sy, sz = rot_y_gltf((0, -h * 0.5 - 0.10, depth * 0.72), yaw_deg)
+            self.add_box_rot(cx + sx, cy + sy, cz + sz, w + 0.58, 0.20, depth * 1.28, yaw_deg, frame_mat, 2.0)
+            ax, ay, az = rot_y_gltf((0, h * 0.5 + 0.14, depth * 0.62), yaw_deg)
+            self.add_box_rot(cx + ax, cy + ay, cz + az, w + 0.44, 0.28, depth * 1.08, yaw_deg, frame_mat, 2.0)
+            ax2, ay2, az2 = rot_y_gltf((0, h * 0.5 + 0.36, depth * 0.56), yaw_deg)
+            self.add_box_rot(cx + ax2, cy + ay2, cz + az2, w * 0.72, 0.22, depth * 0.96, yaw_deg, frame_mat, 2.0)
 
     def add_crag_boulder(self, cx, cy, cz, rx, ry, rz, seed: int, mat_name: str = "cliff_rock"):
         """Faceted mossy schist outcrop boulder (closed manifold icosphere)."""
@@ -1058,18 +1076,44 @@ def build_curtain_bastion(mats: dict[str, bpy.types.Material], hm: SionHeightmap
                 y_bot - AY, y_top - AY, thick, "rubble_stone", 4.5,
                 coping=not merlons, merlons=merlons,
             )
-            # Courtyard wall-walk ledge on inner edge
+            # Courtyard wall-walk ledge on inner edge + chamfered stone corbels / timber machicolation brackets
             b.add_wall_seg(
                 (p0[0] - AX, p0[1] - AZ), (p1[0] - AX, p1[1] - AZ),
                 y_top - AY - 2.3, y_top - AY - 1.55, thick + 0.95, "plinth_stone", 4.0,
             )
-            # Occasional exterior buttress spur gripping cliff rock
             seg_len = math.hypot(p1[0] - p0[0], p1[1] - p0[1])
+            yaw = math.degrees(math.atan2(-(p1[1] - p0[1]), p1[0] - p0[0]))
+            dx_n, dz_n = (p1[0] - p0[0]) / max(seg_len, 1e-4), (p1[1] - p0[1]) / max(seg_len, 1e-4)
+            # Continuous dressed stone coping ledge along outer face under merlons
+            mx_c = 0.5 * (p0[0] + p1[0]) - AX
+            mz_c = 0.5 * (p0[1] + p1[1]) - AZ
+            b.add_box_rot(mx_c, y_top - AY - 0.14, mz_c, seg_len + 0.12, 0.28, thick + 0.34, yaw, "stone_trim", 2.6)
+            # Chamfered stone corbels + weathered timber machicolation brackets under the parapet overhang
+            n_corb = max(2, int(seg_len // 2.4))
+            for ci in range(n_corb):
+                t_c = (ci + 0.5) / n_corb
+                cx_w = p0[0] + (p1[0] - p0[0]) * t_c - AX
+                cz_w = p0[1] + (p1[1] - p0[1]) * t_c - AZ
+                b.add_box_rot(cx_w, y_top - AY - 0.52, cz_w, 0.34, 0.50, thick + 0.48, yaw, "stone_trim", 2.0)
+                b.add_box_rot(cx_w, y_top - AY - 0.86, cz_w, 0.26, 0.28, thick + 0.28, yaw, "timber_dark", 1.8)
+            # Occasional exterior buttress spur gripping cliff rock with sloped weather-cap
             if seg_len > 9.0:
-                mx = 0.5 * (p0[0] + p1[0]) - AX
-                mz = 0.5 * (p0[1] + p1[1]) - AZ
-                yaw = math.degrees(math.atan2(-(p1[1] - p0[1]), p1[0] - p0[0]))
-                b.add_box_rot(mx, (y_bot + y_top) * 0.5 - AY - 2.0, mz, 1.5, (y_top - y_bot) - 3.5, thick + 1.25, yaw, "plinth_stone", 4.0)
+                b.add_box_rot(mx_c, (y_bot + y_top) * 0.5 - AY - 2.2, mz_c, 1.55, (y_top - y_bot) - 3.6, thick + 1.32, yaw, "plinth_stone", 4.0)
+                b.add_box_rot(mx_c, y_top - AY - 4.0, mz_c, 1.68, 0.32, thick + 1.44, yaw, "stone_trim", 2.2)
+            # Recessed arrow-slit embrasure on exterior face of tall wall segments
+            if seg_len > 7.5 and (y_top - max(g0, g1)) > 4.6:
+                nx_o, nz_o = -dz_n, dx_n
+                for sgn_s in (-1.0, 1.0):
+                    sx_w = mx_c + nx_o * sgn_s * (thick * 0.5 + 0.03)
+                    sz_w = mz_c + nz_o * sgn_s * (thick * 0.5 + 0.03)
+                    slit_y = y_top - AY - 2.95
+                    b.add_box_rot(sx_w, slit_y, sz_w, 0.24, 1.15, 0.14, yaw, "belfry_shadow", 1.0)
+                    for j_off in (-0.22, 0.22):
+                        jx = sx_w + dx_n * j_off
+                        jz = sz_w + dz_n * j_off
+                        b.add_box_rot(jx, slit_y, jz, 0.20, 1.32, 0.22, yaw, "stone_trim", 2.0)
+                    b.add_box_rot(sx_w, slit_y - 0.68, sz_w, 0.68, 0.18, 0.28, yaw, "stone_trim", 2.0)
+                    b.add_box_rot(sx_w, slit_y + 0.68, sz_w, 0.68, 0.20, 0.26, yaw, "stone_trim", 2.0)
 
     # South sheer cliff curtain wall (SW bastion -> below basilica -> east apse)
     curtain_run([
@@ -1078,10 +1122,20 @@ def build_curtain_bastion(mats: dict[str, bpy.types.Material], hm: SionHeightmap
     ], wall_h=6.8, thick=1.75, merlons=True, skirt=16.0)
 
     # West bastion loop overlooking Sion city (geotag_basilique_de_valere at 95.66, -198.52!)
-    curtain_run([
+    west_loop = [
         (81.5, -198.5), (65.0, -206.5), (47.5, -214.0),
         (46.5, -226.5), (63.5, -239.5), (84.0, -251.5),
-    ], wall_h=5.8, thick=1.60, merlons=True, skirt=16.0)
+    ]
+    curtain_run(west_loop, wall_h=5.8, thick=1.60, merlons=True, skirt=18.0)
+
+    # Solid dressed-stone junction piers at every bend of the west bastion loop (closes wall seams cleanly!)
+    for px, pz in west_loop[1:-1]:
+        py = hm.sample(px, pz)
+        r_pier = 1.65 if (abs(px - 63.5) < 1.0) else 1.38
+        b.add_box(px - AX - r_pier, px - AX + r_pier, py - 18.0 - AY, py + 6.45 - AY, pz - AZ - r_pier, pz - AZ + r_pier, "rubble_stone", 3.6)
+        b.add_box(px - AX - (r_pier + 0.22), px - AX + (r_pier + 0.22), py - 18.0 - AY, py - 1.2 - AY, pz - AZ - (r_pier + 0.22), pz - AZ + (r_pier + 0.22), "plinth_stone", 4.0)
+        b.add_box(px - AX - (r_pier + 0.16), px - AX + (r_pier + 0.16), py + 6.32 - AY, py + 6.62 - AY, pz - AZ - (r_pier + 0.16), pz - AZ + (r_pier + 0.16), "stone_trim", 2.2)
+        b.add_box(px - AX - (r_pier + 0.10), px - AX + (r_pier + 0.10), py - 1.25 - AY, py - 0.95 - AY, pz - AZ - (r_pier + 0.10), pz - AZ + (r_pier + 0.10), "stone_trim", 2.4)
 
     # North ridge wall connecting west bastion -> north canon cliff -> gatehouse approach
     curtain_run([
@@ -1223,8 +1277,17 @@ def build_canon_wing(mats: dict[str, bpy.types.Material]) -> bpy.types.Object:
     b = WatertightBuilder("valere_canon_wing", mats)
     hx, hz = 10.6, 4.9  # 21.2m x 9.8m wing
 
-    # Deep foundation skirt (-14m to 0.5m)
-    b.add_box(-hx - 0.2, hx + 0.2, -14.0, 0.8, -hz - 0.2, hz + 0.2, "plinth_stone", 4.5)
+    # Deep battered craggy foundation skirt (-15.5m to 0.85m) + chamfered watertable molding course
+    b.add_box(-hx - 0.55, hx + 0.55, -15.5, -1.8, -hz - 0.55, hz + 0.55, "plinth_stone", 4.5)
+    b.add_box(-hx - 0.32, hx + 0.32, -2.0, 0.72, -hz - 0.32, hz + 0.32, "plinth_stone", 4.2)
+    b.add_box(-hx - 0.44, hx + 0.44, 0.62, 0.94, -hz - 0.44, hz + 0.44, "stone_trim", 2.6)
+    # Corner masonry buttress spurs gripping steep crag rock
+    for sx in (-1.0, 1.0):
+        for sz in (-1.0, 1.0):
+            bx0 = sx * (hx + 0.05)
+            bz0 = sz * (hz + 0.05)
+            b.add_box(bx0 - 0.75, bx0 + 0.75, -15.5, 0.62, bz0 - 0.75, bz0 + 0.75, "plinth_stone", 3.8)
+            b.add_box(bx0 - 0.85, bx0 + 0.85, 0.56, 0.86, bz0 - 0.85, bz0 + 0.85, "stone_trim", 2.2)
     # Main rubble-limestone house mass (eave y = +9.8m)
     b.add_box(-hx, hx, 0.4, 9.8, -hz, hz, "rubble_stone_alt", 4.0)
     # Dressed corner quoins
@@ -1242,11 +1305,17 @@ def build_canon_wing(mats: dict[str, bpy.types.Material]) -> bpy.types.Object:
     b.add_gable_triangle(-hx, -hz, hz, 9.8, 14.2, 0.6, "rubble_stone_alt", 4.0, normal_x_pos=True)
     b.add_gable_triangle(hx, -hz, hz, 9.8, 14.2, 0.6, "rubble_stone_alt", 4.0, normal_x_pos=False)
     b.add_gable_roof(-hx - 0.95, hx + 0.95, -hz - 1.15, hz + 1.15, 9.3, 14.35, 0.42, "lauze_roof", 3.0, along_x=True)
-    # Ridge stone cap + deep dark timber soffit fascia & exposed rafter tails
+    # Ridge stone cap + deep dark timber wall-plate beams, stone corbels & dense exposed rafter tails
     b.add_box(-hx - 0.95, hx + 0.95, 14.2, 14.52, -0.26, 0.26, "stone_trim", 2.0)
-    for xi in np.arange(-hx - 0.4, hx + 0.5, 1.35):
+    for sgn in (-1.0, 1.0):
+        b.add_box(-hx - 0.65, hx + 0.65, 9.05, 9.36, sgn * (hz + 0.02), sgn * (hz + 0.28), "timber_dark", 2.0)
+        b.add_box(-hx - 0.92, hx + 0.92, 8.98, 9.38, sgn * (hz + 0.95), sgn * (hz + 1.14), "timber_dark", 2.0)
+    for xi in np.arange(-hx - 0.4, hx + 0.5, 0.88):
         for sgn in (-1.0, 1.0):
-            b.add_box(xi - 0.09, xi + 0.09, 8.95, 9.38, sgn * (hz + 0.02), sgn * (hz + 1.05), "timber_dark", 1.8)
+            b.add_box(xi - 0.09, xi + 0.09, 8.95, 9.38, sgn * (hz + 0.02), sgn * (hz + 1.08), "timber_dark", 1.8)
+    for xi in np.arange(-hx + 0.8, hx - 0.4, 2.25):
+        for sgn in (-1.0, 1.0):
+            b.add_box(xi - 0.14, xi + 0.14, 8.58, 9.06, sgn * (hz + 0.02), sgn * (hz + 0.42), "stone_trim", 1.8)
 
     # Stone chimney stacks with slate rain caps
     for cx in (-5.2, 6.4):
@@ -1259,10 +1328,17 @@ def build_canon_wing(mats: dict[str, bpy.types.Material]) -> bpy.types.Object:
         for row_y, wh in ((4.2, 1.65), (7.35, 1.48)):
             for wx in (-7.4, -3.7, 0.0, 3.7, 7.4):
                 b.add_arched_window(wx, row_y, sgn * (hz + 0.08), 1.25, wh, 0.26, yaw, blush_surround=True)
-        # Arched recessed oak cellar/entry doors on ground floor
+        # Recessed arched oak cellar/entry doors on ground floor with projecting threshold & stone lintel
         for dx in (-5.5, 5.5):
-            b.add_box(dx - 0.95, dx + 0.95, 0.4, 2.75, sgn * hz - 0.1, sgn * (hz + 0.22), "stone_trim", 2.2)
-            b.add_box(dx - 0.72, dx + 0.72, 0.4, 2.52, sgn * hz - 0.05, sgn * (hz + 0.28), "timber_warm", 2.0)
+            # Dark reveal backing
+            b.add_box(dx - 0.78, dx + 0.78, 0.88, 2.66, sgn * hz - 0.04, sgn * (hz + 0.12), "belfry_shadow", 1.0)
+            # Recessed timber door leaf
+            b.add_box(dx - 0.68, dx + 0.68, 0.92, 2.54, sgn * hz - 0.02, sgn * (hz + 0.18), "timber_warm", 2.0)
+            # Projecting stone jambs, threshold sill & heavy lintel hood
+            for js in (-1.0, 1.0):
+                b.add_box(dx + js * 0.84 - 0.14, dx + js * 0.84 + 0.14, 0.84, 2.74, sgn * hz - 0.05, sgn * (hz + 0.34), "stone_trim", 2.0)
+            b.add_box(dx - 1.08, dx + 1.08, 0.72, 0.94, sgn * hz - 0.05, sgn * (hz + 0.52), "stone_trim", 2.2)
+            b.add_box(dx - 1.06, dx + 1.06, 2.68, 2.98, sgn * hz - 0.05, sgn * (hz + 0.42), "stone_trim", 2.2)
         # Dark zinc vertical downspout at corner
         b.add_cylinder(hx - 0.45, 0.4, 9.3, sgn * (hz + 0.16), 0.065, 0.065, 8, "metal_dark", 1.2)
 

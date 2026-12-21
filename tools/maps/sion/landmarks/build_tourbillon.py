@@ -537,7 +537,7 @@ def build_materials(tex_dir: Path) -> dict[str, bpy.types.Material]:
 
     a, n, o = _gen_rubble_limestone(512, seed=101, dark_moss=False)
     mats["tourbillon_limestone"] = _make_pbr_mat(
-        "tourbillon_limestone", tex_dir, a, n, o, normal_strength=1.25, jpg_q=84
+        "tourbillon_limestone", tex_dir, a, n, o, normal_strength=1.25, jpg_q=78
     )
 
     a, n, o = _gen_rubble_limestone(384, seed=202, dark_moss=True)
@@ -920,20 +920,20 @@ class CastleBuilder:
         slit_w: float = 0.22,
         frame_w: float = 0.52,
     ):
-        """Protruding chamfered limestone arrow-slit surround with deep dark shadow recess."""
+        """Protruding chamfered limestone arrow-slit embrasure with deep dark shadow recess."""
         tx, tz = -nz, nx
         yaw = -math.atan2(tz, tx)
-        # Left/right jamb stones + lintel + sill
+        # Left/right splayed jamb stones + projecting sloped sill + heavy lintel hood
         off = (slit_w + frame_w * 0.45) * 0.5
         for side in (-1.0, 1.0):
             self.add_box_world(
-                wx + tx * side * off + nx * 0.06, wz + tz * side * off + nz * 0.06,
-                frame_w * 0.45, 0.24, y_bot - 0.12, y_top + 0.12,
-                "tourbillon_ashlar_trim", yaw_rad=yaw, ao_bot=0.86, ao_top=0.96,
+                wx + tx * side * off + nx * 0.09, wz + tz * side * off + nz * 0.09,
+                frame_w * 0.48, 0.30, y_bot - 0.14, y_top + 0.14,
+                "tourbillon_ashlar_trim", yaw_rad=yaw, ao_bot=0.82, ao_top=0.96,
             )
-        self.add_box_world(wx + nx * 0.07, wz + nz * 0.07, slit_w + frame_w * 0.9, 0.26, y_bot - 0.20, y_bot, "tourbillon_ashlar_trim", yaw_rad=yaw)
-        self.add_box_world(wx + nx * 0.07, wz + nz * 0.07, slit_w + frame_w * 0.9, 0.26, y_top, y_top + 0.22, "tourbillon_ashlar_trim", yaw_rad=yaw)
-        self.add_box_world(wx + nx * 0.02, wz + nz * 0.02, slit_w + 0.04, 0.14, y_bot, y_top, "tourbillon_shadow_recess", yaw_rad=yaw, ao_bot=0.4, ao_top=0.4)
+        self.add_box_world(wx + nx * 0.12, wz + nz * 0.12, slit_w + frame_w * 1.05, 0.36, y_bot - 0.24, y_bot, "tourbillon_ashlar_trim", yaw_rad=yaw, ao_bot=0.80, ao_top=0.96)
+        self.add_box_world(wx + nx * 0.11, wz + nz * 0.11, slit_w + frame_w * 1.00, 0.34, y_top, y_top + 0.24, "tourbillon_ashlar_trim", yaw_rad=yaw, ao_bot=0.82, ao_top=0.96)
+        self.add_box_world(wx + nx * 0.02, wz + nz * 0.02, slit_w + 0.06, 0.16, y_bot, y_top, "tourbillon_shadow_recess", yaw_rad=yaw, ao_bot=0.32, ao_top=0.32)
 
     def add_lancet_window(
         self,
@@ -1744,19 +1744,44 @@ def build_rampart_east(hm: SionHeightmap, mats: dict, col: bpy.types.Collection)
     for i in range(len(east_pts) - 1):
         p0, p1 = east_pts[i], east_pts[i + 1]
         ys = hm.sample_min_seg(p0[0], p0[1], p1[0], p1[1], margin_m=1.4) - 6.0
+        dx, dz = p1[0] - p0[0], p1[1] - p0[1]
+        ln = max(math.hypot(dx, dz), 1e-4)
+        nx, nz = dz / ln, -dx / ln  # outward NE/E
+        yaw_seg = -math.atan2(dz, dx)
         cb.add_wall_seg(
             p0[0], p0[1], p1[0], p1[1],
             thickness=1.55, y_skirt=max(150.0, ys), y_plinth_top=172.0, y_top=top_ys[i],
             merlons=True, merlon_h=1.36, merlon_w=1.42, gap_w=1.02,
             parapet_side=-1, ruin_seed=200 + i,
         )
-        # Buttresses anchoring the high east perimeter wall into the rocky crag
+        # Stepped inner wall-walk masonry ledge with stone paving cap
+        wx_in, wz_in = 0.5 * (p0[0] + p1[0]) - nx * 1.12, 0.5 * (p0[1] + p1[1]) - nz * 1.12
+        cb.add_box_world(wx_in, wz_in, ln + 0.22, 0.90, top_ys[i] - 1.25, top_ys[i] - 0.68, "tourbillon_moss_stone", yaw_rad=yaw_seg)
+        # Weathered iron-banded lookout brackets & stone corbels under outer parapet
+        n_brk = max(1, int(ln // 4.5))
+        for bi in range(n_brk):
+            tb = (bi + 0.5) / n_brk
+            bx_o = p0[0] + dx * tb + nx * 0.90
+            bz_o = p0[1] + dz * tb + nz * 0.90
+            cb.add_box_world(bx_o, bz_o, 0.28, 0.42, top_ys[i] - 0.96, top_ys[i] - 0.36, "tourbillon_ashlar_trim", yaw_rad=yaw_seg)
+        # Recessed arrow-slit embrasure on exterior face of east curtain bays
+        if i in (0, 2, 4):
+            cb.add_arrow_slit(0.5 * (p0[0] + p1[0]) + nx * 0.78, 0.5 * (p0[1] + p1[1]) + nz * 0.78, nx, nz, 174.6, 176.4)
+        # Stepped battered medieval cliff buttresses with sloped ashlar weather-caps
         if i in (1, 3):
-            dx, dz = p1[0] - p0[0], p1[1] - p0[1]
-            ln = math.hypot(dx, dz)
-            nx, nz = dz / ln, -dx / ln  # outward NE/E
-            mx, mz = 0.5 * (p0[0] + p1[0]) + nx * 1.0, 0.5 * (p0[1] + p1[1]) + nz * 1.0
-            cb.add_box_world(mx, mz, 1.45, 1.55, max(149.0, ys), 175.8, "tourbillon_moss_stone", yaw_rad=-math.atan2(dz, dx), batter=0.40)
+            mx, mz = 0.5 * (p0[0] + p1[0]) + nx * 1.05, 0.5 * (p0[1] + p1[1]) + nz * 1.05
+            cb.add_box_world(mx, mz, 1.58, 1.72, max(149.0, ys), 172.4, "tourbillon_moss_stone", yaw_rad=yaw_seg, batter=0.42)
+            cb.add_box_world(mx - nx * 0.12, mz - nz * 0.12, 1.38, 1.34, 172.3, 175.9, "tourbillon_limestone", yaw_rad=yaw_seg, batter=0.18)
+            cb.add_box_world(mx - nx * 0.12, mz - nz * 0.12, 1.52, 1.48, 175.8, 176.2, "tourbillon_ashlar_trim", yaw_rad=yaw_seg)
+
+    # Solid dressed-stone corner junction quoin piers at every bend of the east curtain wall (eliminates raw seams!)
+    for idx in range(1, len(east_pts) - 1):
+        px, pz = east_pts[idx]
+        yp_g = hm.sample(px, pz) - 6.5
+        yp_top = max(top_ys[idx - 1], top_ys[idx]) + 0.55
+        cb.add_box_world(px, pz, 2.25, 2.25, max(149.5, yp_g), 172.2, "tourbillon_moss_stone", batter=0.35)
+        cb.add_box_world(px, pz, 2.02, 2.02, 172.1, yp_top, "tourbillon_limestone")
+        cb.add_box_world(px, pz, 2.22, 2.22, yp_top - 0.15, yp_top + 0.20, "tourbillon_ashlar_trim")
 
     # 2. SE Stepped/Ramped Curtain Wall connecting South Gatehouse -> SE Donjon
     se_pts = [(320.2, -488.6), (328.4, -484.2), (336.5, -485.8), (341.8, -486.9)]
@@ -1764,20 +1789,30 @@ def build_rampart_east(hm: SionHeightmap, mats: dict, col: bpy.types.Collection)
     for i in range(len(se_pts) - 1):
         p0, p1 = se_pts[i], se_pts[i + 1]
         ys = hm.sample_min_seg(p0[0], p0[1], p1[0], p1[1], margin_m=1.4) - 6.0
+        dx, dz = p1[0] - p0[0], p1[1] - p0[1]
+        ln = max(math.hypot(dx, dz), 1e-4)
+        nx, nz = -dz / ln, dx / ln
+        yaw_seg = -math.atan2(dz, dx)
         cb.add_wall_seg(
             p0[0], p0[1], p1[0], p1[1],
             thickness=1.60, y_skirt=ys, y_plinth_top=171.6, y_top=se_tops[i],
             merlons=True, merlon_h=1.36, merlon_w=1.38, gap_w=0.98,
             parapet_side=1, ruin_seed=220 + i,
         )
-        dx, dz = p1[0] - p0[0], p1[1] - p0[1]
-        ln = math.hypot(dx, dz)
-        nx, nz = -dz / ln, dx / ln
+        cb.add_box_world(0.5 * (p0[0] + p1[0]) - nx * 1.12, 0.5 * (p0[1] + p1[1]) - nz * 1.12, ln + 0.18, 0.82, se_tops[i] - 1.32, se_tops[i] - 0.82, "tourbillon_ashlar_trim", yaw_rad=yaw_seg)
         cb.add_arrow_slit(0.5 * (p0[0] + p1[0]) + nx * 0.80, 0.5 * (p0[1] + p1[1]) + nz * 0.80, nx, nz, 174.8, 176.6)
+    for idx in range(1, len(se_pts) - 1):
+        px, pz = se_pts[idx]
+        yp_g = hm.sample(px, pz) - 6.0
+        yp_top = max(se_tops[idx - 1], se_tops[idx]) + 0.45
+        cb.add_box_world(px, pz, 2.20, 2.20, max(150.0, yp_g), 171.8, "tourbillon_moss_stone", batter=0.30)
+        cb.add_box_world(px, pz, 1.98, 1.98, 171.7, yp_top, "tourbillon_limestone")
+        cb.add_box_world(px, pz, 2.16, 2.16, yp_top - 0.14, yp_top + 0.18, "tourbillon_ashlar_trim")
 
     # 3. ICONIC SLENDER CYLINDRICAL CANTILEVERED TOURELLE (SE/East Corner — signature spire in Sion-Tourbillon-1a.jpg!)
     tx_c, tz_c = 356.6, -496.4
-    # Multi-tier conical corbel stone support flaring cleanly out from the rampart corner!
+    # Multi-tier conical corbel stone support + chamfered seating collar into the SE wall corner!
+    cb.add_cylinder_world(tx_c, tz_c, 0.56, 0.78, 174.1, 175.0, "tourbillon_moss_stone", segs=16, ao_bot=0.68, ao_top=0.84)
     for tier, (r0, r1, y0, y1) in enumerate([
         (0.72, 1.00, 175.0, 176.2),
         (1.00, 1.30, 176.2, 177.2),
