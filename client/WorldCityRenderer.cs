@@ -20,6 +20,7 @@ public partial class WorldCityRenderer : Node3D
     public const double MaxUploadBudgetMs = 3.5;
     public const int MaxDestructionRebuildsPerFrame = 1;
     public const int MaxKitRebuildsPerFrame = 2;
+    public const int MaxDamageMaterialUpdatesPerFrame = 2;
     private const float FrustumCullMinDistSq = 135f * 135f;
     private const float FrustumShadowMinDistSq = 64f * 64f;
     private const float FrustumRearConeCosSq = 0.22f * 0.22f;
@@ -115,7 +116,11 @@ public partial class WorldCityRenderer : Node3D
     private string? _builtForDir;
     private SionCityCatalog? _boundCatalog;
     private SionCityDestructionState? _boundDestruction;
+    private WallAssemblyRecipe? _valereRecipe;
     private Vector3 _lastCamPos;
+
+    internal SionAsyncTileStageQueue StageQueue => _stageQueue;
+    internal Vector3 LastCamPos => _lastCamPos;
 
     public bool SynchronousStreaming { get; set; }
     public bool IsBuilt { get; private set; }
@@ -134,6 +139,7 @@ public partial class WorldCityRenderer : Node3D
     public double MaxSingleUploadMs { get; private set; }
     public int LastFrameDestructionRebuilds { get; private set; }
     public int LastFrameKitRebuilds { get; private set; }
+    public int LastFrameDamageMaterialUpdates { get; private set; }
     public int PendingStageCount => _stageQueue.PendingCount + _stageQueue.ReadyCount;
 
     public bool HasTileVisibleGeometry(int tileIdx)
@@ -615,10 +621,11 @@ public partial class WorldCityRenderer : Node3D
         _stageQueue.NotifyCameraPosition(
             camPos.X,
             camPos.Z,
-            (_, _, tileIdx) => _tileByIdx.TryGetValue(tileIdx, out var te)
+            (tx, tz, _) => _tileByIdx.TryGetValue(tz * SionCityCatalog.TileGrid + tx, out var te)
                 ? DistanceSqXzToAabb(camPos.X, camPos.Z, te.BoundsMin, te.BoundsMax)
                 : float.PositiveInfinity);
         int kitRebuildsThisFrame = 0;
+        int destructionRebuildsThisFrame = 0;
         int maxUploads = SynchronousStreaming ? int.MaxValue : MaxUploadsPerFrame;
         double uploadBudgetMs = SynchronousStreaming ? 0.0 : MaxUploadBudgetMs;
         int uploadedThisFrame = _stageQueue.DrainBudgetedClosest(
@@ -634,23 +641,31 @@ public partial class WorldCityRenderer : Node3D
             },
             res =>
             {
-                bool uploaded = CommitStagedResult(res, catalog, destruction, out bool rebuiltKit);
+                bool uploaded = CommitStagedResult(res, catalog, destruction, out bool rebuiltKit, out bool rebuiltDestruction);
                 if (rebuiltKit)
                 {
                     kitRebuildsThisFrame++;
+                }
+                if (rebuiltDestruction)
+                {
+                    destructionRebuildsThisFrame++;
                 }
                 return uploaded;
             },
             out double uploadMs,
             out double maxSingleMs,
-            canCommit: SynchronousStreaming
-                ? null
-                : res =>
+            canCommit: res =>
+            {
+                if (res.Kind is not (SionTileStageKind.Lod2Glb or SionTileStageKind.Lod1Rcga or SionTileStageKind.IntactKit or SionTileStageKind.DamagedKit or SionTileStageKind.RcgaCollapsePatch))
                 {
-                    if (res.Kind != SionTileStageKind.IntactKit && res.Kind != SionTileStageKind.DamagedKit)
-                    {
-                        return true;
-                    }
+                    return false;
+                }
+                if (SynchronousStreaming)
+                {
+                    return true;
+                }
+                if (res.Kind is SionTileStageKind.IntactKit or SionTileStageKind.DamagedKit)
+                {
                     if (kitRebuildsThisFrame < MaxKitRebuildsPerFrame)
                     {
                         return true;
@@ -659,7 +674,20 @@ public partial class WorldCityRenderer : Node3D
                         ? destruction.TileRenderVersions[res.TileIdx]
                         : 0;
                     return res.RenderVer != curTileRenderVer;
-                });
+                }
+                if (res.Kind == SionTileStageKind.RcgaCollapsePatch)
+                {
+                    if (destructionRebuildsThisFrame < MaxDestructionRebuildsPerFrame)
+                    {
+                        return true;
+                    }
+                    int curTileRenderVer = destruction is not null && (uint)res.TileIdx < (uint)destruction.TileRenderVersions.Length
+                        ? destruction.TileRenderVersions[res.TileIdx]
+                        : 0;
+                    return res.RenderVer != curTileRenderVer;
+                }
+                return true;
+            });
         LastFrameUploadCount = uploadedThisFrame;
         LastFrameUploadMs = uploadMs;
         StagedUploadCount += uploadedThisFrame;
@@ -693,14 +721,16 @@ public partial class WorldCityRenderer : Node3D
         int lod2Count = 0;
         int kitCount = 0;
         int culledCount = 0;
-        int destructionRebuildsThisFrame = 0;
+        int damageMaterialUpdatesThisFrame = 0;
 
-        // In live (non-synchronous) mode, pre-select the nearest dirty destruction tile
-        // so heavy combat barrages never hitch a single frame.
-        int allowedDestructionTileIdx = -1;
+        // In live (non-synchronous) mode, pre-select up to MaxDamageMaterialUpdatesPerFrame (2)
+        // nearest dirty LOD1 tiles so multi-tile splash hits spread damage texture & kit mask uploads across frames.
+        int allowedDmgTile0 = -1;
+        int allowedDmgTile1 = -1;
         if (!SynchronousStreaming && destruction is not null)
         {
-            float bestDestructD2 = float.PositiveInfinity;
+            float bestDmgD2_0 = float.PositiveInfinity;
+            float bestDmgD2_1 = float.PositiveInfinity;
 
             for (int i = 0; i < _tiles.Count; i++)
             {
@@ -714,13 +744,20 @@ public partial class WorldCityRenderer : Node3D
                 {
                     continue;
                 }
-                int curRenderVer = destruction.TileRenderVersions[t.TileIdx];
-                if (t.BuiltRenderVer != curRenderVer)
+                int curDamageVer = destruction.TileDamageVersions[t.TileIdx];
+                if (curDamageVer != t.SyncedDamageVer || !t.UsingNearMaterial)
                 {
-                    if (d2 < bestDestructD2 || (d2 == bestDestructD2 && (allowedDestructionTileIdx < 0 || t.TileIdx < allowedDestructionTileIdx)))
+                    if (d2 < bestDmgD2_0 || (d2 == bestDmgD2_0 && (allowedDmgTile0 < 0 || t.TileIdx < allowedDmgTile0)))
                     {
-                        bestDestructD2 = d2;
-                        allowedDestructionTileIdx = t.TileIdx;
+                        bestDmgD2_1 = bestDmgD2_0;
+                        allowedDmgTile1 = allowedDmgTile0;
+                        bestDmgD2_0 = d2;
+                        allowedDmgTile0 = t.TileIdx;
+                    }
+                    else if (d2 < bestDmgD2_1 || (d2 == bestDmgD2_1 && (allowedDmgTile1 < 0 || t.TileIdx < allowedDmgTile1)))
+                    {
+                        bestDmgD2_1 = d2;
+                        allowedDmgTile1 = t.TileIdx;
                     }
                 }
             }
@@ -806,7 +843,7 @@ public partial class WorldCityRenderer : Node3D
                     {
                         long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
                         var stagedRcga = SionTileMeshStaging.BuildRcgaTile(catalog, t.Tx, t.Tz);
-                        t.RcgaMesh = UploadStagedRcgaTile(catalog, t, stagedRcga, destruction, out bool hasCollapsed, out bool allCollapsed);
+                        t.RcgaMesh = UploadStagedRcgaTile(catalog, t, stagedRcga, destruction, out bool hasCollapsed, out bool allCollapsed, out _);
                         t.HasCollapsedZones = hasCollapsed;
                         t.AllCollapsed = allCollapsed;
                         t.BuiltRenderVer = curRenderVer;
@@ -836,17 +873,33 @@ public partial class WorldCityRenderer : Node3D
                         continue;
                     }
                 }
-                else if (t.BuiltRenderVer != curRenderVer &&
-                    (SynchronousStreaming || (destructionRebuildsThisFrame < MaxDestructionRebuildsPerFrame && t.TileIdx == allowedDestructionTileIdx)))
+                else if (t.BuiltRenderVer != curRenderVer)
                 {
-                    long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
-                    UpdateRcgaTileCollapseIndices(catalog, t, destruction, out bool hasCollapsed, out bool allCollapsed);
-                    t.HasCollapsedZones = hasCollapsed;
-                    t.AllCollapsed = allCollapsed;
-                    t.BuiltRenderVer = curRenderVer;
-                    TileRebuilds++;
-                    destructionRebuildsThisFrame++;
-                    LastRebuildMs = (System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+                    if (SynchronousStreaming)
+                    {
+                        long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+                        UpdateRcgaTileCollapseIndices(catalog, t, destruction, curRenderVer, out bool hasCollapsed, out bool allCollapsed);
+                        t.HasCollapsedZones = hasCollapsed;
+                        t.AllCollapsed = allCollapsed;
+                        t.BuiltRenderVer = curRenderVer;
+                        TileRebuilds++;
+                        destructionRebuildsThisFrame++;
+                        LastRebuildMs = (System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+                    }
+                    else if (_stageQueue.CanEnqueue(SionTileStageKind.RcgaCollapsePatch, t.TileIdx, curRenderVer))
+                    {
+                        var snap = CaptureRcgaCollapsePatchSnapshot(catalog, t, destruction, curRenderVer);
+                        if (snap is not null)
+                        {
+                            _stageQueue.EnqueueRcgaCollapsePatch(
+                                t.Tx,
+                                t.Tz,
+                                t.TileIdx,
+                                d2 * 0.25f,
+                                curRenderVer,
+                                () => BuildStagedRcgaCollapsePatch(catalog, snap));
+                        }
+                    }
                 }
 
                 if (t.RcgaMesh.GetSurfaceCount() == 0 || t.AllCollapsed)
@@ -899,9 +952,15 @@ public partial class WorldCityRenderer : Node3D
 
                 if (destruction is not null && (curDamageVer != t.SyncedDamageVer || !t.UsingNearMaterial))
                 {
-                    UpdateTileDamageMaterial(catalog, t, destruction);
-                    t.SyncedDamageVer = curDamageVer;
-                    t.UsingNearMaterial = true;
+                    if (SynchronousStreaming ||
+                        (damageMaterialUpdatesThisFrame < MaxDamageMaterialUpdatesPerFrame &&
+                         (t.TileIdx == allowedDmgTile0 || t.TileIdx == allowedDmgTile1)))
+                    {
+                        UpdateTileDamageMaterial(catalog, t, destruction);
+                        t.SyncedDamageVer = curDamageVer;
+                        t.UsingNearMaterial = true;
+                        damageMaterialUpdatesThisFrame++;
+                    }
                 }
                 else if (destruction is null && !ReferenceEquals(t.Instance.MaterialOverride, _intactMaterial))
                 {
@@ -1035,6 +1094,7 @@ public partial class WorldCityRenderer : Node3D
         CulledTileCount = culledCount;
         LastFrameDestructionRebuilds = destructionRebuildsThisFrame;
         LastFrameKitRebuilds = kitRebuildsThisFrame;
+        LastFrameDamageMaterialUpdates = damageMaterialUpdatesThisFrame;
     }
 
     private void ShowLod2StandInOrHide(
@@ -1320,9 +1380,11 @@ public partial class WorldCityRenderer : Node3D
         SionTileStageResult res,
         SionCityCatalog catalog,
         SionCityDestructionState? destruction,
-        out bool rebuiltKit)
+        out bool rebuiltKit,
+        out bool rebuiltDestruction)
     {
         rebuiltKit = false;
+        rebuiltDestruction = false;
         if (res.Generation != _stagingGeneration)
         {
             return false;
@@ -1352,11 +1414,11 @@ public partial class WorldCityRenderer : Node3D
                 {
                     int curRenderVer = destruction is not null ? destruction.TileRenderVersions[entry.TileIdx] : 0;
                     long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
-                    entry.RcgaMesh = UploadStagedRcgaTile(catalog, entry, stagedRcga, destruction, out bool hasCollapsed, out bool allCollapsed);
+                    entry.RcgaMesh = UploadStagedRcgaTile(catalog, entry, stagedRcga, destruction, out bool hasCollapsed, out bool allCollapsed, out bool deferredCollapse);
                     entry.HasCollapsedZones = hasCollapsed;
                     entry.AllCollapsed = allCollapsed;
-                    entry.BuiltRenderVer = curRenderVer;
-                    if (curRenderVer > 0)
+                    entry.BuiltRenderVer = deferredCollapse ? 0 : curRenderVer;
+                    if (!deferredCollapse && curRenderVer > 0)
                     {
                         TileRebuilds++;
                         LastRebuildMs = (System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
@@ -1377,6 +1439,28 @@ public partial class WorldCityRenderer : Node3D
                         entry.HasKitBuilt = true;
                         entry.KitRenderVer = curRenderVer;
                         rebuiltKit = true;
+                        return true;
+                    }
+                    return false;
+                }
+
+            case SionTileStageKind.RcgaCollapsePatch:
+                {
+                    int curRenderVer = destruction is not null ? destruction.TileRenderVersions[entry.TileIdx] : 0;
+                    if (entry.RcgaMesh is not null &&
+                        entry.RcgaMesh.GetSurfaceCount() > 0 &&
+                        res.RenderVer == curRenderVer &&
+                        entry.BuiltRenderVer != curRenderVer &&
+                        res.Payload is StagedRcgaCollapsePatch stagedPatch)
+                    {
+                        long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+                        ApplyStagedRcgaCollapsePatch(entry, stagedPatch);
+                        entry.HasCollapsedZones = stagedPatch.HasCollapsed;
+                        entry.AllCollapsed = stagedPatch.AllCollapsed;
+                        entry.BuiltRenderVer = curRenderVer;
+                        TileRebuilds++;
+                        rebuiltDestruction = true;
+                        LastRebuildMs = (System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
                         return true;
                     }
                     return false;
@@ -1414,10 +1498,12 @@ public partial class WorldCityRenderer : Node3D
         StagedRcgaTile staged,
         SionCityDestructionState? destruction,
         out bool hasCollapsed,
-        out bool allCollapsed)
+        out bool allCollapsed,
+        out bool deferredCollapse)
     {
         hasCollapsed = false;
         allCollapsed = true;
+        deferredCollapse = false;
         var outMesh = new ArrayMesh();
         if (staged.IsEmpty)
         {
@@ -1465,8 +1551,17 @@ public partial class WorldCityRenderer : Node3D
         if (destruction is not null &&
             (destruction.HasCollapsedBuildingsInTile(entry.Tx, entry.Tz) || destruction.HasDecomposedCellsInTile(entry.Tx, entry.Tz)))
         {
-            entry.RcgaMesh = outMesh;
-            UpdateRcgaTileCollapseIndices(catalog, entry, destruction, out hasCollapsed, out allCollapsed);
+            if (SynchronousStreaming)
+            {
+                entry.RcgaMesh = outMesh;
+                int curRenderVer = destruction.TileRenderVersions[entry.TileIdx];
+                UpdateRcgaTileCollapseIndices(catalog, entry, destruction, curRenderVer, out hasCollapsed, out allCollapsed);
+            }
+            else
+            {
+                // Defer collapse/patch CPU build to async RcgaCollapsePatch worker so stream-in never hitches.
+                deferredCollapse = true;
+            }
         }
 
         return outMesh;
@@ -1964,15 +2059,52 @@ public partial class WorldCityRenderer : Node3D
         }
     }
 
-    private void UpdateRcgaTileCollapseIndices(
+    private sealed class RcgaCollapsePatchSnapshot
+    {
+        public required int Tx;
+        public required int Tz;
+        public required int TileIdx;
+        public required int RenderVer;
+        public required int IndexStrideBytes;
+        public required byte[] BaseIndexBytes;
+        public required byte[]? PrevLiveIndexBytes;
+        public required ulong[] PrevCollapsedMasks;
+        public required HashSet<ushort>? PrevDecomposedBldgs;
+        public required ulong[] CurCollapsedMasks;
+        public required bool TileHasDecompNow;
+        public HashSet<ushort>? DecomposedBuildings;
+        public HashSet<(ushort BuildingId, byte ZoneIndex)>? DecomposedZones;
+        public HashSet<(ushort BuildingId, byte ZoneIndex, byte SegIndex)>? DecomposedSegs;
+        public Dictionary<WallCellKey, int>? DecomposedCellMissingCounts;
+        public HashSet<(ushort BuildingId, ushort QuoinIndex, short CellV)>? ActiveQuoins;
+        public HashSet<(ushort BuildingId, byte ZoneIndex, byte SegIndex, bool IsMaxEnd)>? AllQuoinPeersDecomposed;
+        public WallAssemblyRecipe? Recipe;
+    }
+
+    private sealed class StagedRcgaCollapsePatch
+    {
+        public int RenderVer;
+        public bool HasCollapsed;
+        public bool AllCollapsed;
+        public byte[]? LiveIndexBytes;
+        public int MinDirtyByte;
+        public int MaxDirtyByte;
+        public ulong[]? AppliedCollapsedMasks;
+        public HashSet<ushort>? AppliedDecomposedBldgs;
+        public bool NeedPatchRebuild;
+        public Vector3[]? PatchPos;
+        public Vector3[]? PatchNorm;
+        public Vector2[]? PatchUv;
+        public Color[]? PatchCol;
+        public int[]? PatchIdx;
+    }
+
+    private RcgaCollapsePatchSnapshot? CaptureRcgaCollapsePatchSnapshot(
         SionCityCatalog catalog,
         CityTileEntry entry,
         SionCityDestructionState? destruction,
-        out bool hasCollapsed,
-        out bool allCollapsed)
+        int renderVer)
     {
-        hasCollapsed = false;
-        allCollapsed = true;
         if (entry.RcgaMesh is null ||
             entry.RcgaMesh.GetSurfaceCount() == 0 ||
             entry.BaseIndexBytes is null ||
@@ -1980,17 +2112,177 @@ public partial class WorldCityRenderer : Node3D
             !catalog.TryGetTileGeometry(entry.Tx, entry.Tz, out var tile) ||
             tile is null)
         {
-            return;
+            return null;
         }
-        entry.LiveIndexBytes ??= (byte[])entry.BaseIndexBytes.Clone();
+
+        int bCount = tile.Buildings.Length;
+        var curCollapsedMasks = new ulong[bCount];
+        bool tileHasDecompNow = destruction is not null && destruction.HasDecomposedCellsInTile(entry.Tx, entry.Tz);
+
+        HashSet<ushort>? decompBuildings = null;
+        HashSet<(ushort BuildingId, byte ZoneIndex)>? decompZones = null;
+        HashSet<(ushort BuildingId, byte ZoneIndex, byte SegIndex)>? decompSegs = null;
+        Dictionary<WallCellKey, int>? cellMissingCounts = null;
+        HashSet<(ushort BuildingId, ushort QuoinIndex, short CellV)>? activeQuoins = null;
+        HashSet<(ushort BuildingId, byte ZoneIndex, byte SegIndex, bool IsMaxEnd)>? allQuoinPeersDecomposed = null;
+
+        for (int b = 0; b < bCount; b++)
+        {
+            ref readonly var bh = ref tile.Buildings[b];
+            ulong curMask = destruction is not null ? destruction.GetCollapsedMask(bh.BuildingId) : 0UL;
+            curCollapsedMasks[b] = curMask;
+
+            if (!tileHasDecompNow || !destruction!.HasBuildingDecomposedCells(bh.BuildingId))
+            {
+                continue;
+            }
+
+            decompBuildings ??= new HashSet<ushort>();
+            decompBuildings.Add(bh.BuildingId);
+
+            var keys = destruction.GetDecomposedCellKeysForBuilding(bh.BuildingId);
+            if (keys.Count > 0)
+            {
+                cellMissingCounts ??= new Dictionary<WallCellKey, int>(keys.Count);
+                for (int ki = 0; ki < keys.Count; ki++)
+                {
+                    var k = keys[ki];
+                    if (!destruction.TryGetWallCellState(in k, out var st) || st is null)
+                    {
+                        continue;
+                    }
+                    cellMissingCounts[k] = st.MissingCount;
+                    if (k.Kind == ConstructiveMemberKind.CornerQuoinColumn && st.MissingCount > 0)
+                    {
+                        activeQuoins ??= new HashSet<(ushort BuildingId, ushort QuoinIndex, short CellV)>();
+                        activeQuoins.Add((bh.BuildingId, k.CornerQuoinIndex, k.CellV));
+                    }
+                }
+            }
+
+            for (int z = 0; z < bh.ZoneCount; z++)
+            {
+                if ((curMask & (1UL << z)) != 0UL)
+                {
+                    continue;
+                }
+                if (!destruction.HasZoneDecomposedCells(bh.BuildingId, (byte)z))
+                {
+                    continue;
+                }
+                decompZones ??= new HashSet<(ushort BuildingId, byte ZoneIndex)>();
+                decompZones.Add((bh.BuildingId, (byte)z));
+
+                if (catalog.TryGetConstructiveZoneData(bh.BuildingId, z, out var zoneData) &&
+                    zoneData.Segments.Length > 0)
+                {
+                    for (int si = 0; si < zoneData.Segments.Length; si++)
+                    {
+                        if (!destruction.HasSegmentDecomposedCells(bh.BuildingId, (byte)z, (byte)si))
+                        {
+                            continue;
+                        }
+                        decompSegs ??= new HashSet<(ushort BuildingId, byte ZoneIndex, byte SegIndex)>();
+                        decompSegs.Add((bh.BuildingId, (byte)z, (byte)si));
+                        if (zoneData.AreAllQuoinPeersDecomposedMin(si, destruction, bh.BuildingId, (byte)z))
+                        {
+                            allQuoinPeersDecomposed ??= new HashSet<(ushort BuildingId, byte ZoneIndex, byte SegIndex, bool IsMaxEnd)>();
+                            allQuoinPeersDecomposed.Add((bh.BuildingId, (byte)z, (byte)si, false));
+                        }
+                        if (zoneData.AreAllQuoinPeersDecomposedMax(si, destruction, bh.BuildingId, (byte)z))
+                        {
+                            allQuoinPeersDecomposed ??= new HashSet<(ushort BuildingId, byte ZoneIndex, byte SegIndex, bool IsMaxEnd)>();
+                            allQuoinPeersDecomposed.Add((bh.BuildingId, (byte)z, (byte)si, true));
+                        }
+                    }
+                }
+            }
+        }
+
+        WallAssemblyRecipe? recipe = null;
+        if (tileHasDecompNow)
+        {
+            _valereRecipe ??= WallAssemblyRecipe.LoadValereOrThrow();
+            recipe = _valereRecipe;
+        }
+
+        return new RcgaCollapsePatchSnapshot
+        {
+            Tx = entry.Tx,
+            Tz = entry.Tz,
+            TileIdx = entry.TileIdx,
+            RenderVer = renderVer,
+            IndexStrideBytes = entry.IndexStrideBytes,
+            BaseIndexBytes = entry.BaseIndexBytes,
+            PrevLiveIndexBytes = entry.LiveIndexBytes is not null ? (byte[])entry.LiveIndexBytes.Clone() : null,
+            PrevCollapsedMasks = (ulong[])entry.AppliedCollapsedMasks.Clone(),
+            PrevDecomposedBldgs = entry.AppliedDecomposedBldgs is not null ? new HashSet<ushort>(entry.AppliedDecomposedBldgs) : null,
+            CurCollapsedMasks = curCollapsedMasks,
+            TileHasDecompNow = tileHasDecompNow,
+            DecomposedBuildings = decompBuildings,
+            DecomposedZones = decompZones,
+            DecomposedSegs = decompSegs,
+            DecomposedCellMissingCounts = cellMissingCounts,
+            ActiveQuoins = activeQuoins,
+            AllQuoinPeersDecomposed = allQuoinPeersDecomposed,
+            Recipe = recipe,
+        };
+    }
+
+    private static bool HasAnyActiveQuoinInSnapshot(
+        ushort[] quoins,
+        HashSet<(ushort BuildingId, ushort QuoinIndex, short CellV)>? activeQuoins,
+        ushort buildingId,
+        float cellY0,
+        float cellY1)
+    {
+        if (quoins.Length == 0 || activeQuoins is null)
+        {
+            return false;
+        }
+        short minQv = (short)MathF.Floor(cellY0 / ConstructiveGeometryKernel.CellHeightM);
+        short maxQv = (short)MathF.Floor((cellY1 - 1e-4f) / ConstructiveGeometryKernel.CellHeightM);
+        for (int i = 0; i < quoins.Length; i++)
+        {
+            ushort qi = quoins[i];
+            for (short qv = minQv; qv <= maxQv; qv++)
+            {
+                if (activeQuoins.Contains((buildingId, qi, qv)))
+                {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static StagedRcgaCollapsePatch BuildStagedRcgaCollapsePatch(
+        SionCityCatalog catalog,
+        RcgaCollapsePatchSnapshot snap)
+    {
+        bool hasCollapsed = false;
+        bool allCollapsed = true;
+        if (!catalog.TryGetTileGeometry(snap.Tx, snap.Tz, out var tile) || tile is null)
+        {
+            return new StagedRcgaCollapsePatch
+            {
+                RenderVer = snap.RenderVer,
+                HasCollapsed = false,
+                AllCollapsed = true,
+            };
+        }
+
+        byte[] liveIndexBytes = snap.PrevLiveIndexBytes ?? (byte[])snap.BaseIndexBytes.Clone();
+        ulong[] appliedCollapsedMasks = snap.PrevCollapsedMasks;
+        HashSet<ushort>? appliedDecomposedBldgs = snap.PrevDecomposedBldgs;
 
         var unpacked = tile.GetOrBuildUnpackedRenderTile();
-        int stride = entry.IndexStrideBytes;
+        int stride = snap.IndexStrideBytes;
         int minDirtyByte = int.MaxValue;
         int maxDirtyByte = 0;
 
-        bool tileHasDecompNow = destruction is not null && destruction.HasDecomposedCellsInTile(entry.Tx, entry.Tz);
-        bool hadTileDecompPrev = entry.AppliedDecomposedBldgs is { Count: > 0 };
+        bool tileHasDecompNow = snap.TileHasDecompNow;
+        bool hadTileDecompPrev = appliedDecomposedBldgs is { Count: > 0 };
         bool needPatchRebuild = tileHasDecompNow || hadTileDecompPrev;
 
         List<Vector3>? patchPos = needPatchRebuild ? new List<Vector3>(128) : null;
@@ -1998,12 +2290,12 @@ public partial class WorldCityRenderer : Node3D
         List<Vector2>? patchUv = needPatchRebuild ? new List<Vector2>(128) : null;
         List<Color>? patchCol = needPatchRebuild ? new List<Color>(128) : null;
         List<int>? patchIdx = needPatchRebuild ? new List<int>(192) : null;
-        WallAssemblyRecipe? recipe = tileHasDecompNow ? WallAssemblyRecipe.LoadValereOrThrow() : null;
+        WallAssemblyRecipe? recipe = snap.Recipe;
 
         for (int b = 0; b < tile.Buildings.Length; b++)
         {
             ref readonly var bh = ref tile.Buildings[b];
-            ulong curMask = destruction is not null ? destruction.GetCollapsedMask(bh.BuildingId) : 0UL;
+            ulong curMask = snap.CurCollapsedMasks[b];
             if (curMask != 0UL)
             {
                 hasCollapsed = true;
@@ -2014,9 +2306,9 @@ public partial class WorldCityRenderer : Node3D
                 allCollapsed = false;
             }
 
-            ulong prevMask = entry.AppliedCollapsedMasks[b];
-            bool bldgHasDecomp = tileHasDecompNow && destruction!.HasBuildingDecomposedCells(bh.BuildingId);
-            bool bldgHadDecomp = entry.AppliedDecomposedBldgs is not null && entry.AppliedDecomposedBldgs.Contains(bh.BuildingId);
+            ulong prevMask = appliedCollapsedMasks[b];
+            bool bldgHasDecomp = tileHasDecompNow && snap.DecomposedBuildings is not null && snap.DecomposedBuildings.Contains(bh.BuildingId);
+            bool bldgHadDecomp = appliedDecomposedBldgs is not null && appliedDecomposedBldgs.Contains(bh.BuildingId);
 
             if (curMask == prevMask && !bldgHasDecomp && !bldgHadDecomp)
             {
@@ -2029,7 +2321,7 @@ public partial class WorldCityRenderer : Node3D
             {
                 int iCnt = tile.Slices[bh.FirstZoneSliceIndex + z].RenderIndexCount;
                 bool zoneCollapsed = (curMask & (1UL << z)) != 0UL;
-                bool zoneHasDecomp = bldgHasDecomp && destruction!.HasZoneDecomposedCells(bh.BuildingId, (byte)z);
+                bool zoneHasDecomp = bldgHasDecomp && snap.DecomposedZones is not null && snap.DecomposedZones.Contains((bh.BuildingId, (byte)z));
 
                 if (iCnt > 0 && ((changed & (1UL << z)) != 0UL || zoneHasDecomp || bldgHadDecomp))
                 {
@@ -2037,11 +2329,11 @@ public partial class WorldCityRenderer : Node3D
                     int byteLen = iCnt * stride;
                     if (zoneCollapsed)
                     {
-                        Array.Clear(entry.LiveIndexBytes, byteOff, byteLen);
+                        Array.Clear(liveIndexBytes, byteOff, byteLen);
                     }
                     else
                     {
-                        Buffer.BlockCopy(entry.BaseIndexBytes, byteOff, entry.LiveIndexBytes, byteOff, byteLen);
+                        Buffer.BlockCopy(snap.BaseIndexBytes, byteOff, liveIndexBytes, byteOff, byteLen);
 
                         if (zoneHasDecomp && recipe is not null)
                         {
@@ -2049,7 +2341,7 @@ public partial class WorldCityRenderer : Node3D
                             if (z < bldgZones.Length && bldgZones[z].Kind == CgaZoneKind.FloorSlab)
                             {
                                 // Clear intact slab triangles; emit intact quadrants as patch boxes while decomposed quadrants render via FortressBreachRenderer
-                                Array.Clear(entry.LiveIndexBytes, byteOff, byteLen);
+                                Array.Clear(liveIndexBytes, byteOff, byteLen);
                                 int slabPal = bldgZones[z].MaterialClass switch
                                 {
                                     CgaMaterialClass.FortressStone => 1,
@@ -2067,7 +2359,7 @@ public partial class WorldCityRenderer : Node3D
                                     1f,
                                     bh.LocalSlot / 255f);
                                 EmitIntactFloorSlabQuadPatches(
-                                    catalog, destruction!, bh.BuildingId, (byte)z, in bldgZones[z], slabColor,
+                                    catalog, snap, bh.BuildingId, (byte)z, in bldgZones[z], slabColor,
                                     patchPos!, patchNorm!, patchUv!, patchCol!, patchIdx!);
                             }
                             else if (catalog.TryGetConstructiveZoneData(bh.BuildingId, z, out var zoneData) &&
@@ -2078,7 +2370,7 @@ public partial class WorldCityRenderer : Node3D
                                 bool anySegDecomp = false;
                                 for (int si = 0; si < segments.Length; si++)
                                 {
-                                    bool sd = destruction!.HasSegmentDecomposedCells(bh.BuildingId, (byte)z, (byte)si);
+                                    bool sd = snap.DecomposedSegs is not null && snap.DecomposedSegs.Contains((bh.BuildingId, (byte)z, (byte)si));
                                     segHasDecomp[si] = sd;
                                     if (sd) anySegDecomp = true;
                                 }
@@ -2091,7 +2383,7 @@ public partial class WorldCityRenderer : Node3D
                                         int sIdx = zoneData.RenderTriSegIndex[t];
                                         if (sIdx >= 0 && segHasDecomp[sIdx])
                                         {
-                                            Array.Clear(entry.LiveIndexBytes, (srcICursor + t * 3) * stride, 3 * stride);
+                                            Array.Clear(liveIndexBytes, (srcICursor + t * 3) * stride, 3 * stride);
                                         }
                                     }
 
@@ -2114,7 +2406,7 @@ public partial class WorldCityRenderer : Node3D
 
                                     EmitIntactSegmentPatchQuads(
                                         catalog,
-                                        destruction!,
+                                        snap,
                                         recipe,
                                         bh.BuildingId,
                                         (byte)z,
@@ -2142,36 +2434,90 @@ public partial class WorldCityRenderer : Node3D
                 srcICursor += iCnt;
             }
 
-            entry.AppliedCollapsedMasks[b] = curMask;
+            appliedCollapsedMasks[b] = curMask;
             if (bldgHasDecomp)
             {
-                entry.AppliedDecomposedBldgs ??= new HashSet<ushort>();
-                entry.AppliedDecomposedBldgs.Add(bh.BuildingId);
+                appliedDecomposedBldgs ??= new HashSet<ushort>();
+                appliedDecomposedBldgs.Add(bh.BuildingId);
             }
             else if (bldgHadDecomp)
             {
-                entry.AppliedDecomposedBldgs!.Remove(bh.BuildingId);
+                appliedDecomposedBldgs!.Remove(bh.BuildingId);
             }
         }
 
-        if (maxDirtyByte > minDirtyByte)
+        return new StagedRcgaCollapsePatch
+        {
+            RenderVer = snap.RenderVer,
+            HasCollapsed = hasCollapsed,
+            AllCollapsed = allCollapsed,
+            LiveIndexBytes = liveIndexBytes,
+            MinDirtyByte = minDirtyByte,
+            MaxDirtyByte = maxDirtyByte,
+            AppliedCollapsedMasks = appliedCollapsedMasks,
+            AppliedDecomposedBldgs = appliedDecomposedBldgs,
+            NeedPatchRebuild = needPatchRebuild,
+            PatchPos = needPatchRebuild && patchPos!.Count > 0 ? patchPos.ToArray() : null,
+            PatchNorm = needPatchRebuild && patchNorm!.Count > 0 ? patchNorm.ToArray() : null,
+            PatchUv = needPatchRebuild && patchUv!.Count > 0 ? patchUv.ToArray() : null,
+            PatchCol = needPatchRebuild && patchCol!.Count > 0 ? patchCol.ToArray() : null,
+            PatchIdx = needPatchRebuild && patchIdx!.Count > 0 ? patchIdx.ToArray() : null,
+        };
+    }
+
+    private void ApplyStagedRcgaCollapsePatch(CityTileEntry entry, StagedRcgaCollapsePatch staged)
+    {
+        if (staged.LiveIndexBytes is not null)
+        {
+            entry.LiveIndexBytes = staged.LiveIndexBytes;
+        }
+        if (staged.AppliedCollapsedMasks is not null)
+        {
+            entry.AppliedCollapsedMasks = staged.AppliedCollapsedMasks;
+        }
+        entry.AppliedDecomposedBldgs = staged.AppliedDecomposedBldgs;
+
+        if (entry.RcgaMesh is not null &&
+            entry.LiveIndexBytes is not null &&
+            staged.MaxDirtyByte > staged.MinDirtyByte)
         {
             RenderingServer.MeshSurfaceUpdateIndexRegion(
                 entry.RcgaMesh.GetRid(),
                 0,
-                minDirtyByte,
-                entry.LiveIndexBytes.AsSpan(minDirtyByte, maxDirtyByte - minDirtyByte));
+                staged.MinDirtyByte,
+                entry.LiveIndexBytes.AsSpan(staged.MinDirtyByte, staged.MaxDirtyByte - staged.MinDirtyByte));
         }
 
-        if (needPatchRebuild)
+        if (staged.NeedPatchRebuild)
         {
-            UpdateTilePatchMesh(entry, patchPos!, patchNorm!, patchUv!, patchCol!, patchIdx!);
+            UpdateTilePatchMeshArrays(entry, staged.PatchPos, staged.PatchNorm, staged.PatchUv, staged.PatchCol, staged.PatchIdx);
         }
+    }
+
+    private void UpdateRcgaTileCollapseIndices(
+        SionCityCatalog catalog,
+        CityTileEntry entry,
+        SionCityDestructionState? destruction,
+        int renderVer,
+        out bool hasCollapsed,
+        out bool allCollapsed)
+    {
+        var snap = CaptureRcgaCollapsePatchSnapshot(catalog, entry, destruction, renderVer);
+        if (snap is null)
+        {
+            hasCollapsed = false;
+            allCollapsed = true;
+            return;
+        }
+        var staged = BuildStagedRcgaCollapsePatch(catalog, snap);
+        ApplyStagedRcgaCollapsePatch(entry, staged);
+        hasCollapsed = staged.HasCollapsed;
+        allCollapsed = staged.AllCollapsed;
     }
 
     private static void EmitIntactFloorSlabQuadPatches(
         SionCityCatalog catalog,
-        SionCityDestructionState destruction,
+        RcgaCollapsePatchSnapshot snap,
         ushort buildingId,
         byte zoneIndex,
         in CgaZoneMeta slabZone,
@@ -2192,7 +2538,7 @@ public partial class WorldCityRenderer : Node3D
         for (byte q = 0; q < 4; q++)
         {
             var qKey = new WallCellKey(buildingId, zoneIndex, q, 0, 0, (byte)ConstructiveMemberKind.FloorSlabQuadrant);
-            if (destruction.TryGetWallCellState(in qKey, out _))
+            if (snap.DecomposedCellMissingCounts is not null && snap.DecomposedCellMissingCounts.ContainsKey(qKey))
             {
                 continue;
             }
@@ -2226,7 +2572,7 @@ public partial class WorldCityRenderer : Node3D
 
     private static void EmitIntactSegmentPatchQuads(
         SionCityCatalog catalog,
-        SionCityDestructionState destruction,
+        RcgaCollapsePatchSnapshot snap,
         WallAssemblyRecipe recipe,
         ushort buildingId,
         byte zoneIndex,
@@ -2272,8 +2618,10 @@ public partial class WorldCityRenderer : Node3D
             int segStories = SegmentCellGrid.ComputeProceduralStoryCount(segSpanYClamped);
             float segUvYScale = (segStories * SegmentCellGrid.ProceduralStoryHeightM) / segSpanYClamped;
 
-            bool peerMinDecomp = zoneData.AreAllQuoinPeersDecomposedMin(si, destruction, buildingId, zoneIndex);
-            bool peerMaxDecomp = zoneData.AreAllQuoinPeersDecomposedMax(si, destruction, buildingId, zoneIndex);
+            bool peerMinDecomp = snap.AllQuoinPeersDecomposed is not null &&
+                snap.AllQuoinPeersDecomposed.Contains((buildingId, zoneIndex, (byte)si, false));
+            bool peerMaxDecomp = snap.AllQuoinPeersDecomposed is not null &&
+                snap.AllQuoinPeersDecomposed.Contains((buildingId, zoneIndex, (byte)si, true));
 
             var nOut = new Vector3(seg.N_Out.X, seg.N_Out.Y, seg.N_Out.Z);
             var nIn = -nOut;
@@ -2307,8 +2655,12 @@ public partial class WorldCityRenderer : Node3D
                 {
                     return false;
                 }
-                return !destruction.DecomposedWallCells.ContainsKey(new WallCellKey(buildingId, zoneIndex, (byte)si, nCu, nCv)) &&
-                       !destruction.DecomposedWallCells.ContainsKey(new WallCellKey(buildingId, zoneIndex, (byte)si, nCu, nCv, (byte)ConstructiveMemberKind.FramedWindowUnit));
+                if (snap.DecomposedCellMissingCounts is null)
+                {
+                    return true;
+                }
+                return !snap.DecomposedCellMissingCounts.ContainsKey(new WallCellKey(buildingId, zoneIndex, (byte)si, nCu, nCv)) &&
+                       !snap.DecomposedCellMissingCounts.ContainsKey(new WallCellKey(buildingId, zoneIndex, (byte)si, nCu, nCv, (byte)ConstructiveMemberKind.FramedWindowUnit));
             }
 
             for (short cv = vMinCell; cv <= vMaxCell; cv++)
@@ -2321,27 +2673,27 @@ public partial class WorldCityRenderer : Node3D
 
                 grid.GetCellBoundsY(in seg, (short)(cv - 1), out float yBelow0, out float yBelow1);
                 grid.GetCellBoundsY(in seg, (short)(cv + 1), out float yAbove0, out float yAbove1);
-                bool quoinMinActive = zoneData.HasAnyActiveQuoinMin(si, destruction, buildingId, y0, y1);
-                bool quoinMaxActive = zoneData.HasAnyActiveQuoinMax(si, destruction, buildingId, y0, y1);
-                bool quoinMinBelow = (yBelow1 - yBelow0 >= 0.02f) && zoneData.HasAnyActiveQuoinMin(si, destruction, buildingId, yBelow0, yBelow1);
-                bool quoinMaxBelow = (yBelow1 - yBelow0 >= 0.02f) && zoneData.HasAnyActiveQuoinMax(si, destruction, buildingId, yBelow0, yBelow1);
-                bool quoinMinAbove = (yAbove1 - yAbove0 >= 0.02f) && zoneData.HasAnyActiveQuoinMin(si, destruction, buildingId, yAbove0, yAbove1);
-                bool quoinMaxAbove = (yAbove1 - yAbove0 >= 0.02f) && zoneData.HasAnyActiveQuoinMax(si, destruction, buildingId, yAbove0, yAbove1);
+                bool quoinMinActive = HasAnyActiveQuoinInSnapshot(zoneData.QuoinIndicesMin[si], snap.ActiveQuoins, buildingId, y0, y1);
+                bool quoinMaxActive = HasAnyActiveQuoinInSnapshot(zoneData.QuoinIndicesMax[si], snap.ActiveQuoins, buildingId, y0, y1);
+                bool quoinMinBelow = (yBelow1 - yBelow0 >= 0.02f) && HasAnyActiveQuoinInSnapshot(zoneData.QuoinIndicesMin[si], snap.ActiveQuoins, buildingId, yBelow0, yBelow1);
+                bool quoinMaxBelow = (yBelow1 - yBelow0 >= 0.02f) && HasAnyActiveQuoinInSnapshot(zoneData.QuoinIndicesMax[si], snap.ActiveQuoins, buildingId, yBelow0, yBelow1);
+                bool quoinMinAbove = (yAbove1 - yAbove0 >= 0.02f) && HasAnyActiveQuoinInSnapshot(zoneData.QuoinIndicesMin[si], snap.ActiveQuoins, buildingId, yAbove0, yAbove1);
+                bool quoinMaxAbove = (yAbove1 - yAbove0 >= 0.02f) && HasAnyActiveQuoinInSnapshot(zoneData.QuoinIndicesMax[si], snap.ActiveQuoins, buildingId, yAbove0, yAbove1);
 
                 for (short cu = uMinCell; cu <= uMaxCell; cu++)
                 {
                     var winKey = new WallCellKey(buildingId, zoneIndex, (byte)si, cu, cv, (byte)ConstructiveMemberKind.FramedWindowUnit);
-                    if (destruction.TryGetWallCellState(in winKey, out _))
+                    if (snap.DecomposedCellMissingCounts is not null && snap.DecomposedCellMissingCounts.ContainsKey(winKey))
                     {
                         continue;
                     }
 
                     var cellKey = new WallCellKey(buildingId, zoneIndex, (byte)si, cu, cv);
-                    if (destruction.TryGetWallCellState(in cellKey, out var decompCell))
+                    if (snap.DecomposedCellMissingCounts is not null && snap.DecomposedCellMissingCounts.TryGetValue(cellKey, out int missingCount))
                     {
                         // Closing solid miter-end cap sub-segments for any breached cell overlapping an intact neighbor's seam
                         // (NEVER suppress an intact peer wall's miter cap!)
-                        if (decompCell!.MissingCount > 0)
+                        if (missingCount > 0)
                         {
                             if (zoneData.ShouldEmitMiterCapMin(si, segHasDecomp, peerMinDecomp) &&
                                 SionCityCatalog.TryGetBreachedMiterCapSpan(in seg, isMaxEnd: false, cu, cw, out var minA, out var minB))
@@ -2589,15 +2941,15 @@ public partial class WorldCityRenderer : Node3D
         }
     }
 
-    private void UpdateTilePatchMesh(
+    private void UpdateTilePatchMeshArrays(
         CityTileEntry entry,
-        List<Vector3> pos,
-        List<Vector3> norm,
-        List<Vector2> uv,
-        List<Color> col,
-        List<int> idx)
+        Vector3[]? pos,
+        Vector3[]? norm,
+        Vector2[]? uv,
+        Color[]? col,
+        int[]? idx)
     {
-        if (pos.Count == 0 || idx.Count == 0)
+        if (pos is null || norm is null || uv is null || col is null || idx is null || pos.Length == 0 || idx.Length == 0)
         {
             if (entry.PatchMesh is not null)
             {
@@ -2613,11 +2965,11 @@ public partial class WorldCityRenderer : Node3D
         entry.PatchMesh ??= new ArrayMesh();
         entry.PatchMesh.ClearSurfaces();
 
-        _reusableSurfaceArrays[(int)Mesh.ArrayType.Vertex] = pos.ToArray();
-        _reusableSurfaceArrays[(int)Mesh.ArrayType.Normal] = norm.ToArray();
-        _reusableSurfaceArrays[(int)Mesh.ArrayType.TexUV] = uv.ToArray();
-        _reusableSurfaceArrays[(int)Mesh.ArrayType.Color] = col.ToArray();
-        _reusableSurfaceArrays[(int)Mesh.ArrayType.Index] = idx.ToArray();
+        _reusableSurfaceArrays[(int)Mesh.ArrayType.Vertex] = pos;
+        _reusableSurfaceArrays[(int)Mesh.ArrayType.Normal] = norm;
+        _reusableSurfaceArrays[(int)Mesh.ArrayType.TexUV] = uv;
+        _reusableSurfaceArrays[(int)Mesh.ArrayType.Color] = col;
+        _reusableSurfaceArrays[(int)Mesh.ArrayType.Index] = idx;
         entry.PatchMesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, _reusableSurfaceArrays);
         for (int s = 0; s < _reusableSurfaceArrays.Count; s++)
         {

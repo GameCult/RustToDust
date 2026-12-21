@@ -33,6 +33,66 @@ namespace RustToDust.Core
     }
 
     /// <summary>
+    /// Immutable per-tile snapshot of intact building flags for worker-thread
+    /// <see cref="SionTileOccluderBuilder.BuildTileOccluder(SionCityCatalog, int, int, SionTileOccluderSnapshot, IReadOnlySet{int}?)"/>
+    /// staging without touching mutable <see cref="SionCityDestructionState"/>.
+    /// </summary>
+    public sealed class SionTileOccluderSnapshot
+    {
+        private readonly bool[] _intactByTileBuilding;
+
+        private SionTileOccluderSnapshot(int tx, int tz, bool[] intactByTileBuilding)
+        {
+            Tx = tx;
+            Tz = tz;
+            _intactByTileBuilding = intactByTileBuilding;
+        }
+
+        public int Tx { get; }
+        public int Tz { get; }
+        public int BuildingCount => _intactByTileBuilding.Length;
+
+        public bool IsIntact(int tileBuildingIndex) =>
+            (uint)tileBuildingIndex < (uint)_intactByTileBuilding.Length &&
+            _intactByTileBuilding[tileBuildingIndex];
+
+        public static SionTileOccluderSnapshot Capture(
+            SionCityCatalog catalog,
+            int tx,
+            int tz,
+            SionCityDestructionState? destruction)
+        {
+            ArgumentNullException.ThrowIfNull(catalog);
+            if ((uint)tx >= SionCityCatalog.TileGrid || (uint)tz >= SionCityCatalog.TileGrid)
+            {
+                return new SionTileOccluderSnapshot(tx, tz, Array.Empty<bool>());
+            }
+
+            IReadOnlyList<int> bldgIds = catalog.GetBuildingIdsForTile(tx, tz);
+            if (bldgIds.Count == 0)
+            {
+                return new SionTileOccluderSnapshot(tx, tz, Array.Empty<bool>());
+            }
+
+            var intact = new bool[bldgIds.Count];
+            for (int i = 0; i < bldgIds.Count; i++)
+            {
+                int rawBid = bldgIds[i];
+                if ((uint)rawBid >= (uint)catalog.Buildings.Count)
+                {
+                    continue;
+                }
+
+                ushort bid = (ushort)rawBid;
+                intact[i] = destruction is null ||
+                    (!destruction.HasAnyDamage(bid) && destruction.GetCollapsedMask(bid) == 0UL);
+            }
+
+            return new SionTileOccluderSnapshot(tx, tz, intact);
+        }
+    }
+
+    /// <summary>
     /// Builds conservative closed-box triangle soup (<c>Vector3[] vertices, int[] indices</c>)
     /// for Godot <c>ArrayOccluder3D</c> per 192m Sion city tile.
     /// Only completely intact, non-landmark, enclosed buildings >= 25 m^2 footprint and >= 5.0 m
@@ -73,6 +133,19 @@ namespace RustToDust.Core
             IReadOnlySet<int>? replacedLandmarkBids = null)
         {
             ArgumentNullException.ThrowIfNull(catalog);
+            var snapshot = SionTileOccluderSnapshot.Capture(catalog, tx, tz, destruction);
+            return BuildTileOccluder(catalog, tx, tz, snapshot, replacedLandmarkBids);
+        }
+
+        public static TileOccluderGeometry BuildTileOccluder(
+            SionCityCatalog catalog,
+            int tx,
+            int tz,
+            SionTileOccluderSnapshot snapshot,
+            IReadOnlySet<int>? replacedLandmarkBids = null)
+        {
+            ArgumentNullException.ThrowIfNull(catalog);
+            ArgumentNullException.ThrowIfNull(snapshot);
             if ((uint)tx >= SionCityCatalog.TileGrid || (uint)tz >= SionCityCatalog.TileGrid)
             {
                 return TileOccluderGeometry.Empty;
@@ -94,6 +167,11 @@ namespace RustToDust.Core
 
             for (int i = 0; i < bldgIds.Count; i++)
             {
+                if (!snapshot.IsIntact(i))
+                {
+                    continue;
+                }
+
                 int rawBid = bldgIds[i];
                 if ((uint)rawBid >= (uint)catalog.Buildings.Count)
                 {
@@ -102,12 +180,6 @@ namespace RustToDust.Core
 
                 ushort bid = (ushort)rawBid;
                 if (replaced.Contains(bid))
-                {
-                    continue;
-                }
-
-                if (destruction is not null &&
-                    (destruction.HasAnyDamage(bid) || destruction.GetCollapsedMask(bid) != 0UL))
                 {
                     continue;
                 }

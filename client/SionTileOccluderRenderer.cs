@@ -14,6 +14,7 @@ namespace RustToDust.Client;
 /// </summary>
 public partial class SionTileOccluderRenderer : Node3D
 {
+    public const int MaxOccluderUploadsPerFrame = 1;
     private const float CullHysteresisM = 32f;
 
     private sealed class TileOccluderEntry
@@ -32,18 +33,22 @@ public partial class SionTileOccluderRenderer : Node3D
     }
 
     private readonly List<TileOccluderEntry> _tiles = new(240);
+    private readonly Dictionary<int, TileOccluderEntry> _tileByIdx = new(256);
     private WorldLodBudget _lodBudget = GraphicsSettings.GetWorldLodBudget(TerrainQuality.High);
     private string? _builtFingerprint;
     private SionCityDestructionState? _boundDestruction;
     private WorldCityRenderer? _boundWorldCity;
     private WorldCityRenderer? _resolvedWorldCity;
 
+    public bool SynchronousStreaming { get; set; }
     public bool IsBuilt { get; private set; }
     public int TileCount => _tiles.Count;
     public int TotalOccluderCount { get; private set; }
     public int ActiveOccluderCount { get; private set; }
     public int ActiveTriangleCount { get; private set; }
     public int TileRebuilds { get; private set; }
+    public int LastFrameOccluderUploads { get; private set; }
+    public double LastFrameUploadMs { get; private set; }
 
     public void BindWorldCityRenderer(WorldCityRenderer? worldCity)
     {
@@ -148,6 +153,24 @@ public partial class SionTileOccluderRenderer : Node3D
         int activeTris = 0;
 
         WorldCityRenderer? worldCity = ResolveWorldCityRenderer();
+        bool syncMode = SynchronousStreaming || worldCity is null || worldCity.SynchronousStreaming;
+        SionAsyncTileStageQueue? stageQueue = syncMode ? null : worldCity?.StageQueue;
+
+        int uploadsThisFrame = 0;
+        double uploadMs = 0.0;
+        if (stageQueue is not null)
+        {
+            uploadsThisFrame = stageQueue.DrainBudgetedClosest(
+                MaxOccluderUploadsPerFrame,
+                maxBudgetMs: 0.0,
+                res => _tileByIdx.TryGetValue(res.TileIdx, out var te)
+                    ? DistanceSqXzToAabb(camPos.X, camPos.Z, te.BoundsMin, te.BoundsMax)
+                    : float.PositiveInfinity,
+                res => CommitStagedOccluder(res, destruction),
+                out uploadMs,
+                out _,
+                canCommit: res => res.Kind == SionTileStageKind.Occluder);
+        }
 
         for (int i = 0; i < _tiles.Count; i++)
         {
@@ -159,21 +182,41 @@ public partial class SionTileOccluderRenderer : Node3D
 
             int curDestructionVer = destruction is not null ? destruction.TileRenderVersions[entry.TileIdx] : 0;
             int curDamageVer = destruction is not null ? destruction.TileDamageVersions[entry.TileIdx] : 0;
+            bool isDirty = entry.BuiltDestructionVer != curDestructionVer || entry.BuiltDamageVer != curDamageVer;
 
-            if (isActive &&
-                (entry.BuiltDestructionVer != curDestructionVer || entry.BuiltDamageVer != curDamageVer))
+            if (isActive && isDirty)
             {
-                RebuildTile(catalog, entry, destruction, curDestructionVer, curDamageVer);
+                if (syncMode || stageQueue is null)
+                {
+                    RebuildTile(catalog, entry, destruction, curDestructionVer, curDamageVer);
+                    uploadsThisFrame++;
+                    isDirty = false;
+                }
+                else if (stageQueue.CanEnqueue(SionTileStageKind.Occluder, entry.TileIdx, curDestructionVer, curDamageVer))
+                {
+                    var snapshot = SionTileOccluderSnapshot.Capture(catalog, entry.Tx, entry.Tz, destruction);
+                    stageQueue.EnqueueOccluder(
+                        catalog,
+                        snapshot,
+                        entry.Tx,
+                        entry.Tz,
+                        entry.TileIdx,
+                        d2,
+                        curDestructionVer,
+                        curDamageVer);
+                }
             }
 
+            // Never leave a stale intact occluder visible after a tile takes damage/breaches while the async rebuild is in flight.
+            bool showInstance = isActive && !isDirty && entry.TriangleCount > 0;
             if (entry.Instance is not null && entry.TriangleCount > 0)
             {
                 totalCount++;
-                if (entry.Instance.Visible != isActive)
+                if (entry.Instance.Visible != showInstance)
                 {
-                    entry.Instance.Visible = isActive;
+                    entry.Instance.Visible = showInstance;
                 }
-                if (isActive)
+                if (showInstance)
                 {
                     activeCount++;
                     activeTris += entry.TriangleCount;
@@ -188,6 +231,36 @@ public partial class SionTileOccluderRenderer : Node3D
         TotalOccluderCount = totalCount;
         ActiveOccluderCount = activeCount;
         ActiveTriangleCount = activeTris;
+        LastFrameOccluderUploads = uploadsThisFrame;
+        LastFrameUploadMs = uploadMs;
+    }
+
+    private bool CommitStagedOccluder(SionTileStageResult res, SionCityDestructionState? destruction)
+    {
+        if (res.Error is not null)
+        {
+            GD.PushWarning($"SionTileOccluderRenderer: async occluder build failed for ({res.Tx},{res.Tz}): {res.Error.Message}");
+            return false;
+        }
+        if (!_tileByIdx.TryGetValue(res.TileIdx, out var entry) || res.Payload is not TileOccluderGeometry geom)
+        {
+            return false;
+        }
+
+        int curDestructionVer = destruction is not null ? destruction.TileRenderVersions[entry.TileIdx] : 0;
+        int curDamageVer = destruction is not null ? destruction.TileDamageVersions[entry.TileIdx] : 0;
+        if (res.RenderVer != curDestructionVer || res.QualityTier != curDamageVer)
+        {
+            // Stale version: drop without consuming upload budget so the latest version can be enqueued immediately.
+            return false;
+        }
+        if (entry.BuiltDestructionVer == curDestructionVer && entry.BuiltDamageVer == curDamageVer)
+        {
+            return false;
+        }
+
+        ApplyOccluderGeometry(entry, geom, curDestructionVer, curDamageVer);
+        return true;
     }
 
     private void RebuildTile(
@@ -203,6 +276,15 @@ public partial class SionTileOccluderRenderer : Node3D
             entry.Tz,
             destruction);
 
+        ApplyOccluderGeometry(entry, geom, curDestructionVer, curDamageVer);
+    }
+
+    private void ApplyOccluderGeometry(
+        TileOccluderEntry entry,
+        TileOccluderGeometry geom,
+        int curDestructionVer,
+        int curDamageVer)
+    {
         entry.BuiltDestructionVer = curDestructionVer;
         entry.BuiltDamageVer = curDamageVer;
         TileRebuilds++;
@@ -292,14 +374,17 @@ public partial class SionTileOccluderRenderer : Node3D
 
     private void AddEntry(int tx, int tz, System.Numerics.Vector3 bmin, System.Numerics.Vector3 bmax)
     {
-        _tiles.Add(new TileOccluderEntry
+        int tileIdx = tz * SionCityCatalog.TileGrid + tx;
+        var entry = new TileOccluderEntry
         {
             Tx = tx,
             Tz = tz,
-            TileIdx = tz * SionCityCatalog.TileGrid + tx,
+            TileIdx = tileIdx,
             BoundsMin = bmin,
             BoundsMax = bmax,
-        });
+        };
+        _tiles.Add(entry);
+        _tileByIdx[tileIdx] = entry;
     }
 
     private void ClearBuilt()
@@ -323,6 +408,7 @@ public partial class SionTileOccluderRenderer : Node3D
             entry.ArrayOccluder = null;
         }
         _tiles.Clear();
+        _tileByIdx.Clear();
         _builtFingerprint = null;
         _boundDestruction = null;
         IsBuilt = false;
@@ -330,6 +416,8 @@ public partial class SionTileOccluderRenderer : Node3D
         ActiveOccluderCount = 0;
         ActiveTriangleCount = 0;
         TileRebuilds = 0;
+        LastFrameOccluderUploads = 0;
+        LastFrameUploadMs = 0.0;
     }
 
     private static float DistanceSqXzToAabb(float x, float z, System.Numerics.Vector3 min, System.Numerics.Vector3 max)
