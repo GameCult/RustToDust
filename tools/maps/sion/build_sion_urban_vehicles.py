@@ -983,8 +983,8 @@ def _build_in_blender(out_dir: pathlib.Path, preview_dir: pathlib.Path | None) -
             vb.add_box_g((sx + (0.14 if sx > 0 else -0.14), 1.86, 2.22), (0.18, 0.05, 0.05), "trim_black")
             vb.add_box_g((sx + (0.14 if sx > 0 else -0.14), 1.56, 2.22), (0.18, 0.05, 0.05), "trim_black")
             vb.add_box_g((sx + (0.24 if sx > 0 else -0.24), 1.70, 2.22), (0.08, 0.38, 0.16), "trim_black", bevel=0.01)
-            # Cab entry step
-            vb.add_box_g((sx * 0.98, 0.56, 1.68), (0.12, 0.06, 0.62), "alloy_silver")
+            # Cab entry step (pulled cleanly behind front tire: tire rear z=1.76, step z=[1.15, 1.65])
+            vb.add_box_g((sx * 0.98, 0.56, 1.40), (0.12, 0.06, 0.50), "alloy_silver")
         # Front grille + headlights
         vb.add_box_g((0.0, 0.90, 3.24), (1.28, 0.34, 0.06), "trim_black")
         vb.add_box_g((0.0, 0.96, 3.27), (1.20, 0.04, 0.03), "chrome")
@@ -1030,12 +1030,17 @@ def _build_in_blender(out_dir: pathlib.Path, preview_dir: pathlib.Path | None) -
             (2.04, 1.24), (1.38, 2.48), (-2.64, 2.48), (-2.74, 1.20)
         ]
         vb.add_profile_extrusion_g(prof, 0.99, "paint_orange", bevel=0.055, segs=2, smooth=True)
-        # Black lower bumpers, sill strips, wheel arches
-        vb.add_box_g((0.0, 0.36, 0.0), (2.02, 0.20, 5.36), "trim_black", bevel=0.025)
+        # Black lower bumpers, split sill cladding (strictly clear of wheel arches!), wheel arches
+        # Front wheel arch z=[1.36, 2.28], rear wheel arch z=[-2.08, -1.16]
+        vb.add_box_g((0.0, 0.36, 0.10), (2.02, 0.20, 2.48), "trim_black", bevel=0.025)   # center sill [-1.14, 1.34]
+        vb.add_box_g((0.0, 0.36, 2.52), (2.00, 0.20, 0.44), "trim_black", bevel=0.02)    # front apron [2.30, 2.74]
+        vb.add_box_g((0.0, 0.36, -2.40), (2.00, 0.20, 0.60), "trim_black", bevel=0.02)   # rear apron [-2.70, -2.10]
         vb.add_box_g((0.0, 0.42, 2.70), (2.00, 0.26, 0.18), "trim_black", bevel=0.02)
         vb.add_box_g((0.0, 0.44, -2.68), (2.00, 0.26, 0.18), "alloy_silver", bevel=0.02)
         for sx in (-1.00, 1.00):
-            vb.add_box_g((sx, 0.72, -0.06), (0.04, 0.14, 4.92), "trim_black")
+            vb.add_box_g((sx, 0.72, 0.10), (0.04, 0.14, 2.48), "trim_black")             # center rub strip
+            vb.add_box_g((sx, 0.72, 2.49), (0.04, 0.14, 0.38), "trim_black")             # front rub strip
+            vb.add_box_g((sx, 0.72, -2.35), (0.04, 0.14, 0.50), "trim_black")            # rear rub strip
             for wz in (1.82, -1.62):
                 vb.add_wheel_arch_g(sx * 0.98, wz, r + 0.01, r + 0.03, r + 0.10, 0.10, "trim_black")
         # High-visibility front red/white hazard chevron strip (+Z face)
@@ -1096,12 +1101,17 @@ def _build_in_blender(out_dir: pathlib.Path, preview_dir: pathlib.Path | None) -
             (1.80, 1.18), (1.16, 2.24), (-2.42, 2.24), (-2.52, 1.12)
         ]
         vb.add_profile_extrusion_g(prof, 0.96, "paint_post_yellow", bevel=0.06, segs=2, smooth=True)
-        # Black lower bumpers, sill cladding, sliding door rail
-        vb.add_box_g((0.0, 0.32, 0.0), (1.96, 0.18, 4.92), "trim_black", bevel=0.025)
+        # Black lower bumpers, split sill cladding (strictly clear of wheel arches!), sliding door rail
+        # Front wheel arch z=[1.22, 2.10], rear wheel arch z=[-1.94, -1.06]
+        vb.add_box_g((0.0, 0.32, 0.08), (1.96, 0.18, 2.24), "trim_black", bevel=0.025)   # center sill [-1.04, 1.20]
+        vb.add_box_g((0.0, 0.32, 2.32), (1.94, 0.18, 0.40), "trim_black", bevel=0.02)    # front apron [2.12, 2.52]
+        vb.add_box_g((0.0, 0.32, -2.22), (1.94, 0.18, 0.52), "trim_black", bevel=0.02)   # rear apron [-2.48, -1.96]
         vb.add_box_g((0.0, 0.38, 2.48), (1.94, 0.24, 0.16), "trim_black", bevel=0.02)
         vb.add_box_g((0.0, 0.40, -2.46), (1.94, 0.22, 0.16), "trim_black", bevel=0.02)
         for sx in (-0.97, 0.97):
-            vb.add_box_g((sx, 0.68, -0.04), (0.04, 0.12, 4.50), "trim_black")
+            vb.add_box_g((sx, 0.68, 0.08), (0.04, 0.12, 2.24), "trim_black")             # center rub strip
+            vb.add_box_g((sx, 0.68, 2.29), (0.04, 0.12, 0.34), "trim_black")             # front rub strip
+            vb.add_box_g((sx, 0.68, -2.18), (0.04, 0.12, 0.44), "trim_black")            # rear rub strip
             # Sliding-door track rail (positioned neatly BELOW the livery black bar!)
             vb.add_box_g((sx, 0.88, -1.04), (0.03, 0.042, 1.48), "trim_black")
             # EV green charge-port stripe accent on front fender

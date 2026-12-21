@@ -22,7 +22,7 @@
   "max_rstr_dy_m": 0.079,
   "min_prior_manifest_dist_m": 4.42,
   "min_pairwise_center_dist_m": 4.9,
-  "total_glb_bytes": 1253192,
+  "total_glb_bytes": 1273264,
   "placements": [
     {
       "kit": "props/sion_urban_vehicles",
