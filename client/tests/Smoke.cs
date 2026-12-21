@@ -4037,7 +4037,7 @@ public partial class Smoke : Node
             int rebuildsBefore = liveCity.TileRebuilds;
             int maxDestructPerFrame = 0;
             int maxArtPerFrame = 0;
-            for (int f = 0; f < 4; f++)
+            for (int f = 0; f < 30 && (liveCity.TileRebuilds - rebuildsBefore) < 4; f++)
             {
                 liveCity.Sync(sionState, budgetCam);
                 Check(liveCity.LastFrameDestructionRebuilds <= WorldCityRenderer.MaxDestructionRebuildsPerFrame,
@@ -4049,7 +4049,7 @@ public partial class Smoke : Node
                 await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
             }
             int totalRebuilt = liveCity.TileRebuilds - rebuildsBefore;
-            Check(totalRebuilt == 4, $"Cut 24a-2: expected all 4 dirty barrage tiles to converge over 4 frames, got {totalRebuilt}");
+            Check(totalRebuilt == 4, $"Cut 24a-2: expected all 4 dirty barrage tiles to converge asynchronously with <=1 rebuild/frame, got {totalRebuilt}");
 
             // 3. Verify an AllCollapsed close tile NEVER starves articulation rebuilds on a farther damaged tile
             sionCity.RepairAll();
