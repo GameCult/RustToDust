@@ -1013,6 +1013,11 @@ public partial class Main : Node3D
 
             case BootStage.FadingSplash:
             {
+                if (_transitionStage != TransitionStage.None)
+                {
+                    _bootStage = BootStage.Ready;
+                    break;
+                }
                 _splashFadeRemaining -= realDt;
                 float fadeAlpha = Math.Clamp(_splashFadeRemaining / 0.25f, 0f, 1f);
                 if (_splashFadeRemaining <= 0f)
@@ -4514,6 +4519,10 @@ public partial class Main : Node3D
         {
             return;
         }
+        if (_bootStage == BootStage.FadingSplash)
+        {
+            _bootStage = BootStage.Ready;
+        }
         _pendingTransitionLabel = label;
         _pendingTransitionStartTick = Stopwatch.GetTimestamp();
         _pendingTransitionLauncher = backgroundLauncher;
@@ -4565,6 +4574,7 @@ public partial class Main : Node3D
 
         try
         {
+            completedTask?.GetAwaiter().GetResult();
             onComplete?.Invoke(completedTask);
         }
         catch (Exception ex)

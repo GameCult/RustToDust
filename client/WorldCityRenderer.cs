@@ -589,10 +589,11 @@ public partial class WorldCityRenderer : Node3D
             {
                 var t = _tiles[i];
                 int curVer = destruction is not null ? destruction.TileRenderVersions[t.TileIdx] : 0;
-                if (t.HasCollapsedZones || curVer != 0 || (t.BuiltRenderVer >= 0 && t.BuiltRenderVer != curVer))
+                if (t.HasCollapsedZones || t.AllCollapsed || curVer != 0 || (t.BuiltRenderVer >= 0 && t.BuiltRenderVer != curVer))
                 {
                     t.BuiltRenderVer = -1;
                     t.HasCollapsedZones = false;
+                    t.AllCollapsed = false;
                     anyTileInvalidated = true;
                 }
                 if (t.HasKitBuilt && t.KitRenderVer == 0 && curVer == 0)
