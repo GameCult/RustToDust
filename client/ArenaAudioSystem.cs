@@ -117,12 +117,15 @@ public partial class ArenaAudioSystem : Node3D
     private readonly Dictionary<int, bool> _wasContenderWading = new();
     private readonly Dictionary<int, float> _waterSplashNextTime = new();
     private readonly List<(float X, float Z, float Expiry)> _recentExplosionPoints = new(16);
+    private readonly List<float> _recentPropShatterTimes = new(8);
     private readonly List<TerrainStampEvent> _pendingCraterStamps = new(8);
     private readonly List<LoopCandidate> _loopCandidates = new(32);
 
     private bool _initialized;
     private bool _isDummyAudio;
     private float _audioTime;
+    private Vector3 _lastListenerPos;
+    private bool _hasLastListenerPos;
     private float _timeScale = 1.0f;
     private float _pitchMultiplier = 1.0f;
     private float _overheatAlarmCooldown;
@@ -366,7 +369,9 @@ public partial class ArenaAudioSystem : Node3D
         _wasContenderWading.Clear();
         _waterSplashNextTime.Clear();
         _recentExplosionPoints.Clear();
+        _recentPropShatterTimes.Clear();
         _pendingCraterStamps.Clear();
+        _hasLastListenerPos = false;
         _overheatAlarmCooldown = 0f;
         _droneSwatAlertCooldown = 0f;
         _wasAnyLocalWeaponLocked = false;
@@ -620,6 +625,8 @@ public partial class ArenaAudioSystem : Node3D
         }
 
         _audioTime += stepDt;
+        _lastListenerPos = listenerPos;
+        _hasLastListenerPos = true;
         AdvanceVoices(stepDt);
 
         if (_overheatAlarmCooldown > 0f)
@@ -734,6 +741,8 @@ public partial class ArenaAudioSystem : Node3D
         Vector3 listenerPos)
     {
         EnsureInitialized();
+        _lastListenerPos = listenerPos;
+        _hasLastListenerPos = true;
         int localId = session.LocalContenderId;
         var state = session.ViewState;
         _pendingCraterStamps.Clear();
@@ -1738,6 +1747,95 @@ public partial class ArenaAudioSystem : Node3D
             }
         }
         return false;
+    }
+
+    public void PlayCuratedPropShatter(
+        Vector3 worldPos,
+        CuratedPropMaterial materialClass,
+        bool wasExplosive,
+        bool isCrackOnly)
+    {
+        EnsureInitialized();
+        if (materialClass == CuratedPropMaterial.Indestructible)
+        {
+            return;
+        }
+
+        const float throttleWindowSec = 0.080f;
+        const int maxPlaysPerWindow = 4;
+        for (int i = _recentPropShatterTimes.Count - 1; i >= 0; i--)
+        {
+            if (_audioTime - _recentPropShatterTimes[i] > throttleWindowSec)
+            {
+                _recentPropShatterTimes.RemoveAt(i);
+            }
+        }
+        if (_recentPropShatterTimes.Count >= maxPlaysPerWindow)
+        {
+            DedupedCount++;
+            return;
+        }
+        _recentPropShatterTimes.Add(_audioTime);
+
+        Vector3 listenerPos = _hasLastListenerPos
+            ? _lastListenerPos
+            : (GetViewport()?.GetCamera3D() is { } cam && cam.IsInsideTree() ? cam.GlobalPosition : worldPos);
+
+        float distSq = worldPos.DistanceSquaredTo(listenerPos);
+        int priority = isCrackOnly
+            ? (distSq <= 90f * 90f ? PriorityNearCombat : PriorityDistantCombat)
+            : (distSq <= 45f * 45f ? PriorityLocalImpactOrKill : (distSq <= 110f * 110f ? PriorityNearCombat : PriorityDistantCombat));
+
+        string clipKey = materialClass switch
+        {
+            CuratedPropMaterial.TimberMarket => "prop_wood_splinter",
+            CuratedPropMaterial.HeavyStone => "prop_stone_shatter",
+            _ => "prop_metal_crunch"
+        };
+
+        float volDb;
+        float pitch;
+        if (isCrackOnly)
+        {
+            volDb = -8.0f;
+            pitch = NextPitchJitter(1.12f, 1.28f);
+        }
+        else
+        {
+            (volDb, pitch) = materialClass switch
+            {
+                CuratedPropMaterial.LightStreet => (-4.5f, NextPitchJitter(1.08f, 1.22f)),
+                CuratedPropMaterial.TimberMarket => (-3.0f, NextPitchJitter(0.94f, 1.08f)),
+                CuratedPropMaterial.Vehicle => (-1.5f, NextPitchJitter(0.86f, 0.98f)),
+                CuratedPropMaterial.HeavyStone => (-1.5f, NextPitchJitter(0.84f, 0.96f)),
+                CuratedPropMaterial.Industrial => (-1.0f, NextPitchJitter(0.80f, 0.92f)),
+                _ => (-4.0f, NextPitchJitter(0.95f, 1.05f))
+            };
+        }
+
+        PlayOneShot3D(
+            clipKey,
+            worldPos,
+            listenerPos,
+            priority,
+            volDb,
+            pitch,
+            isLocalSource: false,
+            sourceEntityId: -1);
+
+        if (!isCrackOnly && wasExplosive && !HasRecentExplosionNear(worldPos.X, worldPos.Z, 8f))
+        {
+            RecordExplosionPoint(worldPos.X, worldPos.Z);
+            PlayOneShot3D(
+                "impact_explosion",
+                worldPos,
+                listenerPos,
+                PriorityLocalImpactOrKill,
+                volumeDb: -2.5f,
+                pitchScale: NextPitchJitter(0.92f, 1.06f),
+                isLocalSource: false,
+                sourceEntityId: -1);
+        }
     }
 
     private void RecordExplosionPoint(float x, float z)

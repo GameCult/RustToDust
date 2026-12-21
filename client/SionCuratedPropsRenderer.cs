@@ -28,6 +28,9 @@ public sealed partial class SionCuratedPropsRenderer : Node3D
     private const float RebuildTurnCosThreshold = 0.866f;
     private const float FrustumCullMinDistSq = 48.0f * 48.0f;
     private const float FrustumRearConeCosSq = 0.35f * 0.35f;
+    private static readonly Transform3D ZeroTransform = new(
+        new Basis(Godot.Vector3.Zero, Godot.Vector3.Zero, Godot.Vector3.Zero),
+        new Godot.Vector3(0f, -10000f, 0f));
 
     private const uint GlbMagic = 0x46546C67u;
     private const uint GlbVersion2 = 2u;
@@ -39,29 +42,13 @@ public sealed partial class SionCuratedPropsRenderer : Node3D
     private const int ComponentFloat = 5126;
     private const int ModeTriangles = 4;
 
-    private sealed class CuratedPlacementSpec
-    {
-        public string Kit { get; init; } = string.Empty;
-        public string Asset { get; init; } = string.Empty;
-        public string GlbRelativePath { get; init; } = string.Empty;
-        public float X { get; init; }
-        public float? Y { get; init; }
-        public float Z { get; init; }
-        public float YOffset { get; init; }
-        public float YawDeg { get; init; }
-        public float Scale { get; init; } = 1f;
-        public bool AlignToSlope { get; init; }
-        public float CullDistM { get; init; } = SmallFurnitureMaxDistM;
-        public bool Shadow { get; init; } = true;
-        public string Grounding { get; init; } = "street";
-        public bool IsLandmark { get; init; }
-    }
-
     private sealed class PrecomputedInstance
     {
+        public ushort PropId;
         public Godot.Vector3 Position;
         public Transform3D WorldXform;
         public float CullDistSq;
+        public int VisibleSlot = -1;
     }
 
     private sealed class AssetBatch
@@ -79,6 +66,10 @@ public sealed partial class SionCuratedPropsRenderer : Node3D
     private PropPbrPack? _pbrPack;
     private readonly List<AssetBatch> _batches = new(32);
     private readonly Dictionary<string, AssetBatch> _batchByKey = new(StringComparer.Ordinal);
+    private SionCuratedPropCatalog? _boundCatalog;
+    private (int BatchIdx, int ItemIdx)[] _slotByPropId = Array.Empty<(int, int)>();
+    private byte[] _propStates = Array.Empty<byte>();
+    private int _syncedRenderVersion = -1;
     private string? _boundDir;
     private bool _manifestLoaded;
     private bool _loadAttempted;
@@ -91,6 +82,8 @@ public sealed partial class SionCuratedPropsRenderer : Node3D
     public bool IsLoaded => _manifestLoaded;
     public int TotalPropCount { get; private set; }
     public int VisiblePropCount { get; private set; }
+    public int DestroyedPropCount { get; private set; }
+    public int RebuildBatchesCount { get; private set; }
     public int BatchCount => _batches.Count;
     public double LoadTimeMs { get; private set; }
 
@@ -129,7 +122,7 @@ public sealed partial class SionCuratedPropsRenderer : Node3D
         VisiblePropCount = 0;
     }
 
-    public void Sync(SionMapData sionMap, Godot.Vector3 camPos)
+    public void Sync(SionMapData sionMap, Godot.Vector3 camPos, SionCuratedPropDestructionState? destruction = null)
     {
         if (sionMap.Streets.PopulatedTileCount == 0)
         {
@@ -150,6 +143,19 @@ public sealed partial class SionCuratedPropsRenderer : Node3D
         {
             HideProps();
             return;
+        }
+
+        if (destruction is not null)
+        {
+            if (_syncedRenderVersion != destruction.RenderVersion)
+            {
+                SyncAllStates(destruction);
+            }
+        }
+        else if (_syncedRenderVersion != -1)
+        {
+            RepairAll();
+            _syncedRenderVersion = -1;
         }
 
         Visible = true;
@@ -248,12 +254,181 @@ public sealed partial class SionCuratedPropsRenderer : Node3D
         _ownedTextures.Clear();
         _pbrPack = null;
 
+        _boundCatalog = null;
+        _slotByPropId = Array.Empty<(int, int)>();
+        _propStates = Array.Empty<byte>();
+        _syncedRenderVersion = -1;
         TotalPropCount = 0;
         VisiblePropCount = 0;
+        DestroyedPropCount = 0;
+        RebuildBatchesCount = 0;
         _boundDir = null;
         _manifestLoaded = false;
         _loadAttempted = false;
         Invalidate();
+    }
+
+    public bool TryGetPropMeta(ushort propId, out SionCuratedPropPlacement placement, out Godot.Vector3 worldPos)
+    {
+        if (_boundCatalog is not null && propId < _boundCatalog.Count)
+        {
+            placement = _boundCatalog.Props[propId];
+            if (propId < _slotByPropId.Length)
+            {
+                var (bIdx, iIdx) = _slotByPropId[propId];
+                if ((uint)bIdx < (uint)_batches.Count && (uint)iIdx < (uint)_batches[bIdx].Items.Count)
+                {
+                    worldPos = _batches[bIdx].Items[iIdx].Position;
+                    return true;
+                }
+            }
+            worldPos = new Godot.Vector3(placement.X, placement.GroundY, placement.Z);
+            return true;
+        }
+        placement = default;
+        worldPos = default;
+        return false;
+    }
+
+    public void ApplyPropState(ushort propId, CuratedPropState state)
+    {
+        if (propId >= _propStates.Length)
+        {
+            return;
+        }
+
+        byte next = (byte)state;
+        byte prev = _propStates[propId];
+        if (prev == next)
+        {
+            return;
+        }
+
+        _propStates[propId] = next;
+        if (next == (byte)CuratedPropState.Destroyed)
+        {
+            DestroyedPropCount++;
+        }
+        else if (DestroyedPropCount > 0)
+        {
+            DestroyedPropCount--;
+        }
+
+        var (batchIdx, itemIdx) = _slotByPropId[propId];
+        if ((uint)batchIdx >= (uint)_batches.Count)
+        {
+            return;
+        }
+        var batch = _batches[batchIdx];
+        if ((uint)itemIdx >= (uint)batch.Items.Count)
+        {
+            return;
+        }
+
+        var item = batch.Items[itemIdx];
+        if (item.VisibleSlot >= 0)
+        {
+            batch.MultiMesh.SetInstanceTransform(
+                item.VisibleSlot,
+                state == CuratedPropState.Destroyed ? ZeroTransform : item.WorldXform);
+        }
+        else if (state == CuratedPropState.Intact)
+        {
+            // Repaired prop was previously skipped by RebuildBatches while Destroyed; re-slot on next Sync.
+            Invalidate();
+        }
+    }
+
+    public void SyncAllStates(SionCuratedPropDestructionState? state)
+    {
+        if (state is null || _propStates.Length == 0)
+        {
+            return;
+        }
+
+        int count = Math.Min(_propStates.Length, state.Catalog.Count);
+        int destroyed = 0;
+        bool needsVisibilityRefresh = false;
+
+        for (int i = 0; i < count; i++)
+        {
+            ushort id = (ushort)i;
+            CuratedPropState target = state.GetState(id);
+            byte next = (byte)target;
+            if (target == CuratedPropState.Destroyed)
+            {
+                destroyed++;
+            }
+
+            if (_propStates[i] == next)
+            {
+                continue;
+            }
+
+            _propStates[i] = next;
+            var (batchIdx, itemIdx) = _slotByPropId[i];
+            if ((uint)batchIdx < (uint)_batches.Count && (uint)itemIdx < (uint)_batches[batchIdx].Items.Count)
+            {
+                var batch = _batches[batchIdx];
+                var item = batch.Items[itemIdx];
+                if (item.VisibleSlot >= 0)
+                {
+                    batch.MultiMesh.SetInstanceTransform(
+                        item.VisibleSlot,
+                        target == CuratedPropState.Destroyed ? ZeroTransform : item.WorldXform);
+                }
+                else if (target == CuratedPropState.Intact)
+                {
+                    needsVisibilityRefresh = true;
+                }
+            }
+        }
+
+        DestroyedPropCount = destroyed;
+        _syncedRenderVersion = state.RenderVersion;
+        if (needsVisibilityRefresh)
+        {
+            Invalidate();
+        }
+    }
+
+    public void RepairAll()
+    {
+        if (_propStates.Length == 0)
+        {
+            return;
+        }
+
+        bool needsVisibilityRefresh = false;
+        for (int i = 0; i < _propStates.Length; i++)
+        {
+            if (_propStates[i] == (byte)CuratedPropState.Intact)
+            {
+                continue;
+            }
+
+            _propStates[i] = (byte)CuratedPropState.Intact;
+            var (batchIdx, itemIdx) = _slotByPropId[i];
+            if ((uint)batchIdx < (uint)_batches.Count && (uint)itemIdx < (uint)_batches[batchIdx].Items.Count)
+            {
+                var batch = _batches[batchIdx];
+                var item = batch.Items[itemIdx];
+                if (item.VisibleSlot >= 0)
+                {
+                    batch.MultiMesh.SetInstanceTransform(item.VisibleSlot, item.WorldXform);
+                }
+                else
+                {
+                    needsVisibilityRefresh = true;
+                }
+            }
+        }
+
+        DestroyedPropCount = 0;
+        if (needsVisibilityRefresh)
+        {
+            Invalidate();
+        }
     }
 
     private void RebindToMap(SionMapData sionMap)
@@ -270,6 +445,7 @@ public sealed partial class SionCuratedPropsRenderer : Node3D
         string kitsDir;
         try
         {
+            ClientAssets.EnsureAssetsRootRegistered();
             kitsDir = SionKitLibrary.LocateKitsDirectory();
         }
         catch (Exception ex)
@@ -278,46 +454,37 @@ public sealed partial class SionCuratedPropsRenderer : Node3D
             return;
         }
 
-        var manifestEntries = DiscoverPlacementManifests(kitsDir);
-        if (manifestEntries.Count == 0)
+        SionCuratedPropCatalog catalog = SionCuratedPropCatalog.LoadOrCreateForSion(sionMap, kitsDir);
+        if (catalog.Count == 0)
         {
-            GD.PushWarning($"SionCuratedPropsRenderer: no placement manifests found under '{kitsDir}'.");
+            GD.PushWarning($"SionCuratedPropsRenderer: no curated prop placements loaded under '{kitsDir}'.");
             return;
         }
 
-        var specs = new List<CuratedPlacementSpec>(256);
-        for (int m = 0; m < manifestEntries.Count; m++)
-        {
-            var (manifestPath, defaultKit, isLandmarkManifest) = manifestEntries[m];
-            try
-            {
-                ParseManifest(manifestPath, defaultKit, isLandmarkManifest, specs);
-            }
-            catch (Exception ex)
-            {
-                GD.PushWarning($"SionCuratedPropsRenderer: failed reading '{manifestPath}': {ex.Message}");
-            }
-        }
-
-        if (specs.Count == 0)
-        {
-            return;
-        }
+        _boundCatalog = catalog;
+        _slotByPropId = new (int, int)[catalog.Count];
+        Array.Fill(_slotByPropId, (-1, -1));
+        _propStates = new byte[catalog.Count];
+        _syncedRenderVersion = -1;
+        DestroyedPropCount = 0;
 
         _pbrPack ??= BuildPropPbrPack();
 
-        // Group specs by relative GLB path and load each unique GLB exactly once.
+        // Group catalog entries by relative GLB path and load each unique GLB exactly once.
         var deckCache = new Dictionary<(int, int), UnpackedStreetTile?>();
+        var batchIndexByKey = new Dictionary<string, int>(StringComparer.Ordinal);
         int placed = 0;
-        int ungrounded = 0;
+        ReadOnlySpan<SionCuratedPropPlacement> props = catalog.AsSpan();
 
-        for (int i = 0; i < specs.Count; i++)
+        for (int i = 0; i < props.Length; i++)
         {
-            var spec = specs[i];
-            string key = spec.GlbRelativePath;
+            ref readonly var p = ref props[i];
+            string key = !string.IsNullOrWhiteSpace(p.GlbRelativePath)
+                ? p.GlbRelativePath
+                : $"{p.Kit}/{p.Asset}.glb";
             if (!_batchByKey.TryGetValue(key, out var batch))
             {
-                string glbPath = Path.Combine(kitsDir, spec.GlbRelativePath.Replace('/', Path.DirectorySeparatorChar));
+                string glbPath = Path.Combine(kitsDir, key.Replace('/', Path.DirectorySeparatorChar));
                 if (!File.Exists(glbPath))
                 {
                     GD.PushWarning($"SionCuratedPropsRenderer: missing GLB '{glbPath}'.");
@@ -347,9 +514,9 @@ public sealed partial class SionCuratedPropsRenderer : Node3D
                 };
                 var mmi = new MultiMeshInstance3D
                 {
-                    Name = $"Curated_{spec.Asset}",
+                    Name = $"Curated_{p.Asset}",
                     Multimesh = mm,
-                    CastShadow = (_shadowsEnabled && spec.Shadow)
+                    CastShadow = (_shadowsEnabled && p.Shadow)
                         ? GeometryInstance3D.ShadowCastingSetting.On
                         : GeometryInstance3D.ShadowCastingSetting.Off,
                     PhysicsInterpolationMode = PhysicsInterpolationModeEnum.Off,
@@ -362,40 +529,40 @@ public sealed partial class SionCuratedPropsRenderer : Node3D
                     AssetKey = key,
                     MultiMesh = mm,
                     Instance = mmi,
-                    WantsShadow = spec.Shadow
+                    WantsShadow = p.Shadow
                 };
+                batchIndexByKey[key] = _batches.Count;
                 _batches.Add(batch);
                 _batchByKey[key] = batch;
             }
 
             float groundY;
             Godot.Vector3 groundNormal;
-            if ((spec.IsLandmark || string.Equals(spec.Grounding, "absolute", StringComparison.OrdinalIgnoreCase)) && spec.Y.HasValue)
+            if ((p.IsLandmark || string.Equals(p.Grounding, "absolute", StringComparison.OrdinalIgnoreCase)) && p.RawY.HasValue)
             {
-                groundY = spec.Y.Value;
+                groundY = p.RawY.Value;
                 groundNormal = Godot.Vector3.Up;
             }
-            else if (string.Equals(spec.Grounding, "terrain", StringComparison.OrdinalIgnoreCase))
+            else if (string.Equals(p.Grounding, "terrain", StringComparison.OrdinalIgnoreCase))
             {
-                groundY = sionMap.SampleBaseDemBilinear(spec.X, spec.Z);
+                groundY = sionMap.SampleBaseDemBilinear(p.X, p.Z);
                 groundNormal = Godot.Vector3.Up;
             }
-            else if (!TrySampleDeckExact(sionMap.Streets, deckCache, spec.X, spec.Z, out groundY, out groundNormal))
+            else if (!TrySampleDeckExact(sionMap.Streets, deckCache, p.X, p.Z, out groundY, out groundNormal))
             {
                 // Wall-mounted props sit ~3cm outside a facade edge where RSTR may stop slightly short:
                 // probe outward along the prop's facing normal before falling back.
-                float yawRadProbe = spec.YawDeg * (MathF.PI / 180f);
-                float fx = MathF.Sin(yawRadProbe);
-                float fz = MathF.Cos(yawRadProbe);
+                float fx = p.SinYaw;
+                float fz = p.CosYaw;
                 bool found = false;
                 for (int step = 1; step <= 2 && !found; step++)
                 {
                     float dist = step * 0.6f;
-                    found = TrySampleDeckExact(sionMap.Streets, deckCache, spec.X + fx * dist, spec.Z + fz * dist, out groundY, out groundNormal);
+                    found = TrySampleDeckExact(sionMap.Streets, deckCache, p.X + fx * dist, p.Z + fz * dist, out groundY, out groundNormal);
                 }
                 if (!found)
                 {
-                    float fallback = sionMap.Streets.SampleStreetMaxY(spec.X, spec.Z);
+                    float fallback = sionMap.Streets.SampleStreetMaxY(p.X, p.Z);
                     if (float.IsFinite(fallback))
                     {
                         groundY = fallback;
@@ -403,18 +570,17 @@ public sealed partial class SionCuratedPropsRenderer : Node3D
                     }
                     else
                     {
-                        groundY = sionMap.SampleBaseDemBilinear(spec.X, spec.Z);
+                        groundY = sionMap.SampleBaseDemBilinear(p.X, p.Z);
                         groundNormal = Godot.Vector3.Up;
                     }
                 }
             }
 
-            float yawRad = spec.YawDeg * (MathF.PI / 180f);
             Basis basis;
-            if (spec.AlignToSlope && groundNormal.Y > 0.5f)
+            if (p.AlignToSlope && groundNormal.Y > 0.5f)
             {
                 Godot.Vector3 up = groundNormal.Normalized();
-                Godot.Vector3 fwd = new(MathF.Sin(yawRad), 0f, MathF.Cos(yawRad));
+                Godot.Vector3 fwd = new(p.SinYaw, 0f, p.CosYaw);
                 Godot.Vector3 right = up.Cross(fwd);
                 if (right.LengthSquared() < 1e-6f)
                 {
@@ -429,24 +595,29 @@ public sealed partial class SionCuratedPropsRenderer : Node3D
             }
             else
             {
-                basis = new Basis(Godot.Vector3.Up, yawRad);
+                basis = new Basis(Godot.Vector3.Up, p.YawRad);
             }
 
-            float sc = spec.Scale > 0.01f ? spec.Scale : 1f;
+            float sc = p.Scale > 0.01f ? p.Scale : 1f;
             basis *= Basis.FromScale(new Godot.Vector3(sc, sc, sc));
 
-            var pos = new Godot.Vector3(spec.X, groundY + spec.YOffset, spec.Z);
-            float cullDist = spec.CullDistM > 1f ? spec.CullDistM : (spec.IsLandmark ? LandmarkMaxDistM : SmallFurnitureMaxDistM);
-            if (spec.IsLandmark)
+            var pos = new Godot.Vector3(p.X, groundY + p.YOffset, p.Z);
+            float cullDist = p.CullDistM > 1f ? p.CullDistM : (p.IsLandmark ? LandmarkMaxDistM : SmallFurnitureMaxDistM);
+            if (p.IsLandmark)
             {
                 cullDist = MathF.Max(cullDist, LandmarkMaxDistM);
             }
+            int batchIdx = batchIndexByKey[key];
+            int itemIdx = batch.Items.Count;
             batch.Items.Add(new PrecomputedInstance
             {
+                PropId = p.PropId,
                 Position = pos,
                 WorldXform = new Transform3D(basis, pos),
-                CullDistSq = cullDist * cullDist
+                CullDistSq = cullDist * cullDist,
+                VisibleSlot = -1
             });
+            _slotByPropId[p.PropId] = (batchIdx, itemIdx);
             placed++;
         }
 
@@ -456,22 +627,31 @@ public sealed partial class SionCuratedPropsRenderer : Node3D
         LoadTimeMs = (Stopwatch.GetTimestamp() - t0) * 1000.0 / Stopwatch.Frequency;
         Invalidate();
 
-        GD.Print($"SionCuratedPropsRenderer: placed {placed} curated props across {_batches.Count} MultiMesh batches ({ungrounded} skipped ungrounded) in {LoadTimeMs:F1} ms.");
+        GD.Print($"SionCuratedPropsRenderer: placed {placed} curated props across {_batches.Count} MultiMesh batches in {LoadTimeMs:F1} ms.");
     }
 
     private void RebuildBatches(Godot.Vector3 camPos, Godot.Vector2? camFwdXz)
     {
+        RebuildBatchesCount++;
         int totalVis = 0;
         for (int b = 0; b < _batches.Count; b++)
         {
             var batch = _batches[b];
+            var items = batch.Items;
             var vis = batch.VisibleIndices;
+            for (int k = 0; k < vis.Count; k++)
+            {
+                items[vis[k]].VisibleSlot = -1;
+            }
             vis.Clear();
 
-            var items = batch.Items;
             for (int i = 0; i < items.Count; i++)
             {
                 var item = items[i];
+                if (_propStates[item.PropId] == (byte)CuratedPropState.Destroyed)
+                {
+                    continue;
+                }
                 float dx = item.Position.X - camPos.X;
                 float dz = item.Position.Z - camPos.Z;
                 float d2 = dx * dx + dz * dz;
@@ -502,148 +682,13 @@ public sealed partial class SionCuratedPropsRenderer : Node3D
             batch.MultiMesh.InstanceCount = cnt;
             for (int j = 0; j < cnt; j++)
             {
-                batch.MultiMesh.SetInstanceTransform(j, items[vis[j]].WorldXform);
+                var item = items[vis[j]];
+                item.VisibleSlot = j;
+                batch.MultiMesh.SetInstanceTransform(j, item.WorldXform);
             }
             batch.Instance.Visible = true;
         }
         VisiblePropCount = totalVis;
-    }
-
-    private static List<(string Path, string DefaultKit, bool IsLandmark)> DiscoverPlacementManifests(string kitsDir)
-    {
-        var manifests = new List<(string Path, string DefaultKit, bool IsLandmark)>(16);
-
-        string rootManifest = Path.Combine(kitsDir, "sion_curated_placements.json");
-        if (File.Exists(rootManifest))
-        {
-            manifests.Add((rootManifest, string.Empty, false));
-        }
-
-        string propsRoot = Path.Combine(kitsDir, "props");
-        if (Directory.Exists(propsRoot))
-        {
-            string[] dirs = Directory.GetDirectories(propsRoot);
-            Array.Sort(dirs, StringComparer.OrdinalIgnoreCase);
-            for (int i = 0; i < dirs.Length; i++)
-            {
-                string manifest = Path.Combine(dirs[i], "placements.json");
-                if (File.Exists(manifest))
-                {
-                    manifests.Add((manifest, $"props/{Path.GetFileName(dirs[i])}", false));
-                }
-            }
-        }
-
-        string landmarksRoot = Path.Combine(kitsDir, "landmarks");
-        if (Directory.Exists(landmarksRoot))
-        {
-            string[] dirs = Directory.GetDirectories(landmarksRoot);
-            Array.Sort(dirs, StringComparer.OrdinalIgnoreCase);
-            for (int i = 0; i < dirs.Length; i++)
-            {
-                string manifest = Path.Combine(dirs[i], "placements.json");
-                if (File.Exists(manifest))
-                {
-                    manifests.Add((manifest, $"landmarks/{Path.GetFileName(dirs[i])}", true));
-                }
-            }
-        }
-
-        return manifests;
-    }
-
-    private static void ParseManifest(string path, string defaultKit, bool isLandmarkManifest, List<CuratedPlacementSpec> result)
-    {
-        using var doc = JsonDocument.Parse(File.ReadAllText(path));
-        var root = doc.RootElement;
-        if (!root.TryGetProperty("placements", out var arr) || arr.ValueKind != JsonValueKind.Array)
-        {
-            return;
-        }
-
-        string rootKit = root.TryGetProperty("kit", out var rk) && rk.ValueKind == JsonValueKind.String
-            ? (rk.GetString() ?? defaultKit)
-            : defaultKit;
-
-        foreach (var el in arr.EnumerateArray())
-        {
-            string kit = el.TryGetProperty("kit", out var kp) && kp.ValueKind == JsonValueKind.String
-                ? (kp.GetString() ?? rootKit)
-                : rootKit;
-            kit = kit.Replace('\\', '/').Trim('/');
-
-            string? glbRaw = el.TryGetProperty("glb", out var gp) && gp.ValueKind == JsonValueKind.String
-                ? gp.GetString()
-                : null;
-            string asset = el.TryGetProperty("asset", out var ap) && ap.ValueKind == JsonValueKind.String
-                ? (ap.GetString() ?? string.Empty)
-                : string.Empty;
-
-            if (string.IsNullOrWhiteSpace(asset) && !string.IsNullOrWhiteSpace(glbRaw))
-            {
-                asset = Path.GetFileNameWithoutExtension(glbRaw);
-            }
-
-            string glbRelativePath;
-            if (!string.IsNullOrWhiteSpace(glbRaw))
-            {
-                string normGlb = glbRaw.Replace('\\', '/').TrimStart('/');
-                if (!normGlb.EndsWith(".glb", StringComparison.OrdinalIgnoreCase))
-                {
-                    normGlb += ".glb";
-                }
-                if (normGlb.Contains('/'))
-                {
-                    glbRelativePath = normGlb;
-                }
-                else
-                {
-                    if (string.IsNullOrWhiteSpace(kit))
-                    {
-                        continue;
-                    }
-                    glbRelativePath = $"{kit}/{normGlb}";
-                }
-            }
-            else
-            {
-                if (string.IsNullOrWhiteSpace(kit) || string.IsNullOrWhiteSpace(asset))
-                {
-                    continue;
-                }
-                glbRelativePath = $"{kit}/{asset}.glb";
-            }
-
-            bool isLandmark = isLandmarkManifest || kit.StartsWith("landmarks/", StringComparison.OrdinalIgnoreCase);
-            float? yVal = el.TryGetProperty("y", out var yp) && yp.ValueKind == JsonValueKind.Number
-                ? yp.GetSingle()
-                : null;
-            float yawDeg = el.TryGetProperty("yawDeg", out var yd) && yd.ValueKind == JsonValueKind.Number
-                ? yd.GetSingle()
-                : (el.TryGetProperty("yaw_deg", out var ydSnake) && ydSnake.ValueKind == JsonValueKind.Number ? ydSnake.GetSingle() : 0f);
-            string grounding = el.TryGetProperty("grounding", out var grp) && grp.ValueKind == JsonValueKind.String
-                ? (grp.GetString()?.Trim().ToLowerInvariant() ?? (isLandmark ? "absolute" : "street"))
-                : (isLandmark ? "absolute" : "street");
-            float defaultCull = isLandmark ? LandmarkMaxDistM : SmallFurnitureMaxDistM;
-
-            result.Add(new CuratedPlacementSpec
-            {
-                Kit = kit,
-                Asset = asset,
-                GlbRelativePath = glbRelativePath,
-                X = el.GetProperty("x").GetSingle(),
-                Y = yVal,
-                Z = el.GetProperty("z").GetSingle(),
-                YOffset = el.TryGetProperty("yOffset", out var yo) && yo.ValueKind == JsonValueKind.Number ? yo.GetSingle() : 0f,
-                YawDeg = yawDeg,
-                Scale = el.TryGetProperty("scale", out var sc) && sc.ValueKind == JsonValueKind.Number ? sc.GetSingle() : 1f,
-                AlignToSlope = el.TryGetProperty("alignToSlope", out var al) && al.GetBoolean(),
-                CullDistM = el.TryGetProperty("cullDistM", out var cd) && cd.ValueKind == JsonValueKind.Number ? cd.GetSingle() : defaultCull,
-                Shadow = !el.TryGetProperty("shadow", out var sh) || sh.GetBoolean(),
-                Grounding = grounding,
-                IsLandmark = isLandmark
-            });
-        }
     }
 
     // -----------------------------------------------------------------------

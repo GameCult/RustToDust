@@ -63,7 +63,16 @@ namespace RustToDust.Core
         CuratedPropMaterial Material,
         CuratedPropFlags Flags,
         string Kit,
-        string Asset)
+        string Asset,
+        string GlbRelativePath = "",
+        float? RawY = null,
+        float YOffset = 0f,
+        float Scale = 1f,
+        bool AlignToSlope = false,
+        float CullDistM = 260f,
+        bool Shadow = true,
+        string Grounding = "street",
+        bool IsLandmark = false)
     {
         public int TileIndex => Tz * SionCuratedPropCatalog.TileGrid + Tx;
         public bool IsIndestructible => Material == CuratedPropMaterial.Indestructible;
@@ -546,6 +555,12 @@ namespace RustToDust.Core
                 string grounding = el.TryGetProperty("grounding", out var grp) && grp.ValueKind == JsonValueKind.String
                     ? (grp.GetString()?.Trim().ToLowerInvariant() ?? (isLandmark ? "absolute" : "street"))
                     : (isLandmark ? "absolute" : "street");
+                bool alignToSlope = el.TryGetProperty("alignToSlope", out var al) && al.ValueKind == JsonValueKind.True;
+                float defaultCull = isLandmark ? 2600f : 260f;
+                float cullDistM = el.TryGetProperty("cullDistM", out var cd) && cd.ValueKind == JsonValueKind.Number
+                    ? cd.GetSingle()
+                    : defaultCull;
+                bool shadow = !el.TryGetProperty("shadow", out var sh) || sh.ValueKind != JsonValueKind.False;
 
                 float groundY;
                 if ((isLandmark || string.Equals(grounding, "absolute", StringComparison.OrdinalIgnoreCase)) && yVal.HasValue)
@@ -604,7 +619,16 @@ namespace RustToDust.Core
                     Material: material,
                     Flags: flags,
                     Kit: kit,
-                    Asset: asset));
+                    Asset: asset,
+                    GlbRelativePath: glbRelativePath,
+                    RawY: yVal,
+                    YOffset: yOffset,
+                    Scale: sc,
+                    AlignToSlope: alignToSlope,
+                    CullDistM: cullDistM,
+                    Shadow: shadow,
+                    Grounding: grounding,
+                    IsLandmark: isLandmark));
             }
         }
     }

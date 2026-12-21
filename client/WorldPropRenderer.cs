@@ -58,6 +58,28 @@ public partial class WorldPropRenderer : Node3D
     public int VisiblePropCount { get; private set; }
     public int CuratedPropCount => _curated?.TotalPropCount ?? 0;
     public int CuratedVisiblePropCount => _curated?.VisiblePropCount ?? 0;
+    public int CuratedDestroyedPropCount => _curated?.DestroyedPropCount ?? 0;
+    public int CuratedRebuildBatchesCount => _curated?.RebuildBatchesCount ?? 0;
+
+    public void ApplyCuratedPropState(ushort propId, CuratedPropState state) =>
+        _curated?.ApplyPropState(propId, state);
+
+    public void SyncCuratedPropStates(SionCuratedPropDestructionState? state) =>
+        _curated?.SyncAllStates(state);
+
+    public void RepairAllCuratedProps() =>
+        _curated?.RepairAll();
+
+    public bool TryGetCuratedPropMeta(ushort propId, out SionCuratedPropPlacement placement, out Vector3 worldPos)
+    {
+        if (_curated is not null)
+        {
+            return _curated.TryGetPropMeta(propId, out placement, out worldPos);
+        }
+        placement = default;
+        worldPos = default;
+        return false;
+    }
     public bool HasTransparentShelterGlass =>
         _glassMat is not null &&
         _glassMat.Transparency == BaseMaterial3D.TransparencyEnum.Alpha &&
@@ -94,7 +116,7 @@ public partial class WorldPropRenderer : Node3D
         }
         Visible = true;
         EnsureCuratedInitialized();
-        _curated!.Sync(state.SionMap, camPos);
+        _curated!.Sync(state.SionMap, camPos, state.SionCuratedProps);
         if (state.SionMap.Props.Count == 0)
         {
             return;
@@ -106,7 +128,7 @@ public partial class WorldPropRenderer : Node3D
     {
         Visible = true;
         EnsureCuratedInitialized();
-        _curated!.Sync(sionMap, camPos);
+        _curated!.Sync(sionMap, camPos, null);
         if (sionMap.Props.Count == 0)
         {
             return;

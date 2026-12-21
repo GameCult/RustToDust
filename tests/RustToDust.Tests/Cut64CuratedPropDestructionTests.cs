@@ -43,10 +43,13 @@ namespace RustToDust.Tests
                 Assert.Equal((ushort)i, p.PropId);
                 Assert.True(p.HalfExtentX >= 0.25f && p.HalfExtentZ >= 0.25f && p.HeightY >= 0.25f);
                 Assert.True(float.IsFinite(p.GroundY) && float.IsFinite(p.X) && float.IsFinite(p.Z));
+                Assert.False(string.IsNullOrWhiteSpace(p.GlbRelativePath));
+                Assert.True(p.Scale > 0.01f && p.CullDistM > 1f);
                 countsByMat[p.Material] = countsByMat.GetValueOrDefault(p.Material) + 1;
                 if (p.Kit.StartsWith("landmarks/", StringComparison.OrdinalIgnoreCase))
                 {
                     landmarkCount++;
+                    Assert.True(p.IsLandmark);
                     Assert.Equal(CuratedPropMaterial.Indestructible, p.Material);
                     Assert.True(p.IsIndestructible);
                 }

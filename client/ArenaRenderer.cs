@@ -187,6 +187,8 @@ public partial class ArenaRenderer : Node3D
     private ShaderMaterial _safeRingMat = null!;
     private DesertOutpostRenderer _desertOutposts = null!;
     private FoliageRenderer? _foliage;
+    private WorldPropRenderer? _worldPropRenderer;
+    private ArenaAudioSystem? _audio;
     private Node3D _fallingTreesGroup = null!;
     private readonly FallingTreeEntry[] _fallingTrees = new FallingTreeEntry[MaxFallingTrees];
     private ArrayMesh? _debrisFortressStoneMesh;
@@ -194,6 +196,9 @@ public partial class ArenaRenderer : Node3D
     private ArrayMesh? _debrisBrickMesh;
     private ArrayMesh? _debrisSlateMesh;
     private ArrayMesh? _debrisSteelMesh;
+    private ArrayMesh? _debrisWoodMesh;
+    private ArrayMesh? _debrisPaintedMetalMesh;
+    private ArrayMesh? _debrisDarkChunkMesh;
     private ArrayMesh? _dropBeaconCapMesh;
     private ArrayMesh? _dropBeaconRingMesh;
     private ArrayMesh? _dropBeaconColumnMesh;
@@ -318,6 +323,8 @@ public partial class ArenaRenderer : Node3D
     }
 
     public void BindFoliageRenderer(FoliageRenderer foliage) => _foliage = foliage;
+    public void BindWorldPropRenderer(WorldPropRenderer worldPropRenderer) => _worldPropRenderer = worldPropRenderer;
+    public void BindAudioSystem(ArenaAudioSystem audio) => _audio = audio;
 
     internal bool TryGetChassisDropVisual(int dropId, out VehicleVisualInstance? visual, out float baseY)
     {
@@ -632,6 +639,7 @@ public partial class ArenaRenderer : Node3D
         {
             RebuildStaticArena(state);
             ClearDynamicVisuals();
+            _worldPropRenderer?.SyncCuratedPropStates(state.SionCuratedProps);
             _builtForState = state;
         }
 
@@ -751,13 +759,19 @@ public partial class ArenaRenderer : Node3D
         ConsumeBuildingFractureEvents(state, events, camPos, hasCam);
         ConsumeTreeEvents(state, events, camPos, hasCam);
         ConsumeFloodlightEvents(state, events, camPos, hasCam);
+        ConsumeCuratedPropEvents(state, events, camPos, hasCam);
         ConsumeCameraDroneEvents(events, camPos, hasCam);
         for (int i = 0; i < events.Count; i++)
         {
             if (events[i] is ArenaRepairEvent)
             {
                 ClearFallingTrees();
+                _worldPropRenderer?.RepairAllCuratedProps();
                 break;
+            }
+            if (events[i] is MatchResetEvent)
+            {
+                _worldPropRenderer?.SyncCuratedPropStates(state.SionCuratedProps);
             }
         }
         UpdateExplosiveRingsAndCores(events, stepDt);
@@ -902,7 +916,7 @@ public partial class ArenaRenderer : Node3D
         return mesh;
     }
 
-    private static ArrayMesh BuildArchitecturalChunkMesh(Color linearAlbedo, float roughness, bool flatSlab)
+    private static ArrayMesh BuildArchitecturalChunkMesh(Color linearAlbedo, float roughness, bool flatSlab, float bandOffset = 0f)
     {
         var box = new BoxMesh
         {
@@ -916,7 +930,7 @@ public partial class ArenaRenderer : Node3D
         var uv2s = new Vector2[verts.Length];
         var cols = new Color[verts.Length];
         var uv0 = new Vector2(linearAlbedo.R, linearAlbedo.G);
-        var uv1 = new Vector2(linearAlbedo.B, roughness);
+        var uv1 = new Vector2(linearAlbedo.B, bandOffset + roughness);
         var col = new Color(0.85f, 0.5f, 0.3f, 0.5f);
         for (int i = 0; i < verts.Length; i++)
         {
@@ -1010,6 +1024,176 @@ public partial class ArenaRenderer : Node3D
             _particles.EmitFloodlightDamageBurst(burstPos, isCollapse, camPos, hasCam);
         }
     }
+
+    private void ConsumeCuratedPropEvents(MatchState state, IReadOnlyList<ISimEvent> events, Vector3 camPos, bool hasCam)
+    {
+        const int MaxVfxBurstsPerFrame = 6;
+        const int MaxDebrisChunksPerFrame = 40;
+        int vfxBursts = 0;
+        int debrisChunks = 0;
+
+        for (int i = 0; i < events.Count; i++)
+        {
+            if (events[i] is not CuratedPropStateEvent ev)
+            {
+                continue;
+            }
+
+            var newState = (CuratedPropState)ev.State;
+            if (!ev.IsCrackOnly && newState == CuratedPropState.Destroyed)
+            {
+                // Always hide destroyed props in O(1) regardless of distance or VFX budget.
+                _worldPropRenderer?.ApplyCuratedPropState(ev.PropId, CuratedPropState.Destroyed);
+            }
+
+            var matClass = (CuratedPropMaterial)ev.Material;
+            if (matClass == CuratedPropMaterial.Indestructible)
+            {
+                continue;
+            }
+
+            Vector3 burstPos = new(ev.ImpactX, ev.ImpactY, ev.ImpactZ);
+            float scaleHint = 1.0f;
+            if (_worldPropRenderer is not null &&
+                _worldPropRenderer.TryGetCuratedPropMeta(ev.PropId, out var meta, out var propWorldPos))
+            {
+                if (!ev.IsCrackOnly || ev.IsTrample)
+                {
+                    burstPos = propWorldPos + Vector3.Up * MathF.Min(meta.HeightY * 0.45f, 1.35f);
+                }
+                scaleHint = Math.Clamp(MathF.Max(meta.BoundingRadiusXZ, meta.HeightY * 0.5f) * 0.45f, 0.55f, 1.65f);
+            }
+
+            if (!burstPos.IsFinite())
+            {
+                continue;
+            }
+
+            _audio?.PlayCuratedPropShatter(burstPos, matClass, ev.IsExplosive, ev.IsCrackOnly);
+
+            if (hasCam && burstPos.DistanceSquaredTo(camPos) > 260f * 260f)
+            {
+                continue;
+            }
+
+            if (vfxBursts < MaxVfxBurstsPerFrame)
+            {
+                vfxBursts++;
+                _particles.EmitCuratedPropBurst(burstPos, matClass, ev.IsExplosive, ev.IsCrackOnly, camPos, hasCam);
+
+                if (!ev.IsCrackOnly && ev.IsExplosive)
+                {
+                    float blastScale = Math.Clamp(scaleHint * 2.2f, 2.0f, 4.2f);
+                    AddTransient(new TransientVfx
+                    {
+                        Shape = VfxShape.Dome,
+                        Position = burstPos,
+                        Velocity = Vector3.Up * 1.4f,
+                        BaseRotation = Basis.Identity,
+                        StartScale = new Vector3(0.5f, 0.5f, 0.5f),
+                        EndScale = new Vector3(blastScale, blastScale * 0.85f, blastScale),
+                        ColorStart = new Color(4.8f, 2.7f, 0.95f, 0.92f),
+                        ColorEnd = new Color(1.4f, 0.32f, 0.06f, 0.0f),
+                        Age = 0f,
+                        Lifetime = 0.28f,
+                        Seed = NextVfxSeed(),
+                        Intensity = 1.6f
+                    });
+                    AddTransient(new TransientVfx
+                    {
+                        Shape = VfxShape.Ring,
+                        Position = burstPos + Vector3.Up * 0.15f,
+                        Velocity = Vector3.Zero,
+                        BaseRotation = Basis.Identity,
+                        StartScale = new Vector3(0.6f, 0.6f, 0.6f),
+                        EndScale = new Vector3(blastScale * 1.35f, 1.0f, blastScale * 1.35f),
+                        ColorStart = new Color(3.6f, 2.1f, 0.85f, 0.82f),
+                        ColorEnd = new Color(0.8f, 0.25f, 0.08f, 0.0f),
+                        Age = 0f,
+                        Lifetime = 0.34f,
+                        Seed = NextVfxSeed(),
+                        Intensity = 1.3f
+                    });
+                }
+            }
+
+            int remainingChunks = MaxDebrisChunksPerFrame - debrisChunks;
+            if (remainingChunks <= 0)
+            {
+                continue;
+            }
+
+            int desiredChunks = ev.IsCrackOnly
+                ? 4
+                : matClass switch
+                {
+                    CuratedPropMaterial.LightStreet => 6,
+                    CuratedPropMaterial.TimberMarket => 9,
+                    CuratedPropMaterial.Vehicle => ev.IsExplosive ? 11 : 9,
+                    CuratedPropMaterial.HeavyStone => 9,
+                    CuratedPropMaterial.Industrial => ev.IsExplosive ? 11 : 9,
+                    _ => 5
+                };
+            int spawnCount = Math.Min(desiredChunks, remainingChunks);
+            debrisChunks += spawnCount;
+
+            (ArrayMesh primaryMesh, ArrayMesh secondaryMesh) = ResolveCuratedPropDebrisMeshes(matClass);
+            float impulseScale = ev.IsCrackOnly
+                ? 0.65f
+                : (matClass is CuratedPropMaterial.Vehicle or CuratedPropMaterial.Industrial
+                    ? (ev.IsExplosive ? 1.35f : 1.10f)
+                    : (matClass == CuratedPropMaterial.HeavyStone ? 0.90f : 1.05f));
+            bool scorch = !ev.IsCrackOnly && (ev.IsExplosive || matClass is CuratedPropMaterial.Vehicle or CuratedPropMaterial.Industrial);
+            float spreadXz = ev.IsCrackOnly ? 0.85f : 1.55f * scaleHint;
+
+            for (int k = 0; k < spawnCount; k++)
+            {
+                ArrayMesh chunkMesh = (k % 3 == 0) ? secondaryMesh : primaryMesh;
+                Vector3 off = new(
+                    (NextCityDebrisFloat() - 0.5f) * spreadXz,
+                    0.15f + NextCityDebrisFloat() * (ev.IsCrackOnly ? 0.7f : 1.3f * scaleHint),
+                    (NextCityDebrisFloat() - 0.5f) * spreadXz);
+                float baseScale = ev.IsCrackOnly
+                    ? (0.18f + NextCityDebrisFloat() * 0.16f)
+                    : (0.28f + NextCityDebrisFloat() * 0.42f) * Math.Clamp(scaleHint, 0.75f, 1.35f);
+                float sx = baseScale * (0.85f + NextCityDebrisFloat() * 0.5f);
+                float sy = baseScale * (matClass == CuratedPropMaterial.TimberMarket ? 0.45f : 0.70f);
+                float sz = baseScale * (0.85f + NextCityDebrisFloat() * 0.5f);
+                Basis rot = Basis.FromEuler(new Vector3(
+                    NextCityDebrisFloat() * MathF.Tau,
+                    NextCityDebrisFloat() * MathF.Tau,
+                    NextCityDebrisFloat() * MathF.Tau)).Scaled(new Vector3(sx, sy, sz));
+                _debris.SpawnDetachedPart(
+                    chunkMesh,
+                    new Transform3D(rot, burstPos + off),
+                    burstPos,
+                    Vector3.Up * (ev.IsCrackOnly ? 1.2f : (ev.IsExplosive ? 3.8f : 2.2f)),
+                    roleIndex: 2f,
+                    impulseScale: impulseScale,
+                    applyScorch: scorch,
+                    lifetime: ev.IsCrackOnly ? 2.6f : 4.6f);
+            }
+        }
+    }
+
+    private (ArrayMesh Primary, ArrayMesh Secondary) ResolveCuratedPropDebrisMeshes(CuratedPropMaterial material) => material switch
+    {
+        CuratedPropMaterial.TimberMarket => (
+            _debrisWoodMesh ??= BuildArchitecturalChunkMesh(new Color(0.42f, 0.25f, 0.12f), roughness: 0.86f, flatSlab: true, bandOffset: 14f),
+            _debrisBrickMesh ??= BuildArchitecturalChunkMesh(new Color(0.36f, 0.19f, 0.12f), roughness: 0.86f, flatSlab: false)),
+        CuratedPropMaterial.Vehicle => (
+            _debrisPaintedMetalMesh ??= BuildArchitecturalChunkMesh(new Color(0.26f, 0.32f, 0.38f), roughness: 0.26f, flatSlab: true, bandOffset: 16f),
+            _debrisDarkChunkMesh ??= BuildArchitecturalChunkMesh(new Color(0.06f, 0.06f, 0.07f), roughness: 0.88f, flatSlab: false, bandOffset: 14f)),
+        CuratedPropMaterial.HeavyStone => (
+            _debrisStoneMesh ??= BuildArchitecturalChunkMesh(new Color(0.28f, 0.27f, 0.25f), roughness: 0.88f, flatSlab: false),
+            _debrisFortressStoneMesh ??= BuildValereMoellonDebrisMesh()),
+        CuratedPropMaterial.Industrial => (
+            _debrisSteelMesh ??= BuildArchitecturalChunkMesh(new Color(0.20f, 0.22f, 0.24f), roughness: 0.52f, flatSlab: true),
+            _debrisDarkChunkMesh ??= BuildArchitecturalChunkMesh(new Color(0.06f, 0.06f, 0.07f), roughness: 0.88f, flatSlab: false, bandOffset: 14f)),
+        _ => (
+            _debrisPaintedMetalMesh ??= BuildArchitecturalChunkMesh(new Color(0.26f, 0.32f, 0.38f), roughness: 0.26f, flatSlab: true, bandOffset: 16f),
+            _debrisSteelMesh ??= BuildArchitecturalChunkMesh(new Color(0.20f, 0.22f, 0.24f), roughness: 0.52f, flatSlab: true))
+    };
 
     private void ConsumeCameraDroneEvents(IReadOnlyList<ISimEvent> events, Vector3 camPos, bool hasCam)
     {

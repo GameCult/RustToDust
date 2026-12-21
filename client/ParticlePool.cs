@@ -456,6 +456,99 @@ public partial class ParticlePool : Node3D
         }
     }
 
+    public void EmitCuratedPropBurst(
+        Vector3 pos,
+        CuratedPropMaterial material,
+        bool wasExplosive,
+        bool isCrackOnly,
+        Vector3 camPos,
+        bool hasCam)
+    {
+        EnsureInitialized();
+        if (hasCam && pos.DistanceSquaredTo(camPos) > 260f * 260f)
+        {
+            return;
+        }
+
+        if (isCrackOnly)
+        {
+            if (material is CuratedPropMaterial.Vehicle or CuratedPropMaterial.Industrial or CuratedPropMaterial.LightStreet)
+            {
+                _gpuSparks?.EmitSparkBurst(pos, Vector3.Up, 12, new Color(4.2f, 2.5f, 0.70f, 0.94f), 7.5f, 0.022f);
+            }
+            Color chipTint = material switch
+            {
+                CuratedPropMaterial.TimberMarket => new Color(0.58f, 0.44f, 0.28f, 0.85f),
+                CuratedPropMaterial.HeavyStone => new Color(0.68f, 0.65f, 0.60f, 0.86f),
+                _ => new Color(0.32f, 0.34f, 0.36f, 0.82f)
+            };
+            _gpuSparks?.EmitDustMotes(pos, Vector3.Up, 10, chipTint, 3.8f, 0.048f);
+            return;
+        }
+
+        switch (material)
+        {
+            case CuratedPropMaterial.LightStreet:
+                _gpuSparks?.EmitSparkBurst(pos, Vector3.Up, 18, new Color(4.4f, 2.6f, 0.75f, 0.95f), 8.5f, 0.024f);
+                _gpuSparks?.EmitDustMotes(pos, Vector3.Up, 14, new Color(0.45f, 0.44f, 0.42f, 0.84f), 4.6f, 0.055f);
+                _volumetrics?.EmitFootstepOrTirePuff(pos, new Color(0.46f, 0.44f, 0.41f, 1f), 0.95f);
+                break;
+
+            case CuratedPropMaterial.TimberMarket:
+                _gpuSparks?.EmitDustMotes(pos, Vector3.Up, 28, new Color(0.62f, 0.47f, 0.30f, 0.88f), 6.2f, 0.068f);
+                _volumetrics?.EmitFootstepOrTirePuff(pos, new Color(0.58f, 0.46f, 0.32f, 1f), 1.35f);
+                break;
+
+            case CuratedPropMaterial.Vehicle:
+                _gpuSparks?.EmitSparkBurst(
+                    pos,
+                    Vector3.Up,
+                    wasExplosive ? 72 : 34,
+                    new Color(5.0f, 2.7f, 0.65f, 0.98f),
+                    wasExplosive ? 15.5f : 10.5f,
+                    0.028f);
+                _gpuSparks?.EmitEmberBurst(
+                    pos,
+                    wasExplosive ? 36 : 14,
+                    new Color(4.4f, 1.8f, 0.38f, 0.95f),
+                    wasExplosive ? 7.2f : 4.2f,
+                    0.032f);
+                _gpuSparks?.EmitDustMotes(pos, Vector3.Up, 24, new Color(0.18f, 0.19f, 0.21f, 0.90f), 6.8f, 0.078f);
+                _volumetrics?.EmitDamageSmokePlume(pos, coreHpRatio: wasExplosive ? 0.12f : 0.28f);
+                if (wasExplosive)
+                {
+                    SpawnFlashLight(pos + Vector3.Up * 0.7f, new Color(1.0f, 0.60f, 0.20f), 5.6f, 22f, 0.18f, priority: 7);
+                }
+                break;
+
+            case CuratedPropMaterial.HeavyStone:
+                _gpuSparks?.EmitDustMotes(pos, Vector3.Up, 38, new Color(0.72f, 0.69f, 0.63f, 0.92f), 7.2f, 0.088f);
+                _volumetrics?.EmitBuildingCollapseDust(pos, 3.6f, CgaMaterialClass.FortressStone, isFullCollapse: false);
+                break;
+
+            case CuratedPropMaterial.Industrial:
+                _gpuSparks?.EmitSparkBurst(
+                    pos,
+                    Vector3.Up,
+                    wasExplosive ? 84 : 38,
+                    new Color(4.8f, 2.5f, 0.65f, 0.98f),
+                    wasExplosive ? 16.5f : 11.0f,
+                    0.028f);
+                if (wasExplosive)
+                {
+                    _gpuSparks?.EmitEmberBurst(pos, 42, new Color(4.6f, 1.9f, 0.38f, 0.96f), 7.8f, 0.034f);
+                    _volumetrics?.EmitDamageSmokePlume(pos, coreHpRatio: 0.10f);
+                    SpawnFlashLight(pos + Vector3.Up * 0.9f, new Color(1.0f, 0.58f, 0.18f), 6.2f, 24f, 0.20f, priority: 8);
+                }
+                else
+                {
+                    _gpuSparks?.EmitDustMotes(pos, Vector3.Up, 26, new Color(0.30f, 0.32f, 0.34f, 0.88f), 6.5f, 0.075f);
+                    _volumetrics?.EmitFootstepOrTirePuff(pos, new Color(0.32f, 0.34f, 0.36f, 1f), 1.45f);
+                }
+                break;
+        }
+    }
+
     public void EmitPodReentryRibbon(int podId, Vector3 podPos, Vector3 podVel, Vector3 podUp, float heatGlow, bool isContender, Vector3 camPos, bool hasCam, bool emitSparks)
     {
         EnsureInitialized();

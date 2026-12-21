@@ -462,6 +462,11 @@ public partial class Smoke : Node
             await VerifyCut38cHnFrontDoorAsync();
             return;
         }
+        if (string.Equals(System.Environment.GetEnvironmentVariable("RTD_SMOKE_ONLY"), "cut64b", StringComparison.OrdinalIgnoreCase))
+        {
+            await VerifyCut64bCuratedPropDestructionAsync(isHeadless);
+            return;
+        }
 
         await VerifyHudAndShadersAsync(isHeadless);
         await VerifyCut16aInputAndControlsOverlayAsync(isHeadless);
@@ -472,6 +477,7 @@ public partial class Smoke : Node
         await VerifyCut16cTargetingHudAsync(isHeadless);
         await VerifyCut16dSettingsRadarAndDropsAsync(isHeadless);
         await VerifySionMapAsync();
+        await VerifyCut64bCuratedPropDestructionAsync(isHeadless);
         await VerifyOrbitalDropSequenceAsync(isHeadless);
         await VerifyCut7bModularOrdnanceAsync();
         VerifyForwardPlusAtmosphere();
@@ -9723,6 +9729,278 @@ public partial class Smoke : Node
         finally
         {
             _main.SetPhysicsProcess(prevPhysics);
+        }
+    }
+
+    private async Task VerifyCut64bCuratedPropDestructionAsync(bool isHeadless)
+    {
+        bool prevProc = _main.IsProcessing();
+        bool prevPhysics = _main.IsPhysicsProcessing();
+        bool prevHud = _main.Hud.Visible;
+        Vector3 prevCamPos = _main.Camera.GlobalPosition;
+        Basis prevCamBasis = _main.Camera.GlobalBasis;
+        _main.SetProcess(false);
+        _main.SetPhysicsProcess(false);
+        _main.Hud.Visible = false;
+
+        try
+        {
+            if (_main.MapKind != ArenaMapKind.Sion)
+            {
+                _main.Reset(42, ArenaMapKind.Sion, skipInitialDrop: true);
+            }
+
+            if (_main.Session is not LocalArenaSession localSession ||
+                localSession.ViewState.SionCuratedProps is not { } propsState ||
+                propsState.Catalog.Count == 0)
+            {
+                Check(false, "Cut64b: expected active LocalArenaSession on Sion with SionCuratedProps catalog.");
+                return;
+            }
+
+            var sionState = localSession.ViewState;
+            var terrain = sionState.Terrain;
+            var catalog = propsState.Catalog;
+            Check(catalog.Count == 2201, $"Cut64b: expected 2201 curated props in catalog, got {catalog.Count}");
+
+            // Find an open parked vehicle (prefer explosive van/truck) with an unobstructed camera vantage.
+            SionCuratedPropPlacement targetCar = default;
+            Vector3 shotCamPos = Vector3.Zero;
+            Vector3 shotLookPt = Vector3.Zero;
+            bool foundTarget = false;
+
+            for (int pass = 0; pass < 2 && !foundTarget; pass++)
+            {
+                bool preferExplosive = pass == 0;
+                for (int i = 0; i < catalog.Count && !foundTarget; i++)
+                {
+                    var p = catalog.Props[i];
+                    if (p.Material != CuratedPropMaterial.Vehicle)
+                    {
+                        continue;
+                    }
+                    if (preferExplosive && !p.IsExplosive)
+                    {
+                        continue;
+                    }
+
+                    for (int a = 0; a < 8; a++)
+                    {
+                        float ang = a * (MathF.PI * 0.25f);
+                        float cx = p.X + MathF.Sin(ang) * 13.5f;
+                        float cz = p.Z + MathF.Cos(ang) * 13.5f;
+                        float mx = p.X + MathF.Sin(ang) * 6.5f;
+                        float mz = p.Z + MathF.Cos(ang) * 6.5f;
+                        if (!sionState.IsSolidBuildingAtXz(cx, cz, 2.2f) &&
+                            !sionState.IsSolidBuildingAtXz(mx, mz, 1.5f))
+                        {
+                            targetCar = p;
+                            float camGround = terrain.SampleHeight(cx, cz);
+                            shotCamPos = new Vector3(cx, MathF.Max(camGround, p.GroundY) + 3.8f, cz);
+                            shotLookPt = new Vector3(p.X, p.GroundY + 1.1f, p.Z);
+                            foundTarget = true;
+                            break;
+                        }
+                    }
+                }
+            }
+
+            Check(foundTarget, "Cut64b: expected to locate an unobstructed parked vehicle for curated prop verification.");
+            if (!foundTarget)
+            {
+                return;
+            }
+
+            // Position the player Paladin off to the side facing the target vehicle for visual scale.
+            var player = sionState.Contenders[0];
+            float mechX = targetCar.X - (shotCamPos.X - targetCar.X) * 0.45f + (shotCamPos.Z - targetCar.Z) * 0.35f;
+            float mechZ = targetCar.Z - (shotCamPos.Z - targetCar.Z) * 0.45f - (shotCamPos.X - targetCar.X) * 0.35f;
+            if (!sionState.IsSolidBuildingAtXz(mechX, mechZ, 2.2f))
+            {
+                float mechYaw = MathF.Atan2(targetCar.X - mechX, targetCar.Z - mechZ);
+                localSession.Inner.SetContenderPose(player.Id, mechX, mechZ, mechYaw);
+            }
+
+            _main.Camera.GlobalPosition = shotCamPos;
+            _main.Camera.LookAt(shotLookPt, Vector3.Up);
+            _main.Terrain.UpdateTileLod(shotCamPos);
+            _main.Terrain.Sync(terrain, sionState.SionMap);
+            _main.WorldCity.SetDemContext(_main.Terrain.SionDemTex, _main.Terrain.SionDemMinY, _main.Terrain.SionDemScaleSpan, _main.Terrain.SionDemGridRes, _main.Terrain.MapSizeMeters);
+            _main.WorldCity.FlushPendingTilesSync(sionState, shotCamPos);
+            _main.Streets.FlushVisibleTilesSync(sionState, _main.Terrain, shotCamPos);
+            _main.Foliage.Sync(sionState, shotCamPos);
+            _main.Props.Sync(sionState, shotCamPos);
+            _main.Arena.Sync(_main.Session, 1.0f, 1f / 60f, 1f);
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+
+            Check(_main.Props.CuratedPropCount == 2201,
+                $"Cut64b: expected SionCuratedPropsRenderer.TotalPropCount == 2201, got {_main.Props.CuratedPropCount}");
+            Check(_main.Props.CuratedVisiblePropCount > 0,
+                $"Cut64b: expected > 0 visible curated props near Sion street, got {_main.Props.CuratedVisiblePropCount}");
+            Check(_main.Props.CuratedDestroyedPropCount == 0,
+                $"Cut64b: expected 0 destroyed curated props initially, got {_main.Props.CuratedDestroyedPropCount}");
+
+            string? shotDir = System.Environment.GetEnvironmentVariable("RTD_SMOKE_CUT64B_SHOT_DIR");
+            if (!isHeadless && !string.IsNullOrWhiteSpace(shotDir))
+            {
+                System.IO.Directory.CreateDirectory(shotDir);
+                var beforeImg = GetViewport().GetTexture()?.GetImage();
+                if (beforeImg is not null)
+                {
+                    string p = System.IO.Path.Combine(shotDir, "cut64b_01_before_intact.png");
+                    var err = beforeImg.SavePng(p);
+                    GD.Print($"SMOKE INFO: Saved {p} ({beforeImg.GetWidth()}x{beforeImg.GetHeight()}, err={err})");
+                }
+            }
+
+            // 1. Sub-lethal hit -> IsCrackOnly feedback without hiding prop or rebuilding batches
+            _main.Audio.ResetStatsForTest();
+            _main.Audio.UpdateFrame(_main.Session, Array.Empty<ISimEvent>(), Array.Empty<FootstepPulse>(), shotCamPos, 1f / 60f, 1f);
+            _main.Arena.Debris.ClearAll();
+
+            int rebuildsBefore = _main.Props.CuratedRebuildBatchesCount;
+            var stepEvents = new List<ISimEvent>(16);
+            ulong tileStableId = Box3DPhysicsTileSync.CuratedPropTileStableIdBase + (ulong)targetCar.TileIndex;
+            var carCenter = new System.Numerics.Vector3(targetCar.X, targetCar.GroundY + 0.8f, targetCar.Z);
+
+            ((IOrdnanceTargetSink)localSession.Inner).ApplyCuratedPropImpact(tileStableId, carCenter, 1.5f, 25f);
+            localSession.Inner.DrainStepEvents(stepEvents);
+            Check(stepEvents.OfType<CuratedPropStateEvent>().Any(e => e.PropId == targetCar.PropId && e.IsCrackOnly),
+                "Cut64b: expected sub-lethal hit on Vehicle to emit IsCrackOnly CuratedPropStateEvent.");
+
+            _main.Arena.ConsumeEvents(_main.Session, stepEvents, Array.Empty<FootstepPulse>(), 1f / 60f, _main.SampleCurrentMapGroundTint);
+            Check(propsState.GetState(targetCar.PropId) == CuratedPropState.Intact,
+                "Cut64b: expected prop to stay Intact on IsCrackOnly.");
+            Check(_main.Props.CuratedDestroyedPropCount == 0,
+                "Cut64b: expected IsCrackOnly NOT to hide prop.");
+            Check(_main.Props.CuratedRebuildBatchesCount == rebuildsBefore,
+                $"Cut64b: expected 0 RebuildBatches calls on crack hit (before={rebuildsBefore}, after={_main.Props.CuratedRebuildBatchesCount})");
+            Check(_main.Arena.Debris.ActiveCount > 0,
+                $"Cut64b: expected chip debris > 0 on IsCrackOnly, got {_main.Arena.Debris.ActiveCount}");
+
+            // 2. Lethal shatter -> O(1) instant disappear + debris + explosive fireball/sparks + audio
+            stepEvents.Clear();
+            ((IOrdnanceTargetSink)localSession.Inner).ApplyCuratedPropImpact(tileStableId, carCenter, 2.0f, 120f);
+            localSession.Inner.DrainStepEvents(stepEvents);
+            Check(propsState.GetState(targetCar.PropId) == CuratedPropState.Destroyed,
+                $"Cut64b: expected targetCar {targetCar.PropId} ({targetCar.Asset}) to transition to Destroyed.");
+
+            long tShatter0 = System.Diagnostics.Stopwatch.GetTimestamp();
+            _main.Arena.ConsumeEvents(_main.Session, stepEvents, Array.Empty<FootstepPulse>(), 1f / 60f, _main.SampleCurrentMapGroundTint);
+            double shatterConsumeMs = (System.Diagnostics.Stopwatch.GetTimestamp() - tShatter0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+
+            Check(_main.Props.CuratedRebuildBatchesCount == rebuildsBefore,
+                $"Cut64b: expected O(1) shatter with 0 RebuildBatches calls (before={rebuildsBefore}, after={_main.Props.CuratedRebuildBatchesCount})");
+            Check(_main.Props.CuratedDestroyedPropCount >= 1,
+                $"Cut64b: expected CuratedDestroyedPropCount >= 1 after shatter, got {_main.Props.CuratedDestroyedPropCount}");
+            Check(_main.Arena.Debris.ActiveCount >= 6,
+                $"Cut64b: expected >= 6 flying debris chunks after Vehicle shatter, got {_main.Arena.Debris.ActiveCount}");
+            Check(_main.Audio.Total3DPlaysRequested >= 1,
+                $"Cut64b: expected >= 1 3D shatter audio plays, got {_main.Audio.Total3DPlaysRequested}");
+            Check(shatterConsumeMs < 10.0,
+                $"Cut64b: expected single-prop ConsumeEvents < 10 ms, got {shatterConsumeMs:F3} ms");
+
+            for (int f = 0; f < 4; f++)
+            {
+                _main.Arena.Sync(_main.Session, 1.05f + f * (1f / 60f), 1f / 60f, 1f);
+                await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            }
+
+            if (!isHeadless && !string.IsNullOrWhiteSpace(shotDir))
+            {
+                var shatterImg = GetViewport().GetTexture()?.GetImage();
+                if (shatterImg is not null)
+                {
+                    string p = System.IO.Path.Combine(shotDir, "cut64b_02_mid_shatter.png");
+                    var err = shatterImg.SavePng(p);
+                    GD.Print($"SMOKE INFO: Saved {p} ({shatterImg.GetWidth()}x{shatterImg.GetHeight()}, shatterMs={shatterConsumeMs:F3}, debris={_main.Arena.Debris.ActiveCount}, err={err})");
+                }
+            }
+
+            // 3. Walk away 500m & return -> destroyed prop remains hidden across frustum/distance recull
+            Vector3 farPos = shotCamPos + new Vector3(500f, 0f, 0f);
+            _main.Props.Sync(sionState, farPos);
+            _main.Props.Sync(sionState, shotCamPos);
+            Check(propsState.GetState(targetCar.PropId) == CuratedPropState.Destroyed,
+                "Cut64b: expected Destroyed prop state to persist after culling walk-away/return.");
+            Check(_main.Props.CuratedDestroyedPropCount >= 1,
+                $"Cut64b: expected CuratedDestroyedPropCount >= 1 after culling round-trip, got {_main.Props.CuratedDestroyedPropCount}");
+
+            // 4. /repair -> restores destroyed prop back to Intact cleanly
+            localSession.Inner.RepairArenaScars();
+            _main.Arena.ConsumeEvents(_main.Session, new ISimEvent[] { new ArenaRepairEvent() }, Array.Empty<FootstepPulse>(), 1f / 60f, _main.SampleCurrentMapGroundTint);
+            _main.Props.Sync(sionState, shotCamPos);
+            Check(propsState.DestroyedCount == 0,
+                $"Cut64b: expected RepairArenaScars to restore SionCuratedProps.DestroyedCount == 0, got {propsState.DestroyedCount}");
+            Check(_main.Props.CuratedDestroyedPropCount == 0,
+                $"Cut64b: expected CuratedDestroyedPropCount == 0 after /repair, got {_main.Props.CuratedDestroyedPropCount}");
+
+            _main.Arena.Debris.ClearAll();
+            for (int f = 0; f < 2; f++)
+            {
+                _main.Arena.Sync(_main.Session, 1.25f + f * (1f / 60f), 1f / 60f, 1f);
+                await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            }
+
+            if (!isHeadless && !string.IsNullOrWhiteSpace(shotDir))
+            {
+                var repairImg = GetViewport().GetTexture()?.GetImage();
+                if (repairImg is not null)
+                {
+                    string p = System.IO.Path.Combine(shotDir, "cut64b_03_after_repair.png");
+                    var err = repairImg.SavePng(p);
+                    GD.Print($"SMOKE INFO: Saved {p} ({repairImg.GetWidth()}x{repairImg.GetHeight()}, err={err})");
+                }
+            }
+
+            // 5. 20-prop zero-hitch burst & audio throttling verification
+            int rebuildsPreBurst = _main.Props.CuratedRebuildBatchesCount;
+            int dedupeBefore = _main.Audio.DedupedCount;
+            var burstEvents = new List<ISimEvent>(20);
+            var sampleProps = catalog.Props.Where(p => !p.IsIndestructible).Take(20).ToArray();
+            for (int i = 0; i < sampleProps.Length; i++)
+            {
+                var sp = sampleProps[i];
+                burstEvents.Add(new CuratedPropStateEvent
+                {
+                    PropId = sp.PropId,
+                    State = (byte)CuratedPropState.Destroyed,
+                    ImpactX = sp.X,
+                    ImpactY = sp.GroundY + 0.8f,
+                    ImpactZ = sp.Z,
+                    Material = (byte)sp.Material,
+                    IsCrackOnly = false,
+                    IsTrample = true,
+                    IsExplosive = sp.IsExplosive
+                });
+            }
+
+            long tBurst0 = System.Diagnostics.Stopwatch.GetTimestamp();
+            _main.Arena.ConsumeEvents(_main.Session, burstEvents, Array.Empty<FootstepPulse>(), 1f / 60f, _main.SampleCurrentMapGroundTint);
+            double burstMs = (System.Diagnostics.Stopwatch.GetTimestamp() - tBurst0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+
+            Check(_main.Props.CuratedRebuildBatchesCount == rebuildsPreBurst,
+                $"Cut64b: expected 0 RebuildBatches calls during 20-prop burst (before={rebuildsPreBurst}, after={_main.Props.CuratedRebuildBatchesCount})");
+            Check(burstMs < 10.0,
+                $"Cut64b: expected 20-prop burst ConsumeEvents < 10 ms (zero hitch), got {burstMs:F3} ms");
+            Check(_main.Arena.Debris.ActiveCount <= 45,
+                $"Cut64b: expected per-frame debris cap <= 45 chunks during 20-prop burst, got {_main.Arena.Debris.ActiveCount}");
+            Check(_main.Audio.DedupedCount > dedupeBefore,
+                $"Cut64b: expected audio shatter throttling to increment DedupedCount on 20-prop burst (before={dedupeBefore}, after={_main.Audio.DedupedCount})");
+
+            _main.Props.RepairAllCuratedProps();
+            _main.Arena.Debris.ClearAll();
+            GD.Print($"SMOKE INFO: Cut64b verified (target={targetCar.Asset}#{targetCar.PropId}, shatterMs={shatterConsumeMs:F3}, burst20Ms={burstMs:F3}, rebuilds={_main.Props.CuratedRebuildBatchesCount}, dedupedAudio={_main.Audio.DedupedCount - dedupeBefore})");
+        }
+        finally
+        {
+            _main.Camera.GlobalPosition = prevCamPos;
+            _main.Camera.GlobalBasis = prevCamBasis;
+            _main.Terrain.UpdateTileLod(prevCamPos);
+            _main.Hud.Visible = prevHud;
+            _main.SetPhysicsProcess(prevPhysics);
+            _main.SetProcess(prevProc);
         }
     }
 
