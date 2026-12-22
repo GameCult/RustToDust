@@ -1489,6 +1489,7 @@ public sealed class VehicleVisualInstance
             "noble_core" => new("gold_radiator", new Vector3(1.10f, 1.32f, 1.38f), TouristGold, Color.FromHtml("#38c9d8")),
             "welded_plate" => new("copper_rad", new Vector3(1.30f, 0.34f, 0.95f), Color.FromHtml("#4e5740"), Color.FromHtml("#6a6f66")),
             "gilded_plate" => new("gold_radiator", new Vector3(1.30f, 0.34f, 0.95f), TouristIvory, TouristGold),
+            "vuvuzela" => new("vuvuzela", new Vector3(1.20f, 1.20f, 1.20f), null, null),
             _ => new(mod.IsImperial ? "gilded_lance" : "mg_762", Vector3.One, null, null)
         };
     }

@@ -2898,6 +2898,27 @@ namespace RustToDust.Net
                             _hasPendingDirtyPredTiles = true;
                         }
                         break;
+                    case StadiumFootballStateEvent sf:
+                        if (_viewState.StadiumFootball.Enabled)
+                        {
+                            _viewState.StadiumFootball.GoalScoredThisMatch = sf.GoalScoredThisMatch;
+                            _viewState.StadiumFootball.LastTouchedByEntityId = sf.LastTouchedByEntityId;
+                            var q = new Quaternion(sf.RotX, sf.RotY, sf.RotZ, sf.RotW);
+                            q = q.LengthSquared() > 1e-6f ? Quaternion.Normalize(q) : Quaternion.Identity;
+                            _viewState.StadiumFootball.ApplyPose(
+                                new Vector3(sf.PosX, sf.PosY, sf.PosZ),
+                                q,
+                                new Vector3(sf.VelX, sf.VelY, sf.VelZ),
+                                snapPrev: sf.SnapPrev);
+                        }
+                        break;
+                    case StadiumGoalEvent sg:
+                        if (_viewState.StadiumFootball.Enabled)
+                        {
+                            _viewState.StadiumFootball.GoalScoredThisMatch = true;
+                            _viewState.StadiumFootball.LastScoringGoalSign = sg.GoalSign;
+                        }
+                        break;
                     case DropSpawnedEvent ds:
                         _viewState.ApplyReplicatedDropSpawned(
                             ds.DropId, ds.X, ds.Z,

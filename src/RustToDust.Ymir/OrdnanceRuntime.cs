@@ -1418,6 +1418,13 @@ namespace RustToDust.Ymir
                 {
                     directIgnoreId = targetStableId;
                 }
+                else if (targetStableId == ArenaSession.StadiumFootballStableId)
+                {
+                    Vector3 ballShotDir = inst.Vel.LengthSquared() > 1e-4f
+                        ? Vector3.Normalize(inst.Vel)
+                        : Vector3.UnitZ;
+                    ApplyActorDirectHit(in inst, targetStableId, hitPoint, ballShotDir);
+                }
                 else if (targetKind == HitTargetKind.StaticCover)
                 {
                     if (Box3DPhysicsTileSync.IsBuildingTileStableId(targetStableId))
@@ -1844,6 +1851,23 @@ namespace RustToDust.Ymir
                     else if (Box3DPhysicsTileSync.IsCuratedPropTileStableId(hitStableId))
                     {
                         _sink.ApplyCuratedPropImpact(hitStableId, endPt, MathF.Max(1.8f, def.SplashRadius), (def.DirectDamage + def.SplashDamage) * currDmgScale);
+                    }
+                    else if (hitStableId == ArenaSession.StadiumFootballStableId)
+                    {
+                        _sink.ApplyDirectHit(
+                            hitStableId,
+                            hitPoint,
+                            dir,
+                            shooterPos,
+                            def.VisualClass,
+                            weaponId,
+                            def.IsAirburst,
+                            def.DirectDamage * currDmgScale,
+                            def.HeatTransfer * currDmgScale,
+                            shooterContender,
+                            shooterLabel,
+                            isSpectatorShooter,
+                            shooterEntityId);
                     }
                     _sink.EmitNonActorHit(
                         HitTargetKind.StaticCover,

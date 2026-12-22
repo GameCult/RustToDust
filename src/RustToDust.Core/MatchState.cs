@@ -848,6 +848,11 @@ namespace RustToDust.Core
             Broadcast.BindContenderNameLookup(id =>
                 (uint)id < (uint)Contenders.Count ? Contenders[id].Name : $"Contender {id + 1:00}");
             OrbitalDrop = new OrbitalDropSystem(this);
+            StadiumFootball.Enabled = mapKind == ArenaMapKind.Sion;
+            if (StadiumFootball.Enabled)
+            {
+                StadiumFootball.ResetToCenter(clearGoalFlag: true);
+            }
             _pendingContenderTargets = new List<(int ContenderId, float X, float Z, float Yaw)>(ContenderCount);
 
             List<GearDropTarget> lootTargets;
@@ -1277,6 +1282,10 @@ namespace RustToDust.Core
             Occupancy?.Refresh(this);
             Nav?.MarkAllDirty();
             Nav?.Refresh(this, int.MaxValue);
+            if (StadiumFootball.Enabled)
+            {
+                StadiumFootball.ResetToCenter(clearGoalFlag: true);
+            }
         }
 
         public bool IsSolidBuildingAtXz(float x, float z, float padding = 0f) =>
@@ -1301,6 +1310,7 @@ namespace RustToDust.Core
         }
         public SpectatorRing Spectators { get; }
         public CameraDroneSwarm? CameraDrones { get; }
+        public StadiumFootballState StadiumFootball { get; } = new();
         public List<GroundDrop> GroundDrops { get; } = new();
         public List<TracerEvent> Tracers { get; } = new();
         public List<HitFeedbackEvent> HitEvents { get; } = new();

@@ -215,6 +215,11 @@ public partial class Smoke : Node
             await VerifyCut68cAftershockRubbleAsync(DisplayServer.GetName() == "headless");
             return;
         }
+        if (string.Equals(System.Environment.GetEnvironmentVariable("RTD_SMOKE_ONLY"), "cut76", StringComparison.OrdinalIgnoreCase))
+        {
+            await VerifyCut76StadiumFootballAsync(DisplayServer.GetName() == "headless");
+            return;
+        }
 
         var player = _main.Session.ViewState.Contenders[0];
         float startX = player.X;
@@ -10771,6 +10776,138 @@ public partial class Smoke : Node
         }
         GD.Print(_failures.Count == 0 ? "SMOKE PASS" : $"SMOKE FAILED ({_failures.Count})");
         GetTree().Quit(_failures.Count == 0 ? 0 : 1);
+    }
+
+    private async Task VerifyCut76StadiumFootballAsync(bool isHeadless)
+    {
+        bool prevProc = _main.IsProcessing();
+        bool prevPhysics = _main.IsPhysicsProcessing();
+        bool prevHud = _main.Hud.Visible;
+        bool prevCitySync = _main.WorldCity.SynchronousStreaming;
+        bool prevStreetSync = _main.Streets.SynchronousStreaming;
+        Vector3 prevCamPos = _main.Camera.GlobalPosition;
+        Basis prevCamBasis = _main.Camera.GlobalBasis;
+        _main.SetProcess(false);
+        _main.SetPhysicsProcess(false);
+        _main.Hud.Visible = false;
+
+        try
+        {
+            if (_main.MapKind != ArenaMapKind.Sion)
+            {
+                _main.Reset(42, ArenaMapKind.Sion, skipInitialDrop: true);
+            }
+
+            if (_main.Session is not LocalArenaSession localSession)
+            {
+                Check(false, "Cut76: expected LocalArenaSession on Sion.");
+                return;
+            }
+
+            var sionState = localSession.ViewState;
+            Check(sionState.StadiumFootball.Enabled, "Cut76: expected StadiumFootball.Enabled on Sion.");
+
+            // Frame the center spot football + East-End goalposts + Stade de Tourbillon stands
+            var ballCenterNum = SionStadiumFootball.GetCenterSpotBallPosition();
+            var camPosNum = SionStadiumFootball.PitchLocalToWorld(-26.0f, 6.2f, 18.0f);
+            var lookPtNum = SionStadiumFootball.PitchLocalToWorld(18.0f, 1.4f, 0.0f);
+            Vector3 camPos = new(camPosNum.X, camPosNum.Y, camPosNum.Z);
+            Vector3 lookPt = new(lookPtNum.X, lookPtNum.Y, lookPtNum.Z);
+
+            _main.WorldCity.SynchronousStreaming = true;
+            _main.Streets.SynchronousStreaming = true;
+            _main.Camera.GlobalPosition = camPos;
+            _main.Camera.LookAt(lookPt, Vector3.Up);
+            _main.Terrain.UpdateTileLod(camPos);
+            _main.Terrain.Sync(sionState.Terrain, sionState.SionMap);
+            _main.WorldCity.SetDemContext(_main.Terrain.SionDemTex, _main.Terrain.SionDemMinY, _main.Terrain.SionDemScaleSpan, _main.Terrain.SionDemGridRes, _main.Terrain.MapSizeMeters);
+            _main.WorldCity.FlushPendingTilesSync(sionState, camPos);
+            _main.Streets.FlushVisibleTilesSync(sionState, _main.Terrain, camPos);
+            _main.Foliage.Sync(sionState, camPos);
+            _main.Props.Sync(sionState, camPos);
+            _main.Arena.Sync(_main.Session, 1.0f, 1f / 60f, 1f);
+
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+
+            // Verify football node is visible on center spot
+            var ballNode = _main.Arena.GetNodeOrNull<MeshInstance3D>("StadeTourbillonFootball");
+            Check(ballNode is not null && ballNode.Visible, "Cut76: expected visible StadeTourbillonFootball node in ArenaRenderer.");
+            if (ballNode is not null)
+            {
+                float d = ballNode.Position.DistanceTo(new Vector3(ballCenterNum.X, ballCenterNum.Y, ballCenterNum.Z));
+                Check(d < 0.25f, $"Cut76: expected football on center spot, delta={d:F3}m");
+            }
+
+            // Verify Vuvuzela gear template + audio cues exist in live client bank
+            using var assetCache = new VehicleAssetCache();
+            var vuvuTpl = assetCache.GetOrLoadGear("vuvuzela");
+            Check(vuvuTpl.SingleSurfaceMesh.GetSurfaceCount() == 1, "Cut76: expected single-surface Vuvuzela gear mesh.");
+            var audioBank = new ProceduralAudioBank(wetMixMode: true);
+            Check(audioBank.TryGetStream("vuvuzela_blast", out _), "Cut76: missing vuvuzela_blast stream in ProceduralAudioBank.");
+            Check(audioBank.TryGetStream("stadium_goal_horn", out _), "Cut76: missing stadium_goal_horn stream in ProceduralAudioBank.");
+
+            // Verify Tourbillon Vuvuzela steps through Swiss Psalm pitches (Bb3 -> F4 -> Bb4) over firing frames
+            var vuvuAudio = new ArenaAudioSystem();
+            AddChild(vuvuAudio);
+            try
+            {
+                vuvuAudio.EnsureInitialized();
+                var emptyFoot = System.Array.Empty<FootstepPulse>();
+                var shotList = new List<ISimEvent>(1)
+                {
+                    new ShotFiredEvent
+                    {
+                        IsSpectatorShooter = false,
+                        ShooterId = 0,
+                        WeaponId = "vuvuzela",
+                        WeaponClass = (byte)WeaponVisualClass.ThermalBeam,
+                        StartX = camPos.X,
+                        StartY = camPos.Y,
+                        StartZ = camPos.Z
+                    }
+                };
+                vuvuAudio.UpdateFrame(localSession, shotList, emptyFoot, camPos, 0.01f, 1.0f);
+                float pitch0 = vuvuAudio.LastAllocatedPitch;
+                vuvuAudio.UpdateFrame(localSession, shotList, emptyFoot, camPos, 0.28f, 1.0f);
+                float pitch1 = vuvuAudio.LastAllocatedPitch;
+                vuvuAudio.UpdateFrame(localSession, shotList, emptyFoot, camPos, 0.28f, 1.0f);
+                float pitch2 = vuvuAudio.LastAllocatedPitch;
+                Check(MathF.Abs(pitch0 - 1.0f) < 0.02f, $"Cut76: expected Vuvuzela note 0 Bb3 (~1.00), got {pitch0:F3}");
+                Check(MathF.Abs(pitch1 - (349.23f / 233.08f)) < 0.03f, $"Cut76: expected Vuvuzela note 1 F4 (~1.498), got {pitch1:F3}");
+                Check(MathF.Abs(pitch2 - 2.0f) < 0.03f, $"Cut76: expected Vuvuzela note 2 Bb4 (~2.000), got {pitch2:F3}");
+            }
+            finally
+            {
+                vuvuAudio.QueueFree();
+            }
+
+            // Capture screenshot when non-headless
+            string outPath = System.Environment.GetEnvironmentVariable("RTD_SMOKE_CUT76_SHOT_PATH")
+                ?? @"C:\Users\Meta\.gemini\antigravity\brain\8ede95ac-5249-4823-bf2f-c679ac9a1a67\scratch\cut76\stade_football.png";
+            if (!isHeadless)
+            {
+                System.IO.Directory.CreateDirectory(System.IO.Path.GetDirectoryName(outPath)!);
+                var img = GetViewport().GetTexture()?.GetImage();
+                Check(img is not null, "Cut76: expected non-null viewport image.");
+                if (img is not null)
+                {
+                    var err = img.SavePng(outPath);
+                    Check(err == Error.Ok, $"Cut76: failed saving screenshot '{outPath}': {err}");
+                    GD.Print($"SMOKE INFO: Saved Cut 76 screenshot {outPath} ({img.GetWidth()}x{img.GetHeight()})");
+                }
+            }
+        }
+        finally
+        {
+            _main.WorldCity.SynchronousStreaming = prevCitySync;
+            _main.Streets.SynchronousStreaming = prevStreetSync;
+            _main.Camera.GlobalPosition = prevCamPos;
+            _main.Camera.GlobalBasis = prevCamBasis;
+            _main.Hud.Visible = prevHud;
+            _main.SetPhysicsProcess(prevPhysics);
+            _main.SetProcess(prevProc);
+        }
     }
 
     private sealed class HiddenRemoteDeathsSession : IClientArenaSession

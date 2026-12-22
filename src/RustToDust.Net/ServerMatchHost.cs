@@ -3198,6 +3198,37 @@ namespace RustToDust.Net
                 InitialState = BuildInitialMatchStateDto(peer.AssignedContenderId)
             };
             SendSchemaToPeer(peer, msg);
+
+            if (_session.State.StadiumFootball.Enabled)
+            {
+                var sf = _session.State.StadiumFootball;
+                SendSchemaToPeer(peer, new SimEventBatchMsg
+                {
+                    BatchSeq = _eventBatchSeq++,
+                    SimTick = _simTick,
+                    SimTime = _session.State.Time,
+                    MatchGeneration = _matchGeneration,
+                    Events = new List<ISimEvent>(1)
+                    {
+                        new StadiumFootballStateEvent
+                        {
+                            PosX = sf.PosX,
+                            PosY = sf.PosY,
+                            PosZ = sf.PosZ,
+                            RotX = sf.RotX,
+                            RotY = sf.RotY,
+                            RotZ = sf.RotZ,
+                            RotW = sf.RotW,
+                            VelX = sf.VelX,
+                            VelY = sf.VelY,
+                            VelZ = sf.VelZ,
+                            LastTouchedByEntityId = sf.LastTouchedByEntityId,
+                            GoalScoredThisMatch = sf.GoalScoredThisMatch,
+                            SnapPrev = true
+                        }
+                    }
+                });
+            }
         }
 
         private InitialMatchStateDto BuildInitialMatchStateDto(int forContenderId)

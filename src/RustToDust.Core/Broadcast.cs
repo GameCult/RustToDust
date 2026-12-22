@@ -16,7 +16,8 @@ namespace RustToDust.Core
         Victory,
         DropWave,
         FieldRepair,
-        CameraDroneSwat
+        CameraDroneSwat,
+        StadiumGoal
     }
 
     public readonly record struct BroadcastLine(float Timestamp, BroadcastKind Kind, string Text);
@@ -119,6 +120,14 @@ namespace RustToDust.Core
                     ? $"{who} continues swatting Imperial camera drones ({swatCount} downed). Replacement orbital feeds diving."
                     : $"{who} shoots down an Imperial Broadcast camera drone — orbital replacement inbound to that sector.";
             Emit(timestamp, BroadcastKind.CameraDroneSwat, line);
+        }
+
+        public void EmitStadiumGoal(float timestamp, int? scorerContenderId, int goalSign)
+        {
+            string who = scorerContenderId.HasValue ? FormatContender(scorerContenderId.Value) : "A stray shot";
+            string goalEnd = SionStadiumFootball.DescribeGoalEnd(goalSign);
+            Emit(timestamp, BroadcastKind.StadiumGoal,
+                $"GOOOAL AT STADE DE TOURBILLON! {who} buries the ball in the {goalEnd} net — Imperial Broadcast drops the Tourbillon Vuvuzela onto the pitch!");
         }
     }
 }

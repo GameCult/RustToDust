@@ -149,6 +149,7 @@ public partial class ArenaRenderer : Node3D
     private PersistentRubblePool _rubblePool = null!;
     private MeshInstance3D _safeRingMesh = null!;
     private ImmediateMesh _safeRingImm = null!;
+    private MeshInstance3D? _stadiumFootballMeshNode;
 
     // Pooled weapon VFX MultiMeshes (analytic volumetric capsule beams, 3D muzzle flash petals, shockwave domes/skirts/Mach rings)
     private ShaderMaterial _shockwaveMat = null!;
@@ -636,6 +637,27 @@ public partial class ArenaRenderer : Node3D
             Visible = false
         };
         AddChild(_podBowShockMmi);
+
+        Shader ballShader = GD.Load<Shader>("res://soccer_ball.gdshader")
+            ?? throw new InvalidOperationException("Failed to load res://soccer_ball.gdshader");
+        var ballMat = new ShaderMaterial { Shader = ballShader };
+        var ballMesh = new SphereMesh
+        {
+            Radius = SionStadiumFootball.BallRadius,
+            Height = SionStadiumFootball.BallRadius * 2f,
+            RadialSegments = 36,
+            Rings = 20
+        };
+        _stadiumFootballMeshNode = new MeshInstance3D
+        {
+            Name = "StadeTourbillonFootball",
+            Mesh = ballMesh,
+            MaterialOverride = ballMat,
+            CastShadow = GeometryInstance3D.ShadowCastingSetting.On,
+            PhysicsInterpolationMode = PhysicsInterpolationModeEnum.Off,
+            Visible = false
+        };
+        AddChild(_stadiumFootballMeshNode);
     }
 
     private static ArrayMesh BuildPodBowShockMesh()
@@ -742,6 +764,7 @@ public partial class ArenaRenderer : Node3D
         SyncContenders(session, dt, alpha, hasCam, camPos);
         SyncSpectators(session, elapsedSeconds, dt, alpha, hasCam, camPos);
         SyncGroundDrops(state, elapsedSeconds, hasCam, camPos);
+        SyncStadiumFootball(state, alpha);
         SyncOrbitalPods(session, alpha, hasCam, camPos);
         _mirrorSpheres.Clear();
         _mirrorRings.Clear();
@@ -854,6 +877,7 @@ public partial class ArenaRenderer : Node3D
         ConsumeFloodlightEvents(state, events, camPos, hasCam);
         ConsumeCuratedPropEvents(state, events, camPos, hasCam);
         ConsumeCameraDroneEvents(events, camPos, hasCam);
+        ConsumeStadiumGoalEvents(events, camPos, hasCam);
         bool repairedThisBatch = false;
         for (int i = 0; i < events.Count; i++)
         {
@@ -2357,6 +2381,10 @@ public partial class ArenaRenderer : Node3D
             {
                 state.Terrain.MapWorldToTile(d.X, d.Z, out int tx, out int tz);
                 float baseY = state.Terrain.SampleHeight(d.X, d.Z);
+                if (state.MapKind == ArenaMapKind.Sion && SionStadiumFootball.IsInsidePitchFootprint(d.X, d.Z))
+                {
+                    baseY = MathF.Max(baseY, SionStadiumFootball.PitchSurfaceY);
+                }
                 if (d.Module is { } mod)
                 {
                     if (mod.Procedural is { } proc)
@@ -3253,6 +3281,7 @@ public partial class ArenaRenderer : Node3D
         bool isRecoilless = string.Equals(shot.WeaponId, "recoilless", StringComparison.Ordinal);
         bool isLance = string.Equals(shot.WeaponId, "gilded_lance", StringComparison.Ordinal);
         bool isPd = string.Equals(shot.WeaponId, "pd_flak", StringComparison.Ordinal);
+        bool isVuvuzela = string.Equals(shot.WeaponId, "vuvuzela", StringComparison.Ordinal);
 
         Vector3 resolvedMuzzle = startFallback;
         Vector3 resolvedBreech = startFallback - shotDir * 0.85f;
@@ -3350,11 +3379,19 @@ public partial class ArenaRenderer : Node3D
             };
         }
 
-        // Spawn oriented 3D muzzle flash petals (axial core + side baffle-port V-jets + recoilless backblast)
-        SpawnMuzzleFlashPetals(resolvedMuzzle, resolvedBreech, shotDir, brakeRight, wClass, isRecoilless, isLance, isPd);
+        if (isVuvuzela)
+        {
+            // Streams of cacophonous discord: wobbling chromatic acoustic shock-rings from the horn bell
+            SpawnVuvuzelaDiscordRings(resolvedMuzzle, shotDir, brakeRight);
+        }
+        else
+        {
+            // Spawn oriented 3D muzzle flash petals (axial core + side baffle-port V-jets + recoilless backblast)
+            SpawnMuzzleFlashPetals(resolvedMuzzle, resolvedBreech, shotDir, brakeRight, wClass, isRecoilless, isLance, isPd);
+        }
 
         // Spawn supersonic toroidal Mach / Wilson vapor rings along GaussRail and gilded_lance shots
-        if (wClass == WeaponVisualClass.GaussRail || isLance)
+        if (!isVuvuzela && (wClass == WeaponVisualClass.GaussRail || isLance))
         {
             SpawnGaussMachRings(resolvedMuzzle, end, wClass, isLance);
         }
@@ -3848,12 +3885,27 @@ public partial class ArenaRenderer : Node3D
 
                 case WeaponVisualClass.ThermalBeam:
                 {
-                    bool isLance = string.Equals(t.WeaponId, "gilded_lance", StringComparison.Ordinal);
-                    float outerR = isLance ? 0.095f : 0.060f;
-                    Color beamCol = isLance
-                        ? new Color(3.6f, 2.45f, 0.58f, 0.98f)
-                        : new Color(0.55f, 2.80f, 3.60f, 0.96f);
-                    SubmitCapsuleBeam(ref beamIdx, start, end, outerR, beamCol, coreSharpness: 3.4f, coreRadiusFrac: 0.16f, tailFade: 0.0f, pulsePhase: 14f);
+                    if (string.Equals(t.WeaponId, "vuvuzela", StringComparison.Ordinal))
+                    {
+                        int phaseIdx = Math.Abs(t.Id) % 3;
+                        Color discordCol = phaseIdx switch
+                        {
+                            0 => new Color(4.2f, 0.55f, 3.4f, 0.96f), // Magenta screech
+                            1 => new Color(0.45f, 3.6f, 4.1f, 0.96f), // Cyan warble
+                            _ => new Color(4.4f, 2.85f, 0.40f, 0.96f) // Brass amber horn
+                        };
+                        float wobble = 0.24f + 0.14f * MathF.Sin(_vfxClock * 38f + t.Id * 1.7f);
+                        SubmitCapsuleBeam(ref beamIdx, start, end, wobble, discordCol, coreSharpness: 1.8f, coreRadiusFrac: 0.28f, tailFade: 0.65f, pulsePhase: 32f);
+                    }
+                    else
+                    {
+                        bool isLance = string.Equals(t.WeaponId, "gilded_lance", StringComparison.Ordinal);
+                        float outerR = isLance ? 0.095f : 0.060f;
+                        Color beamCol = isLance
+                            ? new Color(3.6f, 2.45f, 0.58f, 0.98f)
+                            : new Color(0.55f, 2.80f, 3.60f, 0.96f);
+                        SubmitCapsuleBeam(ref beamIdx, start, end, outerR, beamCol, coreSharpness: 3.4f, coreRadiusFrac: 0.16f, tailFade: 0.0f, pulsePhase: 14f);
+                    }
                     break;
                 }
 
@@ -4476,6 +4528,100 @@ public partial class ArenaRenderer : Node3D
             Node ch = parent.GetChild(i);
             parent.RemoveChild(ch);
             ch.QueueFree();
+        }
+    }
+
+    private void SyncStadiumFootball(MatchState state, float alpha)
+    {
+        if (_stadiumFootballMeshNode is null || !GodotObject.IsInstanceValid(_stadiumFootballMeshNode))
+        {
+            return;
+        }
+        var sf = state.StadiumFootball;
+        if (!sf.Enabled)
+        {
+            _stadiumFootballMeshNode.Visible = false;
+            return;
+        }
+
+        float a = Math.Clamp(alpha, 0f, 1f);
+        Vector3 prevPos = new(sf.PrevPosX, sf.PrevPosY, sf.PrevPosZ);
+        Vector3 currPos = new(sf.PosX, sf.PosY, sf.PosZ);
+        Quaternion prevRot = new Quaternion(sf.PrevRotX, sf.PrevRotY, sf.PrevRotZ, sf.PrevRotW);
+        Quaternion currRot = new Quaternion(sf.RotX, sf.RotY, sf.RotZ, sf.RotW);
+        if (prevRot.LengthSquared() < 1e-6f) prevRot = Quaternion.Identity;
+        else prevRot = prevRot.Normalized();
+        if (currRot.LengthSquared() < 1e-6f) currRot = Quaternion.Identity;
+        else currRot = currRot.Normalized();
+
+        _stadiumFootballMeshNode.Position = prevPos.Lerp(currPos, a);
+        _stadiumFootballMeshNode.Basis = new Basis(prevRot.Slerp(currRot, a));
+        _stadiumFootballMeshNode.Visible = true;
+    }
+
+    private void SpawnVuvuzelaDiscordRings(Vector3 muzzlePos, Vector3 shotDir, Vector3 brakeRight)
+    {
+        Basis ringBasis = BuildBasisFromY(shotDir);
+        Color c0 = new(4.4f, 0.60f, 3.6f, 0.94f);
+        Color c1 = new(0.55f, 3.8f, 4.4f, 0.92f);
+        Color c2 = new(4.6f, 3.1f, 0.45f, 0.92f);
+
+        for (int r = 0; r < 3; r++)
+        {
+            Color startCol = r == 0 ? c0 : (r == 1 ? c1 : c2);
+            float jitterU = (NextVfxSeed() - 0.5f) * 2.4f;
+            Vector3 up = brakeRight.Cross(shotDir);
+            Vector3 wobbleVel = shotDir * (34f + r * 14f) + brakeRight * jitterU + up * (jitterU * 0.6f);
+            AddTransient(new TransientVfx
+            {
+                Shape = VfxShape.MachRing,
+                Position = muzzlePos + shotDir * (0.4f + r * 1.1f),
+                Velocity = wobbleVel,
+                BaseRotation = ringBasis,
+                StartScale = new Vector3(0.42f + r * 0.14f, 0.28f, 0.42f + r * 0.14f),
+                EndScale = new Vector3(2.4f + r * 0.7f, 0.55f, 2.4f + r * 0.7f),
+                ColorStart = startCol,
+                ColorEnd = startCol with { A = 0f },
+                Age = 0f,
+                Lifetime = 0.22f + r * 0.06f,
+                Seed = NextVfxSeed(),
+                Intensity = 1.9f
+            });
+        }
+    }
+
+    private void ConsumeStadiumGoalEvents(IReadOnlyList<ISimEvent> events, Vector3 camPos, bool hasCam)
+    {
+        for (int i = 0; i < events.Count; i++)
+        {
+            if (events[i] is not StadiumGoalEvent sg)
+            {
+                continue;
+            }
+
+            Vector3 goalPos = new(sg.GoalX, sg.GoalY, sg.GoalZ);
+            // Celebratory golden confetti & Valais red/white spark fountain at goalmouth
+            _gpuSparks.EmitSparkBurst(goalPos, Vector3.Up, 140, new Color(5.2f, 3.8f, 0.55f, 0.98f), 21f, 0.048f);
+            _gpuSparks.EmitSparkBurst(goalPos, Vector3.Up, 70, new Color(4.6f, 0.45f, 0.45f, 0.98f), 17f, 0.045f);
+            _gpuSparks.EmitSparkBurst(goalPos, Vector3.Up, 60, new Color(4.2f, 4.2f, 4.2f, 0.98f), 16f, 0.042f);
+            _gpuSparks.EmitEmberBurst(goalPos, 95, new Color(5.0f, 3.5f, 0.50f, 0.96f), 11f, 0.055f);
+
+            Basis ringBasis = BuildBasisFromY(Vector3.Up);
+            AddTransient(new TransientVfx
+            {
+                Shape = VfxShape.Ring,
+                Position = new Vector3(sg.GoalX, SionStadiumFootball.PitchSurfaceY + 0.25f, sg.GoalZ),
+                Velocity = Vector3.Zero,
+                BaseRotation = ringBasis,
+                StartScale = new Vector3(1.2f, 1.0f, 1.2f),
+                EndScale = new Vector3(18.0f, 1.4f, 18.0f),
+                ColorStart = new Color(4.8f, 3.4f, 0.50f, 0.95f),
+                ColorEnd = new Color(1.2f, 0.8f, 0.15f, 0f),
+                Age = 0f,
+                Lifetime = 0.75f,
+                Seed = NextVfxSeed(),
+                Intensity = 2.0f
+            });
         }
     }
 }

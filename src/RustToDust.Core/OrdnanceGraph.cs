@@ -361,6 +361,8 @@ namespace RustToDust.Core
             RegisterLegacy(Catalog.GildedLance, WeaponVisualClass.ThermalBeam, OrdnanceAudioClass.LaserHeavy, 0xFFD966FFu, 0.13f);
             RegisterLegacy(Catalog.TouringPlasma, WeaponVisualClass.ThermalBeam, OrdnanceAudioClass.PlasmaPpc, 0x5CE6FFFFu, 0.13f);
             RegisterLegacy(Catalog.ImperialAegisPd, WeaponVisualClass.ThermalBeam, OrdnanceAudioClass.LaserHeavy, 0x5CE6FFFFu, 0.13f);
+            RegisterLegacy(Catalog.TourbillonVuvuzela, WeaponVisualClass.ThermalBeam, OrdnanceAudioClass.PlasmaPpc, 0xFF44D8FFu, 0.18f,
+                scorchRadius: 1.2f, splashDamage: 4.5f, splashRadius: 2.6f);
         }
 
         private static void RegisterLegacy(

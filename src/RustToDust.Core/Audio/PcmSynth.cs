@@ -39,7 +39,9 @@ namespace RustToDust.Core.Audio
         PropWoodSplinter,
         PropStoneShatter,
         BuildingCollapseGroan,
-        BuildingCollapseImpact
+        BuildingCollapseImpact,
+        VuvuzelaBlast,
+        StadiumGoalHorn
     }
 
     public sealed record PcmClipData(
@@ -184,7 +186,9 @@ namespace RustToDust.Core.Audio
             (ProceduralCueId.PropWoodSplinter, "prop_wood_splinter"),
             (ProceduralCueId.PropStoneShatter, "prop_stone_shatter"),
             (ProceduralCueId.BuildingCollapseGroan, "building_collapse_groan"),
-            (ProceduralCueId.BuildingCollapseImpact, "building_collapse_impact")
+            (ProceduralCueId.BuildingCollapseImpact, "building_collapse_impact"),
+            (ProceduralCueId.VuvuzelaBlast, "vuvuzela_blast"),
+            (ProceduralCueId.StadiumGoalHorn, "stadium_goal_horn")
         };
 
         public static IReadOnlyList<(ProceduralCueId Cue, string Key)> CueRegistry => AllCues;
@@ -509,6 +513,16 @@ namespace RustToDust.Core.Audio
                     key = "building_collapse_impact";
                     isLoop = false;
                     buf = GenBuildingCollapseImpact();
+                    break;
+                case ProceduralCueId.VuvuzelaBlast:
+                    key = "vuvuzela_blast";
+                    isLoop = false;
+                    buf = GenVuvuzelaBlast();
+                    break;
+                case ProceduralCueId.StadiumGoalHorn:
+                    key = "stadium_goal_horn";
+                    isLoop = false;
+                    buf = GenStadiumGoalHorn();
                     break;
                 default:
                     throw new ArgumentOutOfRangeException(nameof(cue), cue, null);
@@ -1354,6 +1368,106 @@ namespace RustToDust.Core.Audio
                 result[i] = raw[i] * w + raw[n + i] * (1f - w);
             }
             return result;
+        }
+
+        private static float[] GenVuvuzelaBlast()
+        {
+            // Sustained Bb3 (~233.08 Hz) plastic-brass horn note scaled dynamically by ArenaAudioSystem
+            // through the Swiss Psalm (Cantique suisse) melody while firing continuously.
+            const float durSec = 0.62f;
+            int n = (int)(durSec * SampleRate);
+            var s = new float[n];
+            uint rng = 0xB0B02330u;
+            float p0 = 0f, p1 = 0f, p2 = 0f, p3 = 0f, pGrit = 0f;
+            float lp = 0f;
+            float hpPrev = 0f, hpOut = 0f;
+
+            for (int i = 0; i < n; i++)
+            {
+                float t = i / (float)SampleRate;
+                float u = i / (float)(n - 1);
+                float attack = MathF.Min(1f, t / 0.014f);
+                float release = u > 0.72f ? MathF.Cos(((u - 0.72f) / 0.28f) * (MathF.PI * 0.5f)) : 1f;
+                float env = attack * release;
+
+                // Subtle lip-scoop attack + expressive Swiss horn vibrato + plastic flutter
+                float scoop = 1f - 0.032f * MathF.Exp(-t * 58f);
+                float vibrato = 1f + 0.008f * MathF.Sin(MathF.Tau * 5.8f * t) + 0.004f * MathF.Sin(MathF.Tau * 24f * t);
+                float f0 = 233.08f * scoop * vibrato;
+                p0 = (p0 + f0 / SampleRate) % 1f;
+                p1 = (p1 + (f0 * 2.0f) / SampleRate) % 1f;       // brass octave harmonic
+                p2 = (p2 + (f0 * 3.01f) / SampleRate) % 1f;      // nasal plastic bell formant
+                p3 = (p3 + (f0 * 4.02f) / SampleRate) % 1f;      // bright horn edge
+                pGrit = (pGrit + (f0 * 1.498f * 1.015f) / SampleRate) % 1f; // slight stadium overtone discord
+
+                float saw0 = 2f * p0 - 1f;
+                float saw1 = 2f * p1 - 1f;
+                float bell2 = MathF.Sin(MathF.Tau * p2);
+                float edge3 = 2f * p3 - 1f;
+                float grit = MathF.Sin(MathF.Tau * pGrit);
+                float reed = MathF.Tanh((saw0 * 0.90f + saw1 * 0.48f + bell2 * 0.36f + edge3 * 0.22f + grit * 0.14f) * 1.75f);
+
+                float breath = NextSignedNoise(ref rng);
+                lp = lp * 0.74f + breath * 0.26f;
+                hpOut = 0.85f * (hpOut + lp - hpPrev);
+                hpPrev = lp;
+
+                s[i] = (reed * 0.85f + hpOut * 0.18f) * env;
+            }
+
+            NormalizePeak(s, 0.86f);
+            return s;
+        }
+
+        private static float[] GenStadiumGoalHorn()
+        {
+            const float durSec = 1.45f;
+            int n = (int)(durSec * SampleRate);
+            var s = new float[n];
+            uint rng = 0x90A12026u;
+            float pBass = 0f, pRoot = 0f, pThird = 0f, pFifth = 0f, pHigh = 0f;
+            float crowdLp1 = 0f, crowdLp2 = 0f;
+
+            for (int i = 0; i < n; i++)
+            {
+                float t = i / (float)SampleRate;
+                float u = i / (float)(n - 1);
+
+                // Dual-pulse celebratory Valais / FC Sion Bb-major alphorn-stadium fanfare
+                float pulse1 = MathF.Min(1f, t / 0.025f) * (t < 0.38f ? 1f : MathF.Exp(-(t - 0.38f) * 18f));
+                float pulse2 = t >= 0.42f
+                    ? MathF.Min(1f, (t - 0.42f) / 0.03f) * (t < 1.10f ? 1f : MathF.Exp(-(t - 1.10f) * 7.5f))
+                    : 0f;
+                float hornEnv = MathF.Max(pulse1 * 0.92f, pulse2);
+
+                float wobble = 1f + 0.004f * MathF.Sin(MathF.Tau * 6.2f * t);
+                pBass = (pBass + (116.54f * wobble) / SampleRate) % 1f;  // Bb2
+                pRoot = (pRoot + (233.08f * wobble) / SampleRate) % 1f;  // Bb3
+                pThird = (pThird + (293.66f * wobble) / SampleRate) % 1f; // D4
+                pFifth = (pFifth + (349.23f * wobble) / SampleRate) % 1f; // F4
+                pHigh = (pHigh + (466.16f * wobble) / SampleRate) % 1f;  // Bb4
+
+                float hornRaw =
+                    (2f * pBass - 1f) * 0.34f +
+                    (2f * pRoot - 1f) * 0.44f +
+                    (2f * pThird - 1f) * 0.35f +
+                    (2f * pFifth - 1f) * 0.38f +
+                    (2f * pHigh - 1f) * 0.24f;
+                float horn = MathF.Tanh(hornRaw * 1.45f) * hornEnv;
+
+                // Surging crowd cheer roar underneath
+                float crowdEnv = MathF.Min(1f, t / 0.14f) * (u > 0.72f ? (1f - (u - 0.72f) / 0.28f) : 1f);
+                float white = NextSignedNoise(ref rng);
+                crowdLp1 = crowdLp1 * 0.88f + white * 0.12f;
+                crowdLp2 = crowdLp2 * 0.96f + crowdLp1 * 0.04f;
+                float crowdBand = (crowdLp1 - crowdLp2) * 2.4f * crowdEnv;
+
+                float tailFade = u > 0.90f ? (1f - (u - 0.90f) / 0.10f) : 1f;
+                s[i] = (horn * 0.78f + crowdBand * 0.56f) * tailFade;
+            }
+
+            NormalizePeak(s, 0.88f);
+            return s;
         }
 
         private static float NextSignedNoise(ref uint state)
