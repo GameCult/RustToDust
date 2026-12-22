@@ -2114,7 +2114,9 @@ public partial class TerrainRenderer : Node3D
                 float invRz = 1f / MathF.Max(0.1f, b.RadiusZ);
                 float maxR = (b.Kind == TerrainBrushKind.GradedTrack || b.Kind == TerrainBrushKind.Ramp)
                     ? MathF.Max(0.1f, b.RadiusX + b.RadiusZ)
-                    : MathF.Max(0.1f, MathF.Max(b.RadiusX, b.RadiusZ));
+                    : (b.Kind == TerrainBrushKind.Track
+                        ? MathF.Max(0.1f, MathF.Sqrt(b.RadiusX * b.RadiusX + b.RadiusZ * b.RadiusZ))
+                        : MathF.Max(0.1f, MathF.Max(b.RadiusX, b.RadiusZ)));
                 float packedKind = TerrainField.PackGpuBrushKind(b.Kind, b.Metallic);
                 gpuList.Add(new GpuBrush
                 {

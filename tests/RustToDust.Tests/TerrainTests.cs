@@ -1,8 +1,11 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Net;
 using System.Numerics;
+using System.Threading;
 using RustToDust.Core;
+using RustToDust.Net;
 using RustToDust.Ymir;
 using Xunit;
 using Xunit.Abstractions;
@@ -141,19 +144,54 @@ namespace RustToDust.Tests
         }
 
         [Fact]
-        public void StampTrack_BoundsDynamicDecalCount()
+        public void StampTrack_Persists4096TracksWithoutEvictingScorches()
         {
+            Assert.Equal(4096, TerrainField.MaxTrackDecals);
+            Assert.Equal(512, TerrainField.MaxScorchDecals);
+
             var terrain = TerrainField.Generate(7UL, Array.Empty<ArenaBoxSpec>());
             int initialCount = terrain.Brushes.Count;
 
-            for (int i = 0; i < TerrainField.MaxDynamicDecals + 40; i++)
+            // Stamp 10 scorch decals first
+            for (int s = 0; s < 10; s++)
             {
-                float x = -80f + (i % 40) * 4f;
-                float z = -80f + (i / 40) * 8f;
-                terrain.StampTrack(x, z, yaw: 0.4f, width: 1.6f, length: 2.5f);
+                terrain.StampScorch(-300f + s * 20f, -300f, radius: 3.5f);
+            }
+            int firstScorchId = terrain.Brushes[initialCount].Id;
+
+            // Stamp 500 tracks — none should evict the first track or any scorch decal
+            terrain.StampTrack(-200f, -200f, yaw: 0.4f, width: 2.2f, length: 3.2f);
+            int firstTrackId = terrain.Brushes[initialCount + 10].Id;
+            for (int i = 1; i < 500; i++)
+            {
+                float x = -180f + (i % 40) * 4f;
+                float z = -180f + (i / 40) * 8f;
+                terrain.StampTrack(x, z, yaw: 0.4f, width: 2.2f, length: 3.2f);
             }
 
-            Assert.Equal(initialCount + TerrainField.MaxDynamicDecals, terrain.Brushes.Count);
+            Assert.Equal(initialCount + 10 + 500, terrain.Brushes.Count);
+            Assert.Equal(firstScorchId, terrain.Brushes[initialCount].Id);
+            Assert.Equal(firstTrackId, terrain.Brushes[initialCount + 10].Id);
+
+            // Exceed 4096 tracks — tracks bound at MaxTrackDecals (4096) and never evict Scorch decals
+            for (int i = 500; i < TerrainField.MaxTrackDecals + 40; i++)
+            {
+                float x = -400f + (i % 64) * 5f;
+                float z = -400f + (i / 64) * 5f;
+                terrain.StampTrack(x, z, yaw: 0.4f, width: 2.2f, length: 3.2f);
+            }
+
+            Assert.Equal(initialCount + 10 + TerrainField.MaxTrackDecals, terrain.Brushes.Count);
+            int scorchCount = 0;
+            int trackCount = 0;
+            for (int i = initialCount; i < terrain.Brushes.Count; i++)
+            {
+                if (terrain.Brushes[i].Kind == TerrainBrushKind.Scorch) scorchCount++;
+                else if (terrain.Brushes[i].Kind == TerrainBrushKind.Track) trackCount++;
+            }
+            Assert.Equal(10, scorchCount);
+            Assert.Equal(TerrainField.MaxTrackDecals, trackCount);
+            Assert.Equal(firstScorchId, terrain.Brushes[initialCount].Id);
         }
 
         [Fact]
@@ -984,6 +1022,61 @@ namespace RustToDust.Tests
             _output.WriteLine($"Sion(7,7) ExtractTilePhysicsHeights: cold={swCold.Elapsed.TotalMilliseconds:F2}ms, scarred={swScarred.Elapsed.TotalMilliseconds:F2}ms, cleared={swCleared.Elapsed.TotalMilliseconds:F2}ms, maxDiff={maxDiff:E2}");
             Assert.True(swScarred.Elapsed.TotalMilliseconds < 10.0,
                 $"Scarred ExtractTilePhysicsHeights(7,7) exceeded 10ms CI budget: {swScarred.Elapsed.TotalMilliseconds:F2}ms");
+        }
+
+        [Fact]
+        public void RemoteArenaSession_DesertDriving_StampsClientSandTracksWithZeroWireEvents()
+        {
+            using var host = new ServerMatchHost(IPAddress.Loopback, 0, seed: 42, ArenaMapKind.Desert, maxHumans: 4, autoRestartSec: 0, loadBarrierTimeoutMs: 0);
+            var ep = new IPEndPoint(IPAddress.Loopback, host.BoundPort);
+            using var client = new RemoteArenaSession(ep, host.LocalPeerId, "TrailTester");
+
+            long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            int deadline = Environment.TickCount + 3000;
+            while (!client.IsJoined && Environment.TickCount < deadline)
+            {
+                nowMs += 16;
+                host.StepOnce(nowMs);
+                client.PumpNetwork(nowMs);
+                Thread.Sleep(2);
+            }
+            Assert.True(client.IsJoined, "RemoteArenaSession must join Desert host");
+            client.NotifyClientMapLoaded();
+
+            int slot = client.LocalContenderId;
+            host.Session.SetContenderPose(slot, 0f, 0f, 0f);
+            for (int w = 0; w < 10; w++)
+            {
+                nowMs += 16;
+                host.StepOnce(nowMs);
+                client.BeginRenderFrame(1.0 / 60.0, 1f);
+            }
+
+            int initialClientBrushes = client.ViewState.Terrain.Brushes.Count;
+            for (int t = 0; t < 120; t++)
+            {
+                client.SubmitLocalInput(new PlayerInput(
+                    Throttle: 1f,
+                    Steer: 0f,
+                    AimWorldX: client.LocalContender.X,
+                    AimWorldZ: client.LocalContender.Z + 30f,
+                    Fire: false,
+                    InteractPickup: false,
+                    Brake: false), isPhysicsTick: true);
+                nowMs += 16;
+                host.StepOnce(nowMs);
+                client.BeginRenderFrame(1.0 / 60.0, 1f);
+            }
+
+            int trackBrushes = 0;
+            for (int i = initialClientBrushes; i < client.ViewState.Terrain.Brushes.Count; i++)
+            {
+                if (client.ViewState.Terrain.Brushes[i].Kind == TerrainBrushKind.Track)
+                {
+                    trackBrushes++;
+                }
+            }
+            Assert.True(trackBrushes >= 4, $"Expected Desert client to locally stamp >= 4 sand tracks while driving, got {trackBrushes}");
         }
     }
 }

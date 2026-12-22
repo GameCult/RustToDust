@@ -219,6 +219,7 @@ void main() {
     float baseH = isSion ? sampleBaseDem(wx, wz) : evalDesertBaseHeight(wx, wz, u_params.demInfo.xy);
     float totalDh = isSion ? 0.0 : baseH;
     float rubbleDh = 0.0;
+    float trackRutDh = 0.0;
     float totalDg = 0.0;
     float totalScorch = 0.0;
     float rubbleMask = 0.0;
@@ -302,7 +303,11 @@ void main() {
         float u = lx * b.radDelta.x;
         float v = lz * b.radDelta.y;
         float r2 = u * u + v * v;
-        if (r2 >= 1.0) {
+        if (kind == 5) {
+            if (abs(u) >= 1.0 || abs(v) >= 1.0) {
+                continue;
+            }
+        } else if (r2 >= 1.0) {
             continue;
         }
 
@@ -408,14 +413,22 @@ void main() {
             col = mix(ejecta, bCol, clamp(pitT * 1.3, 0.0, 1.0));
             alpha = clamp(max(pitT * 0.94, rimT * rimT * 0.72), 0.0, 0.95);
         } else if (kind == 5) {
-            // Track
-            float env = 1.0 - r2;
-            env *= env;
-            dh = heightDelta * env;
-            dScorch = 0.32 * env;
-            float treads = smoothstep(0.18, 0.45, abs(v)) * (1.0 - smoothstep(0.62, 0.92, abs(v)));
-            col = bCol;
-            alpha = env * treads * 0.62;
+            // Track: crisp twin-tread rut + pushed outer sand berms on Desert; surface-only tread mark on Sion
+            float env = clamp(1.0 - u * u, 0.0, 1.0);
+            float av = abs(v);
+            float treads = smoothstep(0.16, 0.34, av) * (1.0 - smoothstep(0.58, 0.76, av));
+            float outerBerm = smoothstep(0.70, 0.82, av) * (1.0 - smoothstep(0.89, 0.99, av));
+            if (!isSion) {
+                dh = -0.12 * env * treads + 0.04 * env * outerBerm;
+                dScorch = 0.54 * env * treads;
+                col = vec3(0.35, 0.23, 0.13);
+                alpha = clamp(env * treads * 0.86, 0.0, 0.86);
+            } else {
+                dh = 0.0;
+                dScorch = 0.0;
+                col = bCol;
+                alpha = env * treads * 0.35;
+            }
         } else if (kind == 6) {
             // Scorch (attenuated over freshly collapsed limestone rubble talus)
             float r = sqrt(r2);
@@ -461,6 +474,8 @@ void main() {
 
         if (kind == 7) {
             rubbleDh += dh;
+        } else if (kind == 5) {
+            trackRutDh += dh;
         } else {
             totalDh += dh;
         }
@@ -484,6 +499,9 @@ void main() {
     }
     if (trackGeomWAccum > 1e-5) {
         totalDh += (trackDhAccum / trackGeomWAccum) * trackMaxGeomW;
+    }
+    if (abs(trackRutDh) > 1e-5) {
+        totalDh += clamp(trackRutDh, -0.14, 0.05);
     }
     if (rubbleDh > 0.0) {
         totalDh += min(1.10, rubbleDh);
