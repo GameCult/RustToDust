@@ -673,9 +673,16 @@ vec3 apply_xz_tangent_normal(vec3 wn, vec2 n_rg, float strength) {
 vec3 apply_side_tangent_normal(vec3 wn, vec2 n_rg, float strength) {
 	vec2 xy = (n_rg * 2.0 - 1.0) * strength;
 	float z = sqrt(max(0.06, 1.0 - clamp(dot(xy, xy), 0.0, 0.94)));
+	vec3 b_raw = vec3(0.0, 1.0, 0.0) - wn * wn.y;
+	float b_len2 = dot(b_raw, b_raw);
+	if (b_len2 < 1e-6) {
+		return apply_xz_tangent_normal(wn, n_rg, strength);
+	}
 	vec3 u_axis = (abs(wn.x) > abs(wn.z)) ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0);
-	vec3 t = normalize(u_axis - wn * dot(u_axis, wn));
-	vec3 b_up = normalize(vec3(0.0, 1.0, 0.0) - wn * wn.y);
+	vec3 t_raw = u_axis - wn * dot(u_axis, wn);
+	float t_len2 = dot(t_raw, t_raw);
+	vec3 t = (t_len2 > 1e-6) ? t_raw * inversesqrt(t_len2) : normalize(cross(b_raw, wn));
+	vec3 b_up = b_raw * inversesqrt(b_len2);
 	return normalize(t * xy.x + b_up * xy.y + wn * z);
 }
 
