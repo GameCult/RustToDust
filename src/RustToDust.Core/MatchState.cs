@@ -1424,6 +1424,19 @@ namespace RustToDust.Core
             contender.DeathRecapVersion++;
         }
 
+        public int CountAliveContenders()
+        {
+            int alive = 0;
+            for (int i = 0; i < Contenders.Count; i++)
+            {
+                if (Contenders[i].Alive)
+                {
+                    alive++;
+                }
+            }
+            return Math.Clamp(alive, 0, Contenders.Count);
+        }
+
         public event Action<ContenderState>? ChassisSwapped;
         public event Action<ContenderState>? LoadoutChanged;
         public event Action<GroundDrop>? DropSpawned;
@@ -2044,6 +2057,61 @@ namespace RustToDust.Core
             _ => 0f
         };
 
+        public static string? GetRepairAttemptFailureReason(
+            ContenderState c,
+            FieldRepairKind kind,
+            float throttleCmd,
+            float verticalThrottleCmd)
+        {
+            if (kind == FieldRepairKind.None || !c.IsGroundedActive)
+            {
+                return null;
+            }
+            if (c.RepairChannelKind != FieldRepairKind.None)
+            {
+                return "REPAIRING";
+            }
+
+            if (kind == FieldRepairKind.SlowPatch)
+            {
+                if (c.StoredRepairPatches == 0)
+                {
+                    return "NO REPAIR PATCH";
+                }
+                if (!CanConsumeFieldRepair(c.Grid))
+                {
+                    return "FULL HP";
+                }
+                if (c.ActiveHoTKind == FieldRepairKind.InstantCoreKit && c.ActiveHoTRemainingSec > 0f)
+                {
+                    return "NANOKIT ACTIVE";
+                }
+                return null;
+            }
+
+            if (kind == FieldRepairKind.InstantCoreKit)
+            {
+                if (c.StoredNanokits == 0)
+                {
+                    return "NO REPAIR KIT";
+                }
+                if (!CanConsumeFieldRepair(c.Grid))
+                {
+                    return "FULL HP";
+                }
+                float horizSpeedSq = c.VelX * c.VelX + c.VelZ * c.VelZ;
+                if (MathF.Abs(throttleCmd) > 0.1f ||
+                    MathF.Abs(verticalThrottleCmd) > 0.1f ||
+                    horizSpeedSq > RepairChannelMaxHorizSpeedMps * RepairChannelMaxHorizSpeedMps)
+                {
+                    return "BRAKE TO REPAIR";
+                }
+                return null;
+            }
+
+            return null;
+        }
+
         public bool TryStartStoredRepairChannel(int contenderId, FieldRepairKind kind)
         {
             if (contenderId < 0 || contenderId >= Contenders.Count || kind == FieldRepairKind.None)
@@ -2052,52 +2120,16 @@ namespace RustToDust.Core
             }
 
             var c = Contenders[contenderId];
-            if (!c.IsGroundedActive || c.RepairChannelKind != FieldRepairKind.None || !CanConsumeFieldRepair(c.Grid))
+            if (!c.IsGroundedActive || GetRepairAttemptFailureReason(c, kind, c.ThrottleCmd, c.VerticalThrottleCmd) is not null)
             {
                 return false;
             }
 
-            if (kind == FieldRepairKind.SlowPatch)
-            {
-                if (c.StoredRepairPatches == 0)
-                {
-                    return false;
-                }
-                // Never downgrade or clobber an active Nanokit HoT with a Patch
-                if (c.ActiveHoTKind == FieldRepairKind.InstantCoreKit && c.ActiveHoTRemainingSec > 0f)
-                {
-                    return false;
-                }
-                // Patch is mobile-friendly (0.5s): no stationary/speed/throttle guard.
-                c.RepairChannelKind = FieldRepairKind.SlowPatch;
-                c.RepairChannelElapsedSec = 0f;
-                c.RepairChannelStartX = c.X;
-                c.RepairChannelStartZ = c.Z;
-                return true;
-            }
-
-            if (kind == FieldRepairKind.InstantCoreKit)
-            {
-                if (c.StoredNanokits == 0)
-                {
-                    return false;
-                }
-                // Nanokit requires stationary 2.0s apply
-                float horizSpeedSq = c.VelX * c.VelX + c.VelZ * c.VelZ;
-                if (MathF.Abs(c.ThrottleCmd) > 0.1f ||
-                    MathF.Abs(c.VerticalThrottleCmd) > 0.1f ||
-                    horizSpeedSq > RepairChannelMaxHorizSpeedMps * RepairChannelMaxHorizSpeedMps)
-                {
-                    return false;
-                }
-                c.RepairChannelKind = FieldRepairKind.InstantCoreKit;
-                c.RepairChannelElapsedSec = 0f;
-                c.RepairChannelStartX = c.X;
-                c.RepairChannelStartZ = c.Z;
-                return true;
-            }
-
-            return false;
+            c.RepairChannelKind = kind;
+            c.RepairChannelElapsedSec = 0f;
+            c.RepairChannelStartX = c.X;
+            c.RepairChannelStartZ = c.Z;
+            return true;
         }
 
         public void StepRepairChannels(float dt)

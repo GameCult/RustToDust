@@ -68,6 +68,44 @@ public partial class WorldCityRenderer : Node3D
         public ulong[]? AppliedCollapsedMasks;
         public ulong[]? AppliedKitCollapsedMasks;
         public HashSet<ushort>? AppliedDecomposedBldgs;
+        public StagedRcgaCollapsePatch? PendingCollapsePatch;
+        public StagedKitTile? PendingDamagedKit;
+    }
+
+    private FortressBreachRenderer? _boundFortressBreach;
+    private FortressBreachRenderer? _resolvedFortressBreach;
+
+    public void BindFortressBreachRenderer(FortressBreachRenderer? breach)
+    {
+        _boundFortressBreach = breach;
+        _resolvedFortressBreach = breach;
+    }
+
+    private FortressBreachRenderer? ResolveFortressBreachRenderer()
+    {
+        if (_boundFortressBreach is not null && IsInstanceValid(_boundFortressBreach))
+        {
+            return _boundFortressBreach;
+        }
+        if (_resolvedFortressBreach is not null && IsInstanceValid(_resolvedFortressBreach))
+        {
+            return _resolvedFortressBreach;
+        }
+        _resolvedFortressBreach = GetParent()?.GetNodeOrNull<FortressBreachRenderer>("FortressBreach");
+        return _resolvedFortressBreach;
+    }
+
+    private bool CanCommitDecomposedTileMesh(
+        SionCityCatalog catalog,
+        CityTileEntry entry,
+        SionCityDestructionState? destruction)
+    {
+        if (SynchronousStreaming || destruction is null || !destruction.HasDecomposedCellsInTile(entry.Tx, entry.Tz))
+        {
+            return true;
+        }
+        var breach = ResolveFortressBreachRenderer();
+        return breach is null || breach.AreDecomposedBuildingsCommittedForTile(catalog, destruction, entry.Tx, entry.Tz);
     }
 
     private readonly List<CityTileEntry> _tiles = new(240);
@@ -716,6 +754,8 @@ public partial class WorldCityRenderer : Node3D
                     t.KitRenderVer = -1;
                 }
                 t.SyncedDamageVer = -1;
+                t.PendingCollapsePatch = null;
+                t.PendingDamagedKit = null;
                 t.UsingNearMaterial = false;
                 t.Instance.MaterialOverride = _intactMaterial;
                 if (t.PatchInstance is not null)
@@ -752,6 +792,7 @@ public partial class WorldCityRenderer : Node3D
                 : float.PositiveInfinity);
         int kitRebuildsThisFrame = 0;
         int destructionRebuildsThisFrame = 0;
+        FlushPendingAtomicTileSwaps(catalog, destruction, ref kitRebuildsThisFrame, ref destructionRebuildsThisFrame);
         int maxUploads = SynchronousStreaming ? int.MaxValue : MaxUploadsPerFrame;
         double uploadBudgetMs = SynchronousStreaming ? 0.0 : MaxUploadBudgetMs;
         int uploadedThisFrame = _stageQueue.DrainBudgetedClosest(
@@ -1002,7 +1043,8 @@ public partial class WorldCityRenderer : Node3D
                         continue;
                     }
                 }
-                else if (t.BuiltRenderVer != curRenderVer)
+                else if (t.BuiltRenderVer != curRenderVer &&
+                         (t.PendingCollapsePatch is null || t.PendingCollapsePatch.RenderVer != curRenderVer))
                 {
                     if (SynchronousStreaming)
                     {
@@ -1113,7 +1155,11 @@ public partial class WorldCityRenderer : Node3D
 
                 if (_kitAssets is not null && !rearCulled)
                 {
-                    if (!t.HasKitBuilt || t.KitRenderVer != curRenderVer)
+                    if (t.PendingDamagedKit is { } pendingKit && pendingKit.RenderVer == curRenderVer)
+                    {
+                        // Keep intact/previous kit mesh visible until atomic breach swap commits.
+                    }
+                    else if (!t.HasKitBuilt || t.KitRenderVer != curRenderVer)
                     {
                         if (SynchronousStreaming)
                         {
@@ -1564,6 +1610,14 @@ public partial class WorldCityRenderer : Node3D
                         (!entry.HasKitBuilt || entry.KitRenderVer != curRenderVer) &&
                         res.Payload is StagedKitTile stagedKit)
                     {
+                        if (res.Kind == SionTileStageKind.DamagedKit &&
+                            entry.HasKitBuilt &&
+                            !CanCommitDecomposedTileMesh(catalog, entry, destruction))
+                        {
+                            entry.PendingDamagedKit = stagedKit;
+                            return false;
+                        }
+                        entry.PendingDamagedKit = null;
                         UploadStagedKitTile(entry, stagedKit);
                         entry.HasKitBuilt = true;
                         entry.KitRenderVer = curRenderVer;
@@ -1582,6 +1636,12 @@ public partial class WorldCityRenderer : Node3D
                         entry.BuiltRenderVer != curRenderVer &&
                         res.Payload is StagedRcgaCollapsePatch stagedPatch)
                     {
+                        if (!CanCommitDecomposedTileMesh(catalog, entry, destruction))
+                        {
+                            entry.PendingCollapsePatch = stagedPatch;
+                            return false;
+                        }
+                        entry.PendingCollapsePatch = null;
                         long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
                         ApplyStagedRcgaCollapsePatch(entry, stagedPatch);
                         entry.HasCollapsedZones = stagedPatch.HasCollapsed;
@@ -1596,6 +1656,70 @@ public partial class WorldCityRenderer : Node3D
                 }
         }
         return false;
+    }
+
+    private void FlushPendingAtomicTileSwaps(
+        SionCityCatalog catalog,
+        SionCityDestructionState? destruction,
+        ref int kitRebuildsThisFrame,
+        ref int destructionRebuildsThisFrame)
+    {
+        for (int i = 0; i < _tiles.Count; i++)
+        {
+            var entry = _tiles[i];
+            if (entry.PendingCollapsePatch is null && entry.PendingDamagedKit is null)
+            {
+                continue;
+            }
+
+            int curRenderVer = destruction is not null ? destruction.TileRenderVersions[entry.TileIdx] : 0;
+            if (entry.PendingCollapsePatch is { } pendingPatch && pendingPatch.RenderVer != curRenderVer)
+            {
+                entry.PendingCollapsePatch = null;
+            }
+            if (entry.PendingDamagedKit is { } pendingKit && pendingKit.RenderVer != curRenderVer)
+            {
+                entry.PendingDamagedKit = null;
+            }
+
+            if (entry.PendingCollapsePatch is null && entry.PendingDamagedKit is null)
+            {
+                continue;
+            }
+
+            if (!CanCommitDecomposedTileMesh(catalog, entry, destruction))
+            {
+                continue;
+            }
+
+            if (entry.PendingCollapsePatch is { } patch &&
+                entry.RcgaMesh is not null &&
+                entry.RcgaMesh.GetSurfaceCount() > 0 &&
+                entry.BuiltRenderVer != curRenderVer &&
+                (SynchronousStreaming || destructionRebuildsThisFrame < MaxDestructionRebuildsPerFrame))
+            {
+                entry.PendingCollapsePatch = null;
+                long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+                ApplyStagedRcgaCollapsePatch(entry, patch);
+                entry.HasCollapsedZones = patch.HasCollapsed;
+                entry.AllCollapsed = patch.AllCollapsed;
+                entry.BuiltRenderVer = curRenderVer;
+                TileRebuilds++;
+                destructionRebuildsThisFrame++;
+                LastRebuildMs = (System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+            }
+
+            if (entry.PendingDamagedKit is { } kit &&
+                (!entry.HasKitBuilt || entry.KitRenderVer != curRenderVer) &&
+                (SynchronousStreaming || kitRebuildsThisFrame < MaxKitRebuildsPerFrame))
+            {
+                entry.PendingDamagedKit = null;
+                UploadStagedKitTile(entry, kit);
+                entry.HasKitBuilt = true;
+                entry.KitRenderVer = curRenderVer;
+                kitRebuildsThisFrame++;
+            }
+        }
     }
 
     private ArrayMesh UploadStagedLod2Mesh(StagedLod2Mesh staged)

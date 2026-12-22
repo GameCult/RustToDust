@@ -1552,6 +1552,18 @@ public partial class Hud : CanvasLayer
         return dirty;
     }
 
+    public void ShowRepairToast(string text, Color color, float durationSec = 1.4f)
+    {
+        if (string.IsNullOrEmpty(text))
+        {
+            return;
+        }
+        _repairToastText = text;
+        _repairToastColor = color;
+        _repairToastRemaining = MathF.Max(0.1f, durationSec);
+        _dirtyEmit = true;
+    }
+
     public void ConsumeEvents(
         IReadOnlyList<ISimEvent> events,
         int localContenderId,
@@ -1767,17 +1779,18 @@ public partial class Hud : CanvasLayer
             return;
         }
 
-        if (_bottomLeftBg.Visible != !_killCamActive)
+        bool showVehicleHud = !_killCamActive && (player.Alive || player.IsInDropPod);
+        if (_bottomLeftBg.Visible != showVehicleHud)
         {
-            _bottomLeftBg.Visible = !_killCamActive;
+            _bottomLeftBg.Visible = showVehicleHud;
         }
         if (_radarMapRect.Visible != !_killCamActive)
         {
             _radarMapRect.Visible = !_killCamActive;
         }
-        if (_schematic.Visible != !_killCamActive)
+        if (_schematic.Visible != showVehicleHud)
         {
-            _schematic.Visible = !_killCamActive;
+            _schematic.Visible = showVehicleHud;
         }
 
         OrbitalPod? localPod = FindLocalContenderPod(session, player);
@@ -1902,47 +1915,66 @@ public partial class Hud : CanvasLayer
         {
             var state = session.ViewState;
             var lp = session.LocalContender;
-            float outside = state.Spectators.SignedOutsideDistance(lp.X, lp.Z);
-            int cleared = state.Spectators.CountClearedFor(lp.Id);
-            int provoked = state.Spectators.CountProvokedFor(lp.Id);
-            float clearanceRatio = state.Spectators.GetContenderClearanceRatio(lp.Id);
-            if (outside > 0f || -outside <= 150f || cleared > 0 || provoked > 0 || clearanceRatio > 0.05f)
+            if (!lp.Alive && !lp.IsInDropPod)
             {
-                tlH += 17f;
+                tlH = 56f;
+                var waveSpec = session.DropWaveState;
+                if (waveSpec.RespawnCutoffReached ||
+                    (waveSpec.NextWaveAtSec is float nextSpecWaveAt && (nextSpecWaveAt - state.Time) <= 10f))
+                {
+                    tlH += 17f;
+                }
+                var netSpec = session.ConnectionStatus;
+                if (netSpec.Mode != NetworkMode.Solo &&
+                    (!netSpec.Connected || !string.IsNullOrWhiteSpace(netSpec.LastError) || netSpec.PingMs > 120))
+                {
+                    tlH += 17f;
+                }
             }
+            else
+            {
+                float outside = state.Spectators.SignedOutsideDistance(lp.X, lp.Z);
+                int cleared = state.Spectators.CountClearedFor(lp.Id);
+                int provoked = state.Spectators.CountProvokedFor(lp.Id);
+                float clearanceRatio = state.Spectators.GetContenderClearanceRatio(lp.Id);
+                if (outside > 0f || -outside <= 150f || cleared > 0 || provoked > 0 || clearanceRatio > 0.05f)
+                {
+                    tlH += 17f;
+                }
 
-            bool engHot = !lp.IsInDropPod && lp.Grid.ComputeEngineThermalPerformance() < 0.70f;
-            if (session.LocalDetectedByCount > 0 || engHot)
-            {
-                tlH += 17f;
-            }
+                bool engHot = !lp.IsInDropPod && lp.Grid.IsEngineOverheating(0.70f);
+                if (session.LocalDetectedByCount > 0 || engHot)
+                {
+                    tlH += 17f;
+                }
 
-            if (!lp.IsInDropPod && !lp.Grid.Spec.IsVtol &&
-                (lp.IsScrambling || _scrambleStallSec >= ContenderScramble.StallPromptDelaySec))
-            {
-                tlH += 17f;
-            }
+                if (!lp.IsInDropPod && !lp.Grid.Spec.IsVtol &&
+                    (lp.IsScrambling || _scrambleStallSec >= ContenderScramble.StallPromptDelaySec))
+                {
+                    tlH += 17f;
+                }
 
-            var wave = session.DropWaveState;
-            if (wave.RespawnCutoffReached ||
-                (wave.NextWaveAtSec is float nextWaveAt && (nextWaveAt - state.Time) <= 10f))
-            {
-                tlH += 17f;
-            }
+                var wave = session.DropWaveState;
+                if (wave.RespawnCutoffReached ||
+                    (wave.NextWaveAtSec is float nextWaveAt && (nextWaveAt - state.Time) <= 10f))
+                {
+                    tlH += 17f;
+                }
 
-            var net = session.ConnectionStatus;
-            if (net.Mode != NetworkMode.Solo &&
-                (!net.Connected || !string.IsNullOrWhiteSpace(net.LastError) || net.PingMs > 120))
-            {
-                tlH += 17f;
-            }
-            if (!lp.IsInDropPod && lp.RepairChannelKind != FieldRepairKind.None)
-            {
-                tlH += 20f;
-            }
-            if (!lp.IsInDropPod && lp.ChassisSwapChannelSec > 0f)
-            {
-                tlH += 20f;
+                var net = session.ConnectionStatus;
+                if (net.Mode != NetworkMode.Solo &&
+                    (!net.Connected || !string.IsNullOrWhiteSpace(net.LastError) || net.PingMs > 120))
+                {
+                    tlH += 17f;
+                }
+                if (!lp.IsInDropPod && lp.RepairChannelKind != FieldRepairKind.None)
+                {
+                    tlH += 20f;
+                }
+                if (!lp.IsInDropPod && lp.ChassisSwapChannelSec > 0f)
+                {
+                    tlH += 20f;
+                }
             }
         }
         if (_promptLines.Count > 0)
@@ -1965,7 +1997,9 @@ public partial class Hud : CanvasLayer
         const float tpW = 370f;
         const float tpH = 132f;
         _targetPanelRect = new Rect2(MathF.Round((vw - tpW) * 0.5f), 14f, tpW, tpH);
-        _targetPanelVisible = session is not null && session.LocalContender.TargetLock.LockedStableId != 0;
+        _targetPanelVisible = session is not null
+            && (session.LocalContender.Alive || session.LocalContender.IsInDropPod)
+            && session.LocalContender.TargetLock.LockedStableId != 0;
 
         // Bottom-Left compact paperdoll (combat) vs expanded TAB Garage (Schematic + Cargo + fixed-height Details)
         int cargoCount = session?.LocalContender.Grid.Cargo.Count ?? 0;
@@ -2033,7 +2067,7 @@ public partial class Hud : CanvasLayer
             }
         }
         int wgRows = Math.Max(1, weaponCount);
-        float wgW = _garageExpanded ? 282f : 156f;
+        float wgW = _garageExpanded ? 306f : 212f;
         float wgH = _garageExpanded ? (26f + 16f + wgRows * 20f + 18f) : (22f + wgRows * 18f + 4f);
         float wgX = vw - 14f - wgW;
         float wgY = _chyronVisible ? (_chyronRect.Position.Y - 10f - wgH) : (vh - 14f - wgH);
@@ -2195,11 +2229,16 @@ public partial class Hud : CanvasLayer
             return;
         }
 
+        bool showVehicleHud = player.Alive || player.IsInDropPod;
+
         // 1. 3D Projected World Markers (behind panels, above scene)
         EmitWorldMarkers(session, state, player, vpSize);
 
         // 2. Center Crosshair, Thermal Heat Arc, Incoming Hit Arcs, Hit-Marker X, Pod Altimeter
-        EmitCrosshairAndCombatFeedback(state, player, localPod, vpSize * 0.5f);
+        if (showVehicleHud)
+        {
+            EmitCrosshairAndCombatFeedback(state, player, localPod, vpSize * 0.5f);
+        }
 
         // 3. Top-Left Telemetry Panel
         EmitTopLeftPanel(session, state, player, net, localPod);
@@ -2208,19 +2247,25 @@ public partial class Hud : CanvasLayer
         EmitTopRightRadarPanel(session, state);
 
         // 4b. Top-Center Locked Target Telemetry & Mini Armor Paperdoll
-        if (_targetPanelVisible)
+        if (showVehicleHud && _targetPanelVisible)
         {
             EmitTargetPanel(state, player);
         }
 
         // 5. Bottom-Left Schematic Panel Frame + Hardpoint Overlay + Hover + Cargo Rack + Garage
-        EmitBottomLeftPanel(player.Grid);
+        if (showVehicleHud)
+        {
+            EmitBottomLeftPanel(player.Grid);
+        }
 
         // 6. Bottom-Right Broadcast Chyron
         EmitChyronPanel();
 
         // 7. Right-Rail Weapon Groups Matrix (1..6 + Chain Fire + AUTO)
-        EmitWeaponGroupsPanel(player);
+        if (showVehicleHud)
+        {
+            EmitWeaponGroupsPanel(player);
+        }
 
         // 8. Outcome / Awaiting Wave Banner
         if (_outcomeVisible)
@@ -2325,10 +2370,66 @@ public partial class Hud : CanvasLayer
         float rightX = _topLeftRect.End.X - 10f;
         float y = _topLeftRect.Position.Y + 8f;
 
-        int aliveCount = 0;
-        for (int i = 0; i < state.Contenders.Count; i++)
+        int aliveCount = state.CountAliveContenders();
+        int totalContenders = Math.Max(aliveCount, state.Contenders.Count);
+
+        if (!player.Alive && !player.IsInDropPod)
         {
-            if (state.Contenders[i].Alive) aliveCount++;
+            LastStatsLineWidth = 0f;
+            LastEngRowLeftEndX = x;
+            LastEngTagRect = default;
+            LastScrambleTagRect = default;
+            LastScrambleHintEmitted = false;
+
+            ReadOnlySpan<char> specHeader = player.WaitingForRespawn ? "SPECTATING  •  AWAITING DROP" : "SPECTATING";
+            _hbCanvas.DrawText(specHeader, x, y + 14f, 14.5f, TextLight, wght: 700f);
+            y += 22f;
+
+            SpanWriter ssw = new(_scratch);
+            ssw.Append("ALIVE ");
+            ssw.AppendInt(aliveCount);
+            ssw.Append(" / ");
+            ssw.AppendInt(totalContenders);
+            ssw.Append("  |  KILLS ");
+            ssw.AppendInt(player.Kills);
+            _hbCanvas.DrawText(ssw.Span, x, y + 11f, 11.5f, TextMuted, wght: 500f);
+            y += 18f;
+
+            var specWave = session.DropWaveState;
+            if (specWave.RespawnCutoffReached)
+            {
+                _hbCanvas.DrawText("FINAL RING — RESPAWNS CLOSED", x, y + 11f, 11.8f, RedCol, wght: 550f);
+                y += 17f;
+            }
+            else if (specWave.NextWaveAtSec is float nextSpecWaveAt && (nextSpecWaveAt - state.Time) <= 10f)
+            {
+                float eta = MathF.Max(0f, nextSpecWaveAt - state.Time);
+                ssw = new SpanWriter(_scratch);
+                ssw.Append("PATRON WAVE "); ssw.AppendInt(specWave.NextWaveIndex);
+                ssw.Append(" IN "); ssw.AppendFloat(eta, "F0");
+                ssw.Append("s  •  RESP "); ssw.AppendInt(player.RespawnsRemaining);
+                _hbCanvas.DrawText(ssw.Span, x, y + 11f, 11.8f, GoldCol, wght: 550f);
+                y += 17f;
+            }
+
+            if (net.Mode != NetworkMode.Solo &&
+                (!net.Connected || !string.IsNullOrWhiteSpace(net.LastError) || net.PingMs > 120))
+            {
+                float maxNetW = MathF.Max(80f, rightX - x);
+                if (!net.Connected || !string.IsNullOrWhiteSpace(net.LastError))
+                {
+                    string errText = !string.IsNullOrWhiteSpace(net.LastError) ? net.LastError : net.StateLabel;
+                    ReadOnlySpan<char> errSpan = TruncateWithEllipsis(errText, maxNetW, 11.5f, 550f, _scratch);
+                    _hbCanvas.DrawText(errSpan, x, y + 11f, 11.5f, !string.IsNullOrWhiteSpace(net.LastError) ? RedCol : OrangeCol, wght: 550f);
+                }
+                else
+                {
+                    ssw = new SpanWriter(_scratch);
+                    ssw.Append("HIGH PING "); ssw.AppendInt(net.PingMs); ssw.Append(" ms");
+                    _hbCanvas.DrawText(ssw.Span, x, y + 11f, 11.5f, OrangeCol, wght: 550f);
+                }
+            }
+            return;
         }
 
         // Header (Chassis Name or Orbital Drop Pod + burn badge)
@@ -2471,20 +2572,20 @@ public partial class Hud : CanvasLayer
             sw.Append("ALT "); sw.AppendFloat(agl, "F0"); sw.Append("m  |  HORIZ ");
             sw.AppendFloat(horizSpeed, "F0"); sw.Append(" m/s  |  VERT ");
             sw.AppendFloat(velDown, "F0"); sw.Append(" m/s  |  ALIVE ");
-            sw.AppendInt(aliveCount); sw.Append(" / "); sw.AppendInt(state.Contenders.Count);
+            sw.AppendInt(aliveCount); sw.Append(" / "); sw.AppendInt(totalContenders);
         }
         else if (player.Grid.Spec.IsVtol)
         {
             float agl = MathF.Max(0f, player.Y - player.Grid.Spec.HalfHeight - state.Terrain.SampleHeight(player.X, player.Z));
             sw.Append("SPD "); sw.AppendFloat(player.Speed, "F1"); sw.Append(" m/s | ALT ");
             sw.AppendFloat(agl, "F1"); sw.Append("m | ALIVE ");
-            sw.AppendInt(aliveCount); sw.Append("/"); sw.AppendInt(state.Contenders.Count);
+            sw.AppendInt(aliveCount); sw.Append("/"); sw.AppendInt(totalContenders);
             sw.Append(" | KILLS "); sw.AppendInt(player.Kills);
         }
         else
         {
             sw.Append("SPD "); sw.AppendFloat(player.Speed, "F1"); sw.Append(" m/s  |  ALIVE ");
-            sw.AppendInt(aliveCount); sw.Append(" / "); sw.AppendInt(state.Contenders.Count);
+            sw.AppendInt(aliveCount); sw.Append(" / "); sw.AppendInt(totalContenders);
             sw.Append("  |  KILLS "); sw.AppendInt(player.Kills);
         }
         LastStatsLineWidth = _hbCanvas.MeasureTextWidth(sw.Span, 11f, wght: 400f);
@@ -2565,7 +2666,7 @@ public partial class Hud : CanvasLayer
         // Urgent Detection / Engine Thermal status (shown only when detected or ENG HOT/ENG SAG!)
         int detectedBy = session.LocalDetectedByCount;
         float engPerf = player.IsInDropPod ? 1.0f : player.Grid.ComputeEngineThermalPerformance();
-        bool engHot = !player.IsInDropPod && engPerf < 0.70f;
+        bool engHot = !player.IsInDropPod && player.Grid.IsEngineOverheating(0.70f);
         LastEngRowLeftEndX = x;
         LastEngTagRect = default;
         if (detectedBy > 0 || engHot)
@@ -3812,7 +3913,7 @@ public partial class Hud : CanvasLayer
                 _hbCanvas.DrawRectFilled(wgX + 8f, compactY + 2f, 3f, 11f, statusCol);
 
                 Color nameCol = (!operational || overheated) ? TextMuted : TextLight;
-                ReadOnlySpan<char> wName = TruncateWithEllipsis(mod.Spec.Name, 70f, 9f, 450f, _scratch);
+                ReadOnlySpan<char> wName = TruncateWithEllipsis(mod.Spec.Name, 124f, 9f, 450f, _scratch);
                 _hbCanvas.DrawText(wName, wgX + 14f, compactY + 11f, 9f, nameCol, wght: 450f);
 
                 float wHeatFrac = Math.Clamp(
@@ -3821,7 +3922,7 @@ public partial class Hud : CanvasLayer
                 if (wHeatFrac > 0.02f)
                 {
                     Color barCol = overheated ? RedCol : (hotWarn ? OrangeCol : (wHeatFrac > 0.55f ? GoldCol : OliveCol));
-                    _hbCanvas.DrawRectFilled(wgX + 14f, compactY + 14f, 70f * wHeatFrac, 1.8f, barCol);
+                    _hbCanvas.DrawRectFilled(wgX + 14f, compactY + 14f, 124f * wHeatFrac, 1.8f, barCol);
                 }
 
                 // Assigned group digits (read-only)
@@ -3838,7 +3939,7 @@ public partial class Hud : CanvasLayer
                     Color grpCol = (!operational || overheated)
                         ? TextMuted
                         : (triggered ? OrangeCol : OliveCol);
-                    _hbCanvas.DrawText(gSw.Span, wgX + 88f, compactY + 11f, 8.5f, grpCol, wght: 650f);
+                    _hbCanvas.DrawText(gSw.Span, wgX + 144f, compactY + 11f, 8.5f, grpCol, wght: 650f);
                 }
 
                 // Compact status tag right-aligned
@@ -3908,7 +4009,7 @@ public partial class Hud : CanvasLayer
         float colHeadY = wgY + 25f;
         _hbCanvas.DrawText("WEAPON", wgX + 10f, colHeadY + 11f, 9f, TextMuted, wght: 600f);
 
-        float colStartX = wgX + 152f;
+        float colStartX = wgX + 176f;
 
         for (int g = 0; g < WeaponGroupRules.GroupCount; g++)
         {
@@ -3981,7 +4082,7 @@ public partial class Hud : CanvasLayer
             _hbCanvas.DrawRectFilled(wgX + 10f, rowY + 3f, 3f, 12f, statusCol);
 
             Color nameCol = (!operational || overheated) ? TextMuted : TextLight;
-            ReadOnlySpan<char> wName = TruncateWithEllipsis(mod.Spec.Name, 102f, 9.5f, 450f, _scratch);
+            ReadOnlySpan<char> wName = TruncateWithEllipsis(mod.Spec.Name, 126f, 9.5f, 450f, _scratch);
             _hbCanvas.DrawText(wName, wgX + 16f, rowY + 12.5f, 9.5f, nameCol, wght: 450f);
 
             // Per-hardpoint heat ramp micro-bar under weapon name
@@ -3991,32 +4092,32 @@ public partial class Hud : CanvasLayer
             if (wHeatFrac > 0.02f)
             {
                 Color barCol = overheated ? RedCol : (hotWarn ? OrangeCol : (wHeatFrac > 0.55f ? GoldCol : OliveCol));
-                _hbCanvas.DrawRectFilled(wgX + 16f, rowY + 15.5f, 102f * wHeatFrac, 1.8f, barCol);
+                _hbCanvas.DrawRectFilled(wgX + 16f, rowY + 15.5f, 126f * wHeatFrac, 1.8f, barCol);
             }
 
             // Micro status tag right of name
             if (!operational)
             {
-                _hbCanvas.DrawText("OFF", wgX + 123f, rowY + 12f, 8.5f, RedCol, wght: 650f);
+                _hbCanvas.DrawText("OFF", wgX + 147f, rowY + 12f, 8.5f, RedCol, wght: 650f);
             }
             else if (overheated)
             {
                 float lockAlpha = 0.60f + 0.40f * MathF.Sin(_vignetteTime * 12f);
-                _hbCanvas.DrawText("LOCK", wgX + 122f, rowY + 12f, 8.5f, new Color(RedCol.R, RedCol.G, RedCol.B, lockAlpha), wght: 700f);
+                _hbCanvas.DrawText("LOCK", wgX + 146f, rowY + 12f, 8.5f, new Color(RedCol.R, RedCol.G, RedCol.B, lockAlpha), wght: 700f);
             }
             else if (cooling)
             {
                 SpanWriter sw = new(_scratch);
                 sw.AppendFloat(mod.Cooldown, "F1");
-                _hbCanvas.DrawText(sw.Span, wgX + 125f, rowY + 12f, 8.5f, GoldCol, wght: 600f);
+                _hbCanvas.DrawText(sw.Span, wgX + 149f, rowY + 12f, 8.5f, GoldCol, wght: 600f);
             }
             else if (hotWarn)
             {
-                _hbCanvas.DrawText("HOT", wgX + 124f, rowY + 12f, 8.5f, OrangeCol, wght: 650f);
+                _hbCanvas.DrawText("HOT", wgX + 148f, rowY + 12f, 8.5f, OrangeCol, wght: 650f);
             }
             else if (mod.Spec.IsWideArc)
             {
-                _hbCanvas.DrawText("PD", wgX + 127f, rowY + 12f, 8.5f, CyanCol, wght: 650f);
+                _hbCanvas.DrawText("PD", wgX + 151f, rowY + 12f, 8.5f, CyanCol, wght: 650f);
             }
 
             for (int g = 0; g < WeaponGroupRules.GroupCount; g++)
