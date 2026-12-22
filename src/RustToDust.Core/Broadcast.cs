@@ -25,7 +25,9 @@ namespace RustToDust.Core
     public sealed class BroadcastFeed
     {
         private const int MaxLines = 32;
+        public const float OverheatCooldownSec = 15.0f;
         private readonly List<BroadcastLine> _lines = new();
+        private readonly Dictionary<int, float> _lastOverheatByContender = new();
         private Func<int, string>? _nameLookup;
 
         public IReadOnlyList<BroadcastLine> Lines => _lines;
@@ -39,6 +41,111 @@ namespace RustToDust.Core
         {
             string? resolved = _nameLookup?.Invoke(id);
             return string.IsNullOrWhiteSpace(resolved) ? $"Contender {id + 1:00}" : resolved;
+        }
+
+        public static string HumanizeHardpointId(string? hardpointId)
+        {
+            if (string.IsNullOrWhiteSpace(hardpointId))
+            {
+                return "hardpoint";
+            }
+
+            return hardpointId switch
+            {
+                "hp.weapon.turret" => "turret",
+                "hp.weapon.turret_l" => "left turret",
+                "hp.weapon.turret_r" => "right turret",
+                "hp.weapon.turret_main" => "main turret",
+                "hp.weapon.turret_pd" => "point-defense turret",
+                "hp.weapon.main" => "main mount",
+                "hp.weapon.coax" => "coaxial mount",
+                "hp.weapon.roof" => "roof mount",
+                "hp.weapon.cab" => "cab mount",
+                "hp.weapon.bed_main" => "bed mount",
+                "hp.weapon.pod" => "pod mount",
+                "hp.weapon.bow" => "bow mount",
+                "hp.weapon.chin" => "chin mount",
+                "hp.weapon.nose" => "nose mount",
+                "hp.weapon.dorsal" => "dorsal mount",
+                "hp.weapon.tail" => "tail mount",
+                "hp.weapon.l" => "left mount",
+                "hp.weapon.r" => "right mount",
+                "hp.weapon.wing_l" => "left wing",
+                "hp.weapon.wing_r" => "right wing",
+                "hp.weapon.arm_l" => "left arm",
+                "hp.weapon.arm_r" => "right arm",
+                "hp.weapon.sh_l" or "hp.weapon.shoulder_l" => "left shoulder",
+                "hp.weapon.sh_r" or "hp.weapon.shoulder_r" => "right shoulder",
+                "hp.weapon.sponson_l" => "left sponson",
+                "hp.weapon.sponson_r" => "right sponson",
+                "hp.weapon.siege_l" => "left siege mount",
+                "hp.weapon.siege_r" => "right siege mount",
+                "hp.weapon.flank_l" => "left flank",
+                "hp.weapon.flank_r" => "right flank",
+                "hp.engine.rear" => "rear engine bay",
+                "hp.engine.front" => "front engine bay",
+                "hp.engine.core" => "core engine bay",
+                "hp.engine.chest" => "chest engine bay",
+                "hp.radiator.rear" => "rear radiator bay",
+                "hp.radiator.left" or "hp.radiator.l" => "left radiator bay",
+                "hp.radiator.right" or "hp.radiator.r" => "right radiator bay",
+                "hp.radiator.deck" => "deck radiator bay",
+                "hp.radiator.back" => "rear radiator bay",
+                "hp.radiator.back_l" => "left rear radiator",
+                "hp.radiator.back_r" => "right rear radiator",
+                "hp.radiator.sh_l" => "left shoulder radiator",
+                "hp.radiator.sh_r" => "right shoulder radiator",
+                "hp.radiator.nacelle_l" => "left nacelle radiator",
+                "hp.radiator.nacelle_r" => "right nacelle radiator",
+                "hp.radiator.spine_l" => "left spine radiator",
+                "hp.radiator.spine_r" => "right spine radiator",
+                "hp.radiator.flank_l" => "left flank radiator",
+                "hp.radiator.flank_r" => "right flank radiator",
+                "hp.radiator.rear_l" => "left rear radiator",
+                "hp.radiator.rear_r" => "right rear radiator",
+                "hp.armor.front" => "front armor",
+                "hp.armor.glacis" => "glacis armor",
+                "hp.armor.skirts" => "side skirts",
+                "hp.armor.flanks" => "flank armor",
+                "hp.armor.sides" => "side armor",
+                "hp.armor.hull" => "hull armor",
+                "hp.armor.prow" => "prow armor",
+                "hp.armor.chest" => "chest armor",
+                "hp.armor.torso" => "torso armor",
+                "hp.armor.legs" => "leg armor",
+                _ => HumanizeFallbackHardpointId(hardpointId)
+            };
+        }
+
+        private static string HumanizeFallbackHardpointId(string hardpointId)
+        {
+            string trimmed = hardpointId;
+            if (trimmed.StartsWith("hp.", StringComparison.Ordinal))
+            {
+                int secondDot = trimmed.IndexOf('.', 3);
+                trimmed = secondDot >= 0 && secondDot + 1 < trimmed.Length
+                    ? trimmed[(secondDot + 1)..]
+                    : trimmed[3..];
+            }
+
+            string sidePrefix = string.Empty;
+            if (trimmed.EndsWith("_l", StringComparison.Ordinal))
+            {
+                sidePrefix = "left ";
+                trimmed = trimmed[..^2];
+            }
+            else if (trimmed.EndsWith("_r", StringComparison.Ordinal))
+            {
+                sidePrefix = "right ";
+                trimmed = trimmed[..^2];
+            }
+
+            trimmed = trimmed.Replace('_', ' ').Replace('.', ' ').Trim();
+            if (trimmed.Length == 0)
+            {
+                return sidePrefix.Length > 0 ? $"{sidePrefix}mount" : "hardpoint";
+            }
+            return $"{sidePrefix}{trimmed} mount";
         }
 
         public void Emit(float timestamp, BroadcastKind kind, string text)
@@ -77,11 +184,20 @@ namespace RustToDust.Core
 
         public void EmitQuickBolt(float timestamp, int contenderId, string moduleName, string hardpointId) =>
             Emit(timestamp, BroadcastKind.QuickBolt,
-                $"{FormatContender(contenderId)} quick-bolts {moduleName} onto {hardpointId} mid-run. Crude fieldcraft, live fire ready.");
+                $"{FormatContender(contenderId)} quick-bolts {moduleName} onto {HumanizeHardpointId(hardpointId)} mid-run. Crude fieldcraft, live fire ready.");
 
-        public void EmitOverheat(float timestamp, int contenderId) =>
+        public void EmitOverheat(float timestamp, int contenderId)
+        {
+            if (_lastOverheatByContender.TryGetValue(contenderId, out float lastTime) &&
+                timestamp >= lastTime &&
+                (timestamp - lastTime) < OverheatCooldownSec)
+            {
+                return;
+            }
+            _lastOverheatByContender[contenderId] = timestamp;
             Emit(timestamp, BroadcastKind.Overheat,
                 $"{FormatContender(contenderId)} glows past the thermal plateau — the crowd admires the smoke.");
+        }
 
         public void EmitElimination(float timestamp, string killerLabel, string victimLabel, bool bySpectator)
         {

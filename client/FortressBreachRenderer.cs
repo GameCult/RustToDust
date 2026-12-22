@@ -292,6 +292,34 @@ public partial class FortressBreachRenderer : Node3D
         _resolvedWorldCity = worldCity;
     }
 
+    public bool AreDecomposedBuildingsCommittedForTile(
+        SionCityCatalog catalog,
+        SionCityDestructionState destruction,
+        int tx,
+        int tz)
+    {
+        var decompIds = destruction.DecomposedBuildingIds;
+        for (int i = 0; i < decompIds.Count; i++)
+        {
+            ushort bId = decompIds[i];
+            if (bId >= catalog.Buildings.Count)
+            {
+                continue;
+            }
+            var bm = catalog.Buildings[bId];
+            if (bm.Tx != tx || bm.Tz != tz || destruction.GetDecomposedCellsForBuilding(bId).Count == 0)
+            {
+                continue;
+            }
+            int curRenderVer = destruction.GetBuildingRenderVersion(bId);
+            if (!_cachedBuildings.TryGetValue(bId, out var entry) || entry.RenderVersion != curRenderVer)
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
     private WorldCityRenderer? ResolveWorldCityRenderer()
     {
         if (_boundWorldCity is not null && IsInstanceValid(_boundWorldCity))

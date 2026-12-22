@@ -2993,7 +2993,12 @@ namespace RustToDust.Ymir
 
                 if (injectEngineHeat && (MathF.Abs(throttleCmd) > 0.05f || walkerScrambling))
                 {
+                    bool walkerClimbActive = ContenderScramble.IsClimbDriveActive(grid.Spec, walkerScrambling, throttleCmd);
                     float heatMult = ContenderScramble.ComputeEngineHeatMultiplier(grid.Spec, walkerScrambling, throttleCmd);
+                    if (!walkerClimbActive)
+                    {
+                        heatMult *= ContenderScramble.NormalCruiseEngineHeatScale;
+                    }
                     for (int m = 0; m < grid.Mounted.Count; m++)
                     {
                         var mod = grid.Mounted[m];
@@ -3063,7 +3068,11 @@ namespace RustToDust.Ymir
                 ? (isTracked ? MatchRules.WaterWadingTrackedSpeedScale : MatchRules.WaterWadingWheeledSpeedScale)
                 : 1f;
             float maxSpeed = MathF.Max(4f, grid.Spec.MaxSpeed) * grid.ComputeEngineSpeedFactor() * wadingSpeedScale;
+            float reverseMaxSpeed = MatchRules.GetGroundReverseMaxSpeed(grid.Spec, maxSpeed);
             float forwardSpeed = Vector3.Dot(vel, driveForward);
+            float driveThrottleCmd = throttleCmd < 0f
+                ? throttleCmd * (reverseMaxSpeed / maxSpeed)
+                : throttleCmd;
             float lateralSpeed = Vector3.Dot(vel, driveRight);
             float gripScale = ContenderScramble.ComputeGroundDriveGripScale(grid.Spec.Mobility, groundedCorners, bellyContact);
 
@@ -3275,7 +3284,7 @@ namespace RustToDust.Ymir
                 }
                 else
                 {
-                    force += effectiveDriveFwd * (throttleCmd * thrust - (thrust / maxSpeed) * forwardSpeed) * gripScale;
+                    force += effectiveDriveFwd * (driveThrottleCmd * thrust - (thrust / maxSpeed) * forwardSpeed) * gripScale;
                 }
             }
             else
@@ -3309,7 +3318,7 @@ namespace RustToDust.Ymir
                         }
                         else
                         {
-                            force += effectiveDriveFwd * (throttleCmd * thrust - (thrust / maxSpeed) * forwardSpeed) * gripScale;
+                            force += effectiveDriveFwd * (driveThrottleCmd * thrust - (thrust / maxSpeed) * forwardSpeed) * gripScale;
                         }
                     }
                 }
@@ -3362,7 +3371,7 @@ namespace RustToDust.Ymir
                     }
                     else
                     {
-                        force += effectiveDriveFwd * (throttleCmd * thrust - (thrust / maxSpeed) * forwardSpeed) * gripScale;
+                        force += effectiveDriveFwd * (driveThrottleCmd * thrust - (thrust / maxSpeed) * forwardSpeed) * gripScale;
                     }
                     if (isTracked && !blockedBySteepCliff && gripScale > 0f && MathF.Abs(throttleCmd) > ContenderScramble.CommandThrottleThreshold)
                     {
@@ -3446,6 +3455,10 @@ namespace RustToDust.Ymir
             if (injectEngineHeat && (MathF.Abs(throttleCmd) > ContenderScramble.CommandThrottleThreshold || climbDriveActive))
             {
                 float heatMult = ContenderScramble.ComputeEngineHeatMultiplier(grid.Spec, scrambleActive, throttleCmd, blockedBySteepCliff);
+                if (!climbDriveActive)
+                {
+                    heatMult *= ContenderScramble.NormalCruiseEngineHeatScale;
+                }
                 for (int m = 0; m < grid.Mounted.Count; m++)
                 {
                     var mod = grid.Mounted[m];
@@ -4521,11 +4534,11 @@ namespace RustToDust.Ymir
                 force -= horizVel * (mass * 3.5f);
             }
 
-            // Engine heat from hover lift + horizontal thrust
+            // Engine heat from hover lift + horizontal thrust (cruise stays net-cool; sustained climb works the core)
             if (injectEngineHeat)
             {
-                float liftWork = 0.25f + 0.55f * MathF.Abs(verticalThrottleCmd);
-                float horizDemand = MathF.Sqrt(effThrottle * effThrottle + effSteer * effSteer);
+                float liftWork = 0.25f * ContenderScramble.NormalCruiseEngineHeatScale + 0.80f * MathF.Abs(verticalThrottleCmd);
+                float horizDemand = MathF.Sqrt(effThrottle * effThrottle + effSteer * effSteer) * ContenderScramble.NormalCruiseEngineHeatScale;
                 float heatFraction = MathF.Max(horizDemand, liftWork);
                 for (int m = 0; m < grid.Mounted.Count; m++)
                 {

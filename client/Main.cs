@@ -176,6 +176,7 @@ public partial class Main : Node3D
     private bool _useRepairPatchQueued;
     private bool _useNanokitQueued;
     private byte _clientUseRepairSeq;
+    private byte _lastRepairFailToastSeq;
     private TargetSelectionOp _pendingTargetOp;
     private ushort _pendingExplicitTargetStableId;
     private byte _clientTargetOpSeq;
@@ -592,6 +593,7 @@ public partial class Main : Node3D
 
         _fortressBreach = new FortressBreachRenderer { Name = "FortressBreach" };
         worldParent.AddChild(_fortressBreach);
+        _worldCity.BindFortressBreachRenderer(_fortressBreach);
 
         _streets = new StreetRenderer { Name = "Streets" };
         worldParent.AddChild(_streets);
@@ -5632,7 +5634,21 @@ public partial class Main : Node3D
             UseRepairSeq: (!inPod && (_useRepairPatchQueued || _useNanokitQueued)) ? _clientUseRepairSeq : (byte)0,
             UseNanokit: !inPod && _useNanokitQueued);
 
-        return GamepadControllerState.ComputeMergedCombatInput(in kbInput, in _latestPadCombat, local.Grid.Spec, inPod);
+        var merged = GamepadControllerState.ComputeMergedCombatInput(in kbInput, in _latestPadCombat, local.Grid.Spec, inPod);
+        if (!inPod && local.IsGroundedActive && (merged.UseRepairPatch || merged.UseNanokit))
+        {
+            byte seq = merged.UseRepairSeq != 0 ? merged.UseRepairSeq : _clientUseRepairSeq;
+            if (seq != _lastRepairFailToastSeq)
+            {
+                FieldRepairKind kind = merged.UseNanokit ? FieldRepairKind.InstantCoreKit : FieldRepairKind.SlowPatch;
+                if (MatchState.GetRepairAttemptFailureReason(local, kind, merged.Throttle, merged.VerticalThrottle) is { } failReason)
+                {
+                    _hud?.ShowRepairToast(failReason, new Color(0.95f, 0.72f, 0.25f), 1.4f);
+                    _lastRepairFailToastSeq = seq;
+                }
+            }
+        }
+        return merged;
     }
 
     private void ReleaseGamepadSyntheticMouseButtonsSafe()

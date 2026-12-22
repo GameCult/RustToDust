@@ -541,6 +541,11 @@ namespace RustToDust.Net
                         }
                     }
                 }
+
+                if (_joined)
+                {
+                    CoolRemoteThermalGrids(Math.Clamp(fdt, 0f, 0.05f));
+                }
             }
 
             if (_joined && !_awaitingLoadBarrier && _viewState.MapKind == ArenaMapKind.Desert && _viewState.Phase == MatchPhase.Active)
@@ -597,6 +602,64 @@ namespace RustToDust.Net
                     }
                 }
             }
+        }
+
+        private void CoolRemoteThermalGrids(float coolDt)
+        {
+            if (coolDt <= 0f)
+            {
+                return;
+            }
+            const float warmThreshold = ChassisGrid.AmbientTemp + 0.05f;
+            var contenders = _viewState.Contenders;
+            for (int i = 0; i < contenders.Count; i++)
+            {
+                if (i == _localContenderId)
+                {
+                    continue;
+                }
+                var c = contenders[i];
+                if (!c.Alive)
+                {
+                    continue;
+                }
+                if (HasWarmThermalCell(c.Grid, warmThreshold))
+                {
+                    c.Grid.StepHeat(coolDt);
+                    c.MaxThermalRatio = c.Grid.ComputeMaxThermalRatio();
+                }
+            }
+
+            var spectators = _viewState.Spectators.Spectators;
+            for (int i = 0; i < spectators.Count; i++)
+            {
+                var spec = spectators[i];
+                if (!spec.Alive)
+                {
+                    continue;
+                }
+                if (HasWarmThermalCell(spec.Grid, warmThreshold))
+                {
+                    spec.Grid.StepHeat(coolDt);
+                }
+            }
+        }
+
+        private static bool HasWarmThermalCell(ChassisGrid grid, float threshold)
+        {
+            int w = grid.Spec.Width;
+            int h = grid.Spec.Height;
+            for (int y = 0; y < h; y++)
+            {
+                for (int x = 0; x < w; x++)
+                {
+                    if (grid.Temperature[x, y] > threshold)
+                    {
+                        return true;
+                    }
+                }
+            }
+            return false;
         }
 
         public void DrainSimEvents(List<ISimEvent> dest)

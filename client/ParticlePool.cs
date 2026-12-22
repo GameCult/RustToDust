@@ -273,7 +273,7 @@ public partial class ParticlePool : Node3D
         _volumetrics?.EmitFootstepOrTirePuff(worldPos, foamTint, scale * 0.85f);
     }
 
-    public void EmitThermalVent(Vector3 worldPos, float thermalRatio, Vector3 camPos, bool hasCam)
+    public void EmitThermalVent(Vector3 worldPos, float thermalRatio, Vector3 camPos, bool hasCam, Vector3 rearDriftDir = default)
     {
         EnsureInitialized();
         if (hasCam && worldPos.DistanceSquaredTo(camPos) > 105f * 105f)
@@ -281,10 +281,13 @@ public partial class ParticlePool : Node3D
             return;
         }
 
-        _volumetrics?.EmitThermalVentPlume(worldPos, thermalRatio);
-        if (thermalRatio >= 0.90f)
+        _volumetrics?.EmitThermalVentPlume(worldPos, thermalRatio, rearDriftDir);
+        if (thermalRatio >= 0.96f)
         {
-            _gpuSparks?.EmitSparkBurst(worldPos, Vector3.Up, 20, new Color(4.6f, 2.4f, 0.55f, 0.96f), 6.5f, 0.026f);
+            Vector3 upAndRear = rearDriftDir.LengthSquared() > 1e-4f
+                ? (Vector3.Up + rearDriftDir.Normalized() * 0.65f).Normalized()
+                : Vector3.Up;
+            _gpuSparks?.EmitSparkBurst(worldPos, upAndRear, 4, new Color(3.6f, 1.8f, 0.45f, 0.85f), 4.2f, 0.018f);
         }
     }
 
