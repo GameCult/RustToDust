@@ -211,8 +211,11 @@ public partial class TerrainRenderer : Node3D
     private ImageTexture? _sionSurfaceTex;
     private ImageTexture? _sionMaskTex;
     private ImageTexture? _sionCutoutMaskTex;
+    private ImageTexture? _sionHeroCliffMaskTex;
     private ImageTexture? _sionOuterMaskTex;
     private ImageTexture? _sionVegDensityTex;
+    private bool _heroCliffActive;
+    private static readonly Godot.Vector4 SionHeroCliffMaskBounds = new(0f, -750f, 780f, 650f);
     private ImageTexture? _desertEdgeDemTex;
     private TerrainField? _desertEdgeForTerrain;
 
@@ -1653,6 +1656,42 @@ public partial class TerrainRenderer : Node3D
     public TerrainPbrAssets? PbrAssets => _pbrAssets;
     public bool HasSionInnerLeadr => _hasSionInnerLeadr;
     public bool HasSionOuterLeadr => _hasSionOuterLeadr;
+    public Texture? SionHeroCliffMaskTex => _sionHeroCliffMaskTex;
+    public bool IsHeroCliffActive => _heroCliffActive;
+
+    public void SetHeroCliffActive(bool active)
+    {
+        if (_heroCliffActive == active)
+        {
+            return;
+        }
+        _heroCliffActive = active;
+        float val = _sionHeroCliffMaskTex is not null && _heroCliffActive ? 1.0f : 0.0f;
+        if (_sharedNeutralMat is not null)
+        {
+            _sharedNeutralMat.SetShaderParameter("hero_cliff_active", val);
+        }
+        if (_tiles is not null)
+        {
+            for (int tz = 0; tz < _gridCount; tz++)
+            {
+                for (int tx = 0; tx < _gridCount; tx++)
+                {
+                    if (_tiles[tx, tz]?.SurfaceMat is { } mat)
+                    {
+                        mat.SetShaderParameter("hero_cliff_active", val);
+                    }
+                }
+            }
+        }
+        for (int i = 0; i < _scarSubLeafPool.Count; i++)
+        {
+            if (_scarSubLeafPool[i]?.Mat is { } mat)
+            {
+                mat.SetShaderParameter("hero_cliff_active", val);
+            }
+        }
+    }
 
     public void ApplyGraphicsSettings(GraphicsSettings settings)
     {
@@ -1704,6 +1743,10 @@ public partial class TerrainRenderer : Node3D
         mat.SetShaderParameter("cutout_mask_tex", isSion && _sionCutoutMaskTex is not null ? _sionCutoutMaskTex : _zeroMask1x1Tex);
         mat.SetShaderParameter("has_cutout_mask", isSion && _sionCutoutMaskTex is not null ? 1.0f : 0.0f);
         mat.SetShaderParameter("cutout_max_dist_m", StreetRenderer.CutoutSafeInnerRadiusM);
+        bool hasHeroMask = isSion && _sionHeroCliffMaskTex is not null;
+        mat.SetShaderParameter("hero_cliff_mask_tex", hasHeroMask ? _sionHeroCliffMaskTex! : _zeroMask1x1Tex);
+        mat.SetShaderParameter("hero_cliff_mask_bounds", SionHeroCliffMaskBounds);
+        mat.SetShaderParameter("hero_cliff_active", hasHeroMask && _heroCliffActive ? 1.0f : 0.0f);
         mat.SetShaderParameter("veg_density_tex", isSion && _sionVegDensityTex is not null ? _sionVegDensityTex : _blankVegDensity1x1Tex);
 
         if (_pbrAssets is not null)
@@ -1891,6 +1934,21 @@ public partial class TerrainRenderer : Node3D
                     cutoutImg.Convert(Image.Format.L8);
                 }
                 _sionCutoutMaskTex = ImageTexture.CreateFromImage(cutoutImg);
+            }
+        }
+
+        _sionHeroCliffMaskTex = null;
+        string heroMaskPath = Path.Combine(sionMap.DirectoryPath, "valere_tourbillon_cliff_mask.png");
+        if (File.Exists(heroMaskPath))
+        {
+            var heroMaskImg = Image.LoadFromFile(heroMaskPath);
+            if (heroMaskImg is not null && !heroMaskImg.IsEmpty())
+            {
+                if (heroMaskImg.GetFormat() != Image.Format.L8)
+                {
+                    heroMaskImg.Convert(Image.Format.L8);
+                }
+                _sionHeroCliffMaskTex = ImageTexture.CreateFromImage(heroMaskImg);
             }
         }
 

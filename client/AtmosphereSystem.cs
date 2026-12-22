@@ -25,6 +25,7 @@ public partial class AtmosphereSystem : Node
     private ImageTexture3D? _dummyFlowTex;
     private bool _flowFieldPromoted;
     private VolumetricCompositorEffect? _volumetricEffect;
+    private HeroCliffTessCompositorEffect? _heroCliffEffect;
     private GroundCoverCompositorEffect? _groundCoverEffect;
     private ContactShadowsCompositorEffect? _contactShadowsEffect;
     private Compositor? _compositor;
@@ -51,6 +52,7 @@ public partial class AtmosphereSystem : Node
     public ArenaMapKind CurrentMapKind => _currentMapKind;
     public bool HasAppliedMap => _initialized && CurrentBaked is not null;
     public VolumetricCompositorEffect? VolumetricEffect => _volumetricEffect;
+    public HeroCliffTessCompositorEffect? HeroCliffEffect => _heroCliffEffect;
     public GroundCoverCompositorEffect? GroundCoverEffect => _groundCoverEffect;
     public ContactShadowsCompositorEffect? ContactShadowsEffect => _contactShadowsEffect;
     public VolumetricEmitterPool EmitterPool => _emitterPool;
@@ -206,6 +208,7 @@ public partial class AtmosphereSystem : Node
         {
             _flowTexRd = new Texture3Drd();
             _volumetricEffect = new VolumetricCompositorEffect(_flowTexRd, _emitterPool);
+            _heroCliffEffect = new HeroCliffTessCompositorEffect();
             _groundCoverEffect = new GroundCoverCompositorEffect(_flowTexRd, _volumetricEffect);
             _contactShadowsEffect = new ContactShadowsCompositorEffect
             {
@@ -216,9 +219,9 @@ public partial class AtmosphereSystem : Node
             };
             _compositor = new Compositor
             {
-                // Run _groundCoverEffect BEFORE _contactShadowsEffect so grass writes depth and both casts & receives
-                // crisp screen-space contact shadows onto terrain, concrete, walls, and neighboring tufts.
-                CompositorEffects = new Godot.Collections.Array<CompositorEffect> { _groundCoverEffect, _contactShadowsEffect, _volumetricEffect }
+                // Order: HeroCliffTess (PostOpaque tessellated crags write depth) -> GroundCover (depth-tests & shadows against cliffs)
+                // -> ContactShadows -> Volumetric (PostSky single-authority fog & aerial perspective).
+                CompositorEffects = new Godot.Collections.Array<CompositorEffect> { _heroCliffEffect, _groundCoverEffect, _contactShadowsEffect, _volumetricEffect }
             };
             _worldEnv.Compositor = _compositor;
         }
@@ -648,6 +651,7 @@ public partial class AtmosphereSystem : Node
         EnsureInitialized();
 
         _volumetricEffect?.ApplyGraphicsSettings(settings);
+        _heroCliffEffect?.SetQualityTier((int)settings.TerrainQuality);
         _contactShadowsEffect?.SetActive(true);
         ApplyAtmosphereConfig(GraphicsSettings.GetAtmosphereQualityConfig(settings.TerrainQuality));
 
@@ -749,6 +753,15 @@ public partial class AtmosphereSystem : Node
             if (RenderingServer.GetRenderingDevice() is not null)
             {
                 RenderingServer.CallOnRenderThread(Callable.From(_groundCoverEffect.DisposeRdResources));
+            }
+        }
+        if (_heroCliffEffect is not null)
+        {
+            _heroCliffEffect.Enabled = false;
+            _heroCliffEffect.SetActive(false);
+            if (RenderingServer.GetRenderingDevice() is not null)
+            {
+                RenderingServer.CallOnRenderThread(Callable.From(_heroCliffEffect.DisposeRdResources));
             }
         }
         _skyVis.Dispose();
