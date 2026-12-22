@@ -1894,17 +1894,17 @@ public sealed class VolumetricEmitterPool
                 endPos: groundPos + new Vector3(1.8f * scale, 0.4f, 0f),
                 velStart: new Vector3(-3.5f * washT, 1.1f, NextSigned() * 2.2f),
                 velEnd: new Vector3(3.5f * washT, 1.3f, NextSigned() * 2.2f),
-                radiusA0: 1.6f * scale,
-                radiusA1: 4.8f * scale * washT + 1.4f,
-                radiusB0: 1.6f * scale,
-                radiusB1: 4.8f * scale * washT + 1.4f,
-                density0: 0.82f * washT,
-                density1: 0.08f,
-                temp0: 0.10f,
+                radiusA0: 1.2f * scale,
+                radiusA1: 2.8f * scale * washT + 0.9f,
+                radiusB0: 1.2f * scale,
+                radiusB1: 2.8f * scale * washT + 0.9f,
+                density0: 0.40f * washT,
+                density1: 0.02f,
+                temp0: 0.06f,
                 temp1: 0f,
                 tint0: groundTint,
                 tint1: groundTint * 0.78f,
-                lifetime: 0.72f,
+                lifetime: 0.40f,
                 flowSpeed: 0.85f,
                 softness: 0.48f,
                 drag: 1.6f,
@@ -1936,17 +1936,17 @@ public sealed class VolumetricEmitterPool
             endPos: pos + normal * (2.6f * scale),
             velStart: normal * 1.8f,
             velEnd: normal * 3.4f,
-            radiusA0: 1.6f * scale,
-            radiusA1: 5.5f * scale,
-            radiusB0: 1.9f * scale,
-            radiusB1: 6.2f * scale,
-            density0: 1.85f,
-            density1: 0.30f,
-            temp0: 1.35f,
+            radiusA0: 1.1f * scale,
+            radiusA1: 3.2f * scale,
+            radiusB0: 1.3f * scale,
+            radiusB1: 3.6f * scale,
+            density0: 0.72f,
+            density1: 0.05f,
+            temp0: 1.15f,
             temp1: 0.0f,
             tint0: groundTint * 0.82f,
             tint1: groundTint * 0.55f,
-            lifetime: isContender ? 1.85f : 1.15f,
+            lifetime: isContender ? 0.75f : 0.60f,
             flowSpeed: 0.85f,
             softness: 0.46f,
             drag: 1.3f,
@@ -2150,34 +2150,37 @@ public sealed class VolumetricEmitterPool
         }
     }
 
-    public void EmitThermalVentPlume(Vector3 pos, float thermalRatio)
+    public void EmitThermalVentPlume(Vector3 pos, float thermalRatio, Vector3 rearDriftDir = default)
     {
         if (ActiveEmitterCount >= 112)
         {
             return;
         }
-        float heatT = Math.Clamp((thermalRatio - 0.85f) / 0.25f, 0f, 1f);
+        float heatT = Math.Clamp((thermalRatio - 0.72f) / 0.28f, 0f, 1f);
+        Vector3 drift = rearDriftDir.LengthSquared() > 1e-4f
+            ? rearDriftDir.Normalized()
+            : Vector3.Zero;
         SpawnEmitter(
             EmitterSmoke,
             startPos: pos,
-            endPos: pos + new Vector3(0f, 1.4f, 0f),
-            velStart: new Vector3(NextSigned() * 0.6f, 2.2f, NextSigned() * 0.6f),
-            velEnd: new Vector3(NextSigned() * 0.8f, 3.0f, NextSigned() * 0.8f),
-            radiusA0: 0.85f,
-            radiusA1: 1.55f + heatT * 0.4f,
-            radiusB0: 0.95f,
-            radiusB1: 1.75f + heatT * 0.5f,
-            density0: 0.62f,
-            density1: 0.06f,
-            temp0: 0.25f + heatT * 0.45f,
+            endPos: pos + drift * 0.55f + new Vector3(0f, 0.65f, 0f),
+            velStart: drift * 1.4f + new Vector3(NextSigned() * 0.25f, 1.15f, NextSigned() * 0.25f),
+            velEnd: drift * 2.1f + new Vector3(NextSigned() * 0.35f, 1.55f, NextSigned() * 0.35f),
+            radiusA0: 0.22f,
+            radiusA1: 0.45f + heatT * 0.14f,
+            radiusB0: 0.25f,
+            radiusB1: 0.52f + heatT * 0.16f,
+            density0: 0.16f + heatT * 0.06f,
+            density1: 0.0f,
+            temp0: 0f,
             temp1: 0f,
-            tint0: new Color(0.82f, 0.72f - heatT * 0.22f, 0.62f - heatT * 0.35f),
-            tint1: new Color(0.45f, 0.42f, 0.40f),
-            lifetime: 0.65f,
-            flowSpeed: 0.6f,
-            softness: 0.45f,
-            drag: 1.5f,
-            buoyancy: 0.75f,
+            tint0: new Color(0.86f, 0.89f, 0.92f),
+            tint1: new Color(0.76f, 0.80f, 0.84f),
+            lifetime: 0.35f,
+            flowSpeed: 0.50f,
+            softness: 0.65f,
+            drag: 1.8f,
+            buoyancy: 0.55f,
             priority: 4);
     }
 

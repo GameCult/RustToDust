@@ -1026,6 +1026,48 @@ namespace RustToDust.Core
             return count > 0 ? Math.Clamp(sum / count, 0f, 1f) : 0.4f;
         }
 
+        public const float HullHeatGlowStartTempC = 105f;
+        public const float HullHeatGlowSpanC = 95f;
+
+        public static float ComputeHullHeatGlowRatio(float tempC) =>
+            Math.Clamp((tempC - HullHeatGlowStartTempC) / HullHeatGlowSpanC, 0f, 1f);
+
+        public float ComputeMaxHullHeatGlowRatio()
+        {
+            float maxGlow = 0f;
+            for (int y = 0; y < Spec.Height; y++)
+            {
+                for (int x = 0; x < Spec.Width; x++)
+                {
+                    if (!Spec.IsActive(x, y) || Armor[x, y] <= 0.01f)
+                    {
+                        continue;
+                    }
+                    float g = ComputeHullHeatGlowRatio(Temperature[x, y]);
+                    if (g > maxGlow)
+                    {
+                        maxGlow = g;
+                    }
+                }
+            }
+            return maxGlow * 0.72f;
+        }
+
+        public bool IsEngineOverheating(float perfThreshold = 0.70f)
+        {
+            for (int i = 0; i < Mounted.Count; i++)
+            {
+                var m = Mounted[i];
+                if (m.Spec.Kind == HardpointKind.Engine &&
+                    m.CurrentTemp > m.Spec.OptimalTemp &&
+                    m.CurrentPerformance < perfThreshold)
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
         public float ComputeEngineSpeedFactor() =>
             0.55f + 0.45f * ComputeEngineThermalPerformance();
 

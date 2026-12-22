@@ -38,6 +38,10 @@ namespace RustToDust.Core
         public const float WheeledBaseSpeedMps = 1.50f;
         public const float GroundDriveHeatMultiplier = 3.2f;
 
+        // Normal cruising uses a bounded heat scale so standard driving/hovering stays in the optimal plateau
+        // (below ENG HOT and red chassis glow), while combat thermal budget & scramble overload (2.8x/3.2x) stay crisp.
+        public const float NormalCruiseEngineHeatScale = 0.75f;
+
         // HUD Option A stall prompt thresholds (UI-only hint, never drives physics)
         public const float StallPromptDelaySec = 1.20f;
         public const float StallSpeedThresholdMps = 0.55f;
