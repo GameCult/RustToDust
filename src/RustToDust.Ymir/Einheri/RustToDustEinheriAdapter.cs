@@ -141,7 +141,7 @@ namespace RustToDust.Ymir.Einheri
     /// <see cref="TacticalIntent"/> commands through RTD's shared controllers into
     /// <see cref="MatchRules.ApplyBotDecision"/> (single applier invariant).
     /// </summary>
-    public sealed class RustToDustEinheriAdapter : IEinheri
+    public sealed class RustToDustEinheriAdapter : IEinheri, IDisposable
     {
         public const ulong DropHandleBase = 100_000UL;
         public const ulong PodHandleBase = 200_000UL;
@@ -171,6 +171,8 @@ namespace RustToDust.Ymir.Einheri
         private float _lastSteer;
         private float _flankSideSign;
         private float _stuckHoldTimer;
+        private bool _hasExternalControl;
+        private bool _disposed;
 
         public RustToDustEinheriAdapter(ArenaSession session, int slotId, bool takeExternalControl = true)
         {
@@ -189,11 +191,30 @@ namespace RustToDust.Ymir.Einheri
 
             if (takeExternalControl)
             {
-                _session.SetExternalEinheriControlled(slotId, true);
+                SetExternalControl(true);
             }
         }
 
         public int SlotId => _slotId;
+        public bool HasExternalControl => _hasExternalControl;
+
+        public void SetExternalControl(bool controlled)
+        {
+            _hasExternalControl = controlled;
+            _session.SetExternalEinheriControlled(_slotId, controlled);
+        }
+
+        public void ReleaseControl() => SetExternalControl(false);
+
+        public void Dispose()
+        {
+            if (_disposed)
+            {
+                return;
+            }
+            _disposed = true;
+            ReleaseControl();
+        }
 
         public EinheriCapabilities Capabilities =>
             _session.State.Contenders[_slotId].Grid.Spec.IsVtol
@@ -372,7 +393,7 @@ namespace RustToDust.Ymir.Einheri
             float goalX = selfX;
             float goalZ = selfZ;
             bool brakeRequested = false;
-            bool slowApproach = intent.SpeedScale < 0.70f;
+            bool slowApproach = float.IsFinite(intent.SpeedScale) && intent.SpeedScale < 0.70f;
             bool ringGoal = false;
             bool allowReverseStep = false;
             int? chasedDropId = null;
@@ -479,7 +500,7 @@ namespace RustToDust.Ymir.Einheri
                         break;
                     }
 
-                    float desiredRange = intent.DesiredRange > 0f
+                    float desiredRange = float.IsFinite(intent.DesiredRange) && intent.DesiredRange > 0f
                         ? Math.Clamp(intent.DesiredRange, 20f, 340f)
                         : Math.Clamp(maxWeaponRange * 0.65f, 36f, 300f);
 
@@ -578,7 +599,7 @@ namespace RustToDust.Ymir.Einheri
 
                 case TacticalIntentKind.AttackStructure:
                 {
-                    if (!TryResolveStructureTarget(intent.TargetHandle, intent.TargetPosition, out Vector3 structPos, out Vector3 structAim))
+                    if (!TryResolveStructureTarget(intent.TargetHandle, intent.TargetPosition, obs.Self.Position, out Vector3 structPos, out Vector3 structAim))
                     {
                         ApplySafeHoldDecision(in obs);
                         _lastFeedback = EinheriExecutionFeedback.InvalidHandle(intent.Kind, intent.TargetHandle, intent.ReasonCode);
@@ -599,7 +620,10 @@ namespace RustToDust.Ymir.Einheri
                     }
                     else
                     {
-                        float standoff = intent.DesiredRange > 0f ? intent.DesiredRange : MathF.Min(maxWeaponRange * 0.65f, 65f);
+                        float defaultStandoff = MathF.Min(maxWeaponRange * 0.65f, 65f);
+                        float standoff = float.IsFinite(intent.DesiredRange) && intent.DesiredRange > 0f
+                            ? Math.Clamp(intent.DesiredRange, 4f, MaxStructureSenseRangeM)
+                            : defaultStandoff;
                         float dx = selfX - structPos.X;
                         float dz = selfZ - structPos.Z;
                         float len = MathF.Sqrt(dx * dx + dz * dz);
@@ -837,7 +861,7 @@ namespace RustToDust.Ymir.Einheri
                     allowReverseStep: allowReverseStep);
             }
 
-            float speedScale = Math.Clamp(intent.SpeedScale, 0f, 1f);
+            float speedScale = float.IsFinite(intent.SpeedScale) ? Math.Clamp(intent.SpeedScale, 0f, 1f) : 1f;
             if (intent.Kind == TacticalIntentKind.MoveTo || intent.Kind == TacticalIntentKind.OrbitOrFlank)
             {
                 steerOut = steerOut with { Throttle = steerOut.Throttle * speedScale };
@@ -932,10 +956,12 @@ namespace RustToDust.Ymir.Einheri
 
         private EinheriExecutionFeedback ExecuteRawOverride(in BotObservation obs, in TacticalIntent intent)
         {
+            static float SanitizeAxis(float v) => float.IsFinite(v) ? Math.Clamp(v, -1f, 1f) : 0f;
+
             EinheriRawInput raw = intent.RawInput;
-            float throttle = Math.Clamp(raw.MoveAxis.Z, -1f, 1f);
-            float steer = Math.Clamp(raw.MoveAxis.X, -1f, 1f);
-            float vert = Math.Clamp(raw.MoveAxis.Y, -1f, 1f);
+            float throttle = SanitizeAxis(raw.MoveAxis.Z);
+            float steer = SanitizeAxis(raw.MoveAxis.X);
+            float vert = SanitizeAxis(raw.MoveAxis.Y);
             _lastSteer = steer;
 
             Vector3 fwd = new(MathF.Sin(obs.Self.Yaw), 0f, MathF.Cos(obs.Self.Yaw));
@@ -1252,13 +1278,15 @@ namespace RustToDust.Ymir.Einheri
                     _contacts.Add(new EinheriContact(
                         handleId: ArenaSession.StadiumFootballStableId,
                         kind: EinheriContactKind.Objective,
-                        flags: EinheriContactFlags.Visible | EinheriContactFlags.IsPriority | (ballLos ? EinheriContactFlags.HasLineOfSight : EinheriContactFlags.None),
+                        flags: ballLos
+                            ? (EinheriContactFlags.Visible | EinheriContactFlags.HasLineOfSight | EinheriContactFlags.IsPriority)
+                            : EinheriContactFlags.IsPriority,
                         position: ballPos,
-                        velocity: state.StadiumFootball.Velocity,
+                        velocity: ballLos ? state.StadiumFootball.Velocity : Vector3.Zero,
                         valueScore: 0.9f,
                         affordanceMask: RustToDustAffordances.ScoreGoalMask,
-                        isLiveSensed: true,
-                        positionUncertaintyM: 0f));
+                        isLiveSensed: ballLos,
+                        positionUncertaintyM: ballLos ? 0f : 12f));
                 }
             }
 
@@ -1442,7 +1470,7 @@ namespace RustToDust.Ymir.Einheri
             return false;
         }
 
-        private bool TryResolveStructureTarget(ulong targetHandle, Vector3 fallbackPos, out Vector3 structPos, out Vector3 structAim)
+        private bool TryResolveStructureTarget(ulong targetHandle, Vector3 fallbackPos, Vector3 selfPos, out Vector3 structPos, out Vector3 structAim)
         {
             structPos = default;
             structAim = default;
@@ -1457,6 +1485,12 @@ namespace RustToDust.Ymir.Einheri
                 if (idx < (ulong)sionMap.Buildings.Count && !sionCity.IsBuildingFullyCollapsed((ushort)idx))
                 {
                     SionBuildingAabb b = sionMap.Buildings[(int)idx];
+                    float dx = b.CenterX - selfPos.X;
+                    float dz = b.CenterZ - selfPos.Z;
+                    if (dx * dx + dz * dz > MaxStructureSenseRangeM * MaxStructureSenseRangeM)
+                    {
+                        return false;
+                    }
                     structPos = new Vector3(b.CenterX, b.CenterY, b.CenterZ);
                     structAim = new Vector3(b.CenterX, b.GroundY + MathF.Min(b.HalfY, 4.5f), b.CenterZ);
                     return true;

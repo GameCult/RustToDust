@@ -576,6 +576,7 @@ namespace RustToDust.Ymir
             }
 
             _humanInputs[contenderId] = default;
+            _externalEinheriControlled[contenderId] = false;
             _pendingInteract[contenderId] = false;
             _pendingExplicitDropId[contenderId] = 0;
             _pendingUseRepairPatch[contenderId] = false;

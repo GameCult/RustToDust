@@ -5,6 +5,7 @@ using GameCult.Einherjar;
 using GameCult.Einherjar.BuiltinBrains;
 using RustToDust.ArenaBots.Brains;
 using RustToDust.Core;
+using RustToDust.Core.Bots;
 using RustToDust.Ymir;
 using RustToDust.Ymir.Einheri;
 using Xunit;
@@ -353,6 +354,128 @@ namespace RustToDust.Tests
             Assert.Equal(EinheriIntentStatus.Blocked, postBlockObs.LastFeedback.Status);
             Assert.Equal(blockedFeedback.BlockerDirection, postBlockObs.LastFeedback.BlockerDirection);
             Assert.Equal(blockedFeedback.BlockerHandle, postBlockObs.LastFeedback.BlockerHandle);
+        }
+
+        private sealed class CountingHoldBrain : IBotBrain
+        {
+            public string Id => "test_counting_hold";
+            public int DecideCalls { get; private set; }
+
+            public void Reset(int matchSeed, int slotId, int squadId, ArenaMapKind mapKind)
+            {
+                DecideCalls = 0;
+            }
+
+            public BotDecision Decide(in BotObservation obs)
+            {
+                DecideCalls++;
+                return new BotDecision(
+                    Throttle: -0.6f,
+                    Steer: 0.4f,
+                    AimWorldX: obs.Self.Position.X,
+                    AimWorldZ: obs.Self.Position.Z + 20f,
+                    Fire: false);
+            }
+        }
+
+        [Fact]
+        public void ExternalControl_PreventsDoubleDrive_AndReleasesCleanlyOnDisposeAndSetHumanSlot()
+        {
+            // Part A: AI slot — internal bot brain must not run while external control is held, and resumes after Dispose()
+            using (var aiSession = new ArenaSession(
+                seed: 7104,
+                ArenaMapKind.Desert,
+                slot0Human: false,
+                skipInitialDrop: true,
+                recordStepEvents: false,
+                enableCameraDrones: false))
+            {
+                IsolateOthers(aiSession, keepA: 0);
+                var spyAi = new CountingHoldBrain();
+                aiSession.SetBotBrain(0, spyAi);
+
+                var adapter = new RustToDustEinheriAdapter(aiSession, 0);
+                Assert.True(adapter.HasExternalControl);
+
+                var forwardOverride = TacticalIntent.RawOverride(new EinheriRawInput(new Vector3(0f, 0f, 0.75f)));
+                adapter.Execute(in forwardOverride);
+                aiSession.Step();
+
+                Assert.Equal(0, spyAi.DecideCalls);
+                Assert.InRange(aiSession.State.Contenders[0].ThrottleCmd, 0.70f, 0.80f);
+
+                // Release via Dispose (and confirm idempotent ReleaseControl)
+                adapter.Dispose();
+                adapter.ReleaseControl();
+                adapter.Dispose();
+                Assert.False(adapter.HasExternalControl);
+
+                aiSession.Step();
+                Assert.Equal(1, spyAi.DecideCalls);
+                Assert.InRange(aiSession.State.Contenders[0].ThrottleCmd, -0.65f, -0.55f);
+            }
+
+            // Part B: Human slot — human input must not clobber adapter while held, and SetHumanSlot clears external control
+            using (var humanSession = new ArenaSession(
+                seed: 7105,
+                ArenaMapKind.Desert,
+                slot0Human: true,
+                skipInitialDrop: true,
+                recordStepEvents: false,
+                enableCameraDrones: false))
+            {
+                IsolateOthers(humanSession, keepA: 0);
+                using var adapter = new RustToDustEinheriAdapter(humanSession, 0);
+                Assert.True(adapter.HasExternalControl);
+
+                var adapterDrive = TacticalIntent.RawOverride(new EinheriRawInput(new Vector3(0f, 0f, 0.80f)));
+                adapter.Execute(in adapterDrive);
+                humanSession.SetHumanInput(0, new PlayerInput(-1f, 0.5f, 0f, 20f, false, false, false));
+                humanSession.Step();
+
+                Assert.InRange(humanSession.State.Contenders[0].ThrottleCmd, 0.75f, 0.85f);
+
+                // SetHumanSlot releases external control cleanly
+                humanSession.SetHumanSlot(0, true);
+                humanSession.SetHumanInput(0, new PlayerInput(-1f, 0.5f, 0f, 20f, false, false, false));
+                humanSession.Step();
+
+                Assert.InRange(humanSession.State.Contenders[0].ThrottleCmd, -1.01f, -0.95f);
+            }
+        }
+
+        [Fact]
+        public void Execute_SanitizesNonFiniteSpeedScaleAndRawAxes()
+        {
+            using var session = new ArenaSession(
+                seed: 7106,
+                ArenaMapKind.Desert,
+                slot0Human: false,
+                skipInitialDrop: true,
+                recordStepEvents: false,
+                enableCameraDrones: false);
+
+            IsolateOthers(session, keepA: 0);
+            session.SetContenderPose(0, -15f, 80f, yaw: 0f);
+            using var adapter = new RustToDustEinheriAdapter(session, 0);
+
+            var nanMove = new TacticalIntent(
+                TacticalIntentKind.MoveTo,
+                targetPosition: new Vector3(-15f, 0f, 110f),
+                speedScale: float.NaN);
+            adapter.Execute(in nanMove);
+            session.Step();
+            AssertFinitePose(session.State.Contenders[0]);
+            Assert.True(float.IsFinite(session.State.Contenders[0].ThrottleCmd));
+
+            var nanRaw = TacticalIntent.RawOverride(new EinheriRawInput(
+                moveAxis: new Vector3(float.NaN, float.PositiveInfinity, float.NegativeInfinity)));
+            adapter.Execute(in nanRaw);
+            Assert.Equal(0f, session.State.Contenders[0].ThrottleCmd);
+            Assert.Equal(0f, session.State.Contenders[0].SteerCmd);
+            Assert.Equal(0f, session.State.Contenders[0].VerticalThrottleCmd);
+            session.Step();
+            AssertFinitePose(session.State.Contenders[0]);
         }
     }
 }
