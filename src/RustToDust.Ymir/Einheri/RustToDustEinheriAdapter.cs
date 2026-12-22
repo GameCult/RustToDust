@@ -10,8 +10,47 @@ using RustToDust.Core.Navigation;
 
 namespace RustToDust.Ymir.Einheri
 {
+    /// <summary>SAS+ integrity state variable for <see cref="BreachableWallVerb"/>.</summary>
+    public enum WallIntegrity
+    {
+        Intact = 0,
+        Breached = 1
+    }
+
+    /// <summary>SAS+ drop-kind state variable for <see cref="GroundDropVerb"/>.</summary>
+    public enum DropKind
+    {
+        Salvage = 0,
+        Repair = 1
+    }
+
+    /// <summary>Affordance verbs for Sion breachable wall/building contacts.</summary>
+    public enum BreachableWallVerb
+    {
+        BreachWall
+    }
+
+    /// <summary>Affordance verbs for arena ground drops (repair drops advertise both loot and repair).</summary>
+    public enum GroundDropVerb
+    {
+        Loot,
+        Repair
+    }
+
+    /// <summary>Affordance verbs for the Sion stadium football objective.</summary>
+    public enum FootballVerb
+    {
+        ScoreGoal
+    }
+
+    /// <summary>Affordance verbs for the safe-ring hold objective.</summary>
+    public enum RingVerb
+    {
+        HoldRing
+    }
+
     /// <summary>
-    /// Canonical RustToDust smart-object and tactical affordance catalog
+    /// Canonical RustToDust SAS+ smart-object ontology and cached handles/snapshots
     /// (<c>"loot"</c>, <c>"repair"</c>, <c>"score_goal"</c>, <c>"breach_wall"</c>, <c>"hold_ring"</c>).
     /// </summary>
     public static class RustToDustAffordances
@@ -22,23 +61,67 @@ namespace RustToDust.Ymir.Einheri
         public const string BreachWallName = "breach_wall";
         public const string HoldRingName = "hold_ring";
 
-        public static EinheriAffordanceCatalog Catalog { get; }
+        public static SmartObjectOntology Ontology { get; }
 
-        public static ulong LootMask { get; }
-        public static ulong RepairMask { get; }
-        public static ulong ScoreGoalMask { get; }
-        public static ulong BreachWallMask { get; }
-        public static ulong HoldRingMask { get; }
+        public static StateVar<WallIntegrity> WallIntegrityVar { get; }
+        public static StateVar<DropKind> DropKindVar { get; }
+
+        public static AffordanceHandle<BreachableWallVerb> BreachWall { get; }
+        public static AffordanceHandle<GroundDropVerb> Loot { get; }
+        public static AffordanceHandle<GroundDropVerb> Repair { get; }
+        public static AffordanceHandle<FootballVerb> ScoreGoal { get; }
+        public static AffordanceHandle<RingVerb> HoldRing { get; }
+
+        public static SmartObjectSnapshot IntactWallSnapshot { get; }
+        public static SmartObjectSnapshot BreachedWallSnapshot { get; }
+        public static SmartObjectSnapshot SalvageDropSnapshot { get; }
+        public static SmartObjectSnapshot RepairDropSnapshot { get; }
+        public static SmartObjectSnapshot FootballSnapshot { get; }
+        public static SmartObjectSnapshot RingSnapshot { get; }
 
         static RustToDustAffordances()
         {
-            var catalog = new EinheriAffordanceCatalog();
-            LootMask = 1UL << catalog.Register(LootName);
-            RepairMask = 1UL << catalog.Register(RepairName);
-            ScoreGoalMask = 1UL << catalog.Register(ScoreGoalName);
-            BreachWallMask = 1UL << catalog.Register(BreachWallName);
-            HoldRingMask = 1UL << catalog.Register(HoldRingName);
-            Catalog = catalog;
+            var builder = new SmartObjectOntologyBuilder();
+
+            SmartObjectArchetype<BreachableWallVerb> wallArch = builder.DefineArchetype<BreachableWallVerb>();
+            WallIntegrityVar = wallArch.AddStateVar<WallIntegrity>();
+            wallArch.When(
+                WallIntegrityVar.Is(WallIntegrity.Intact),
+                implies: SmartObjectWorldEffects.BlocksNavigation | SmartObjectWorldEffects.BlocksLineOfSight);
+            BreachWall = wallArch.AddAffordance(
+                BreachableWallVerb.BreachWall,
+                when: WallIntegrityVar.Is(WallIntegrity.Intact),
+                then: WallIntegrityVar.Set(WallIntegrity.Breached),
+                requiredCapabilities: EinheriCapabilities.AttackStructure);
+
+            SmartObjectArchetype<GroundDropVerb> dropArch = builder.DefineArchetype<GroundDropVerb>();
+            DropKindVar = dropArch.AddStateVar<DropKind>();
+            Loot = dropArch.AddAffordance(
+                GroundDropVerb.Loot,
+                requiredCapabilities: EinheriCapabilities.Loot);
+            Repair = dropArch.AddAffordance(
+                GroundDropVerb.Repair,
+                when: DropKindVar.Is(DropKind.Repair),
+                requiredCapabilities: EinheriCapabilities.Repair);
+
+            SmartObjectArchetype<FootballVerb> footballArch = builder.DefineArchetype<FootballVerb>();
+            ScoreGoal = footballArch.AddAffordance(
+                FootballVerb.ScoreGoal,
+                requiredCapabilities: EinheriCapabilities.InteractObjective);
+
+            SmartObjectArchetype<RingVerb> ringArch = builder.DefineArchetype<RingVerb>();
+            HoldRing = ringArch.AddAffordance(
+                RingVerb.HoldRing,
+                requiredCapabilities: EinheriCapabilities.InteractObjective);
+
+            Ontology = builder.Build();
+
+            IntactWallSnapshot = wallArch.Snapshot(WallIntegrityVar.Set(WallIntegrity.Intact));
+            BreachedWallSnapshot = wallArch.Snapshot(WallIntegrityVar.Set(WallIntegrity.Breached));
+            SalvageDropSnapshot = dropArch.Snapshot(DropKindVar.Set(DropKind.Salvage));
+            RepairDropSnapshot = dropArch.Snapshot(DropKindVar.Set(DropKind.Repair));
+            FootballSnapshot = footballArch.Snapshot();
+            RingSnapshot = ringArch.Snapshot();
         }
     }
 
@@ -270,7 +353,8 @@ namespace RustToDust.Ymir.Einheri
                 preferredRange: Math.Clamp(maxRange * 0.65f, 36f, 300f),
                 projectileSpeed: projSpeed,
                 is3D: spec.IsVtol,
-                canFire: canFire);
+                canFire: canFire,
+                capabilities: Capabilities);
 
             PopulateContactsAndZone(in botObs, eyePos, out EinheriZonePressure zone);
 
@@ -284,36 +368,14 @@ namespace RustToDust.Ymir.Einheri
                 contactSpan,
                 zone,
                 _lastFeedback,
-                _motionModel);
+                _motionModel,
+                RustToDustAffordances.Ontology);
         }
 
         public EinheriAffordanceEstimate EstimateAffordance(in TacticalIntent intent)
         {
             EinheriObservation obs = Observe();
-            EinheriAffordanceEstimate baseEst = EinheriAffordance.Estimate(Capabilities, in intent, in obs);
-            if (!baseEst.IsExecutable)
-            {
-                return baseEst;
-            }
-
-            if (intent.Kind == TacticalIntentKind.InteractObjective &&
-                intent.AffordanceBit != 0 &&
-                intent.TargetHandle != 0)
-            {
-                for (int i = 0; i < obs.Contacts.Length; i++)
-                {
-                    if (obs.Contacts[i].HandleId == intent.TargetHandle)
-                    {
-                        if ((obs.Contacts[i].AffordanceMask & intent.AffordanceBit) == 0)
-                        {
-                            return EinheriAffordanceEstimate.Unavailable(EinheriFailureReason.InvalidTarget);
-                        }
-                        break;
-                    }
-                }
-            }
-
-            return baseEst;
+            return EinheriAffordance.Estimate(Capabilities, in intent, in obs);
         }
 
         public EinheriExecutionFeedback Execute(in TacticalIntent intent)
@@ -722,10 +784,22 @@ namespace RustToDust.Ymir.Einheri
 
                 case TacticalIntentKind.InteractObjective:
                 {
-                    bool isRingObj = intent.TargetHandle == HoldRingObjectiveHandle ||
-                                     (intent.AffordanceBit & RustToDustAffordances.HoldRingMask) != 0;
-                    bool isFootballObj = intent.TargetHandle == ArenaSession.StadiumFootballStableId ||
-                                         (intent.AffordanceBit & RustToDustAffordances.ScoreGoalMask) != 0;
+                    AffordanceHandle aff = intent.Affordance;
+                    bool hasAff = aff.IsValid;
+                    bool isRingObj = hasAff
+                        ? aff == (AffordanceHandle)RustToDustAffordances.HoldRing &&
+                          (intent.TargetHandle == 0 || intent.TargetHandle == HoldRingObjectiveHandle)
+                        : intent.TargetHandle == HoldRingObjectiveHandle;
+                    bool isFootballObj = hasAff
+                        ? aff == (AffordanceHandle)RustToDustAffordances.ScoreGoal &&
+                          (intent.TargetHandle == 0 || intent.TargetHandle == ArenaSession.StadiumFootballStableId)
+                        : intent.TargetHandle == ArenaSession.StadiumFootballStableId;
+                    bool isBreachWallObj = hasAff
+                        ? aff == (AffordanceHandle)RustToDustAffordances.BreachWall
+                        : (intent.TargetHandle >= StructureHandleBase && intent.TargetHandle < HoldRingObjectiveHandle);
+                    bool isDropAff = !hasAff ||
+                                     aff == (AffordanceHandle)RustToDustAffordances.Loot ||
+                                     aff == (AffordanceHandle)RustToDustAffordances.Repair;
 
                     if (isFootballObj)
                     {
@@ -779,9 +853,48 @@ namespace RustToDust.Ymir.Einheri
                             completedNow = true;
                         }
                     }
-                    else if (intent.TargetHandle >= DropHandleBase &&
+                    else if (isBreachWallObj)
+                    {
+                        if (!TryResolveStructureTarget(intent.TargetHandle, intent.TargetPosition, obs.Self.Position, out Vector3 structPos, out Vector3 structAim))
+                        {
+                            ApplySafeHoldDecision(in obs);
+                            _lastFeedback = EinheriExecutionFeedback.InvalidHandle(intent.Kind, intent.TargetHandle, intent.ReasonCode);
+                            return _lastFeedback;
+                        }
+
+                        hasAimTarget = true;
+                        aimTrackerId = 98000 + (int)(intent.TargetHandle % 10000UL);
+                        rawTargetAimPos = structAim;
+                        rawTargetVel = Vector3.Zero;
+                        targetDist = Vector3.Distance(obs.Self.Position, structAim);
+                        targetHasLos = obs.World.HasLineOfSight(eyePos.X, eyePos.Y, eyePos.Z, structAim.X, structAim.Y, structAim.Z);
+
+                        if (IsFiniteNonZero(intent.SecondaryPosition))
+                        {
+                            goalX = intent.SecondaryPosition.X;
+                            goalZ = intent.SecondaryPosition.Z;
+                        }
+                        else
+                        {
+                            float defaultStandoff = MathF.Min(maxWeaponRange * 0.65f, 65f);
+                            float standoff = float.IsFinite(intent.DesiredRange) && intent.DesiredRange > 0f
+                                ? Math.Clamp(intent.DesiredRange, 4f, MaxStructureSenseRangeM)
+                                : defaultStandoff;
+                            float dx = selfX - structPos.X;
+                            float dz = selfZ - structPos.Z;
+                            float len = MathF.Sqrt(dx * dx + dz * dz);
+                            float ux = len > 1e-3f ? dx / len : 0f;
+                            float uz = len > 1e-3f ? dz / len : 1f;
+                            goalX = structPos.X + ux * standoff;
+                            goalZ = structPos.Z + uz * standoff;
+                        }
+                        RingRisk.ClampDriftGoal(in obs, ref goalX, ref goalZ);
+                    }
+                    else if (isDropAff &&
+                             intent.TargetHandle >= DropHandleBase &&
                              intent.TargetHandle < PodHandleBase &&
-                             TryResolveMatchingDrop(in obs, intent.TargetHandle, EinheriLootFilter.Any, out BotVisibleDrop objDrop, out float objDist))
+                             TryResolveMatchingDrop(in obs, intent.TargetHandle, EinheriLootFilter.Any, out BotVisibleDrop objDrop, out float objDist) &&
+                             (aff != (AffordanceHandle)RustToDustAffordances.Repair || objDrop.RepairKind != FieldRepairKind.None))
                     {
                         goalX = objDrop.X;
                         goalZ = objDrop.Z;
@@ -792,10 +905,10 @@ namespace RustToDust.Ymir.Einheri
                             interactPickup = objDrop.Module is not null;
                             holdChassisSwap = objDrop.Chassis is not null;
                             preferredSwapDropId = objDrop.DropId;
-                            completedNow = true;
+                            completedNow = objDrop.RepairKind == FieldRepairKind.None || objDist <= 3.5f;
                         }
                     }
-                    else if (IsFiniteNonZero(intent.TargetPosition))
+                    else if (!hasAff && IsFiniteNonZero(intent.TargetPosition))
                     {
                         goalX = intent.TargetPosition.X;
                         goalZ = intent.TargetPosition.Z;
@@ -811,7 +924,7 @@ namespace RustToDust.Ymir.Einheri
                         return _lastFeedback;
                     }
 
-                    if (intent.FirePolicy != EinheriFirePolicy.HoldFire)
+                    if (!hasAimTarget && intent.FirePolicy != EinheriFirePolicy.HoldFire)
                     {
                         TrySelectOpportunisticTarget(in obs, eyePos, maxWeaponRange, out hasAimTarget, out aimTrackerId, out rawTargetAimPos, out rawTargetVel, out targetDist, out targetHasLos, out diagTargetContenderId);
                     }
@@ -1228,9 +1341,9 @@ namespace RustToDust.Ymir.Einheri
                         ? (drop.Module.Kind == HardpointKind.Weapon ? EinheriLootFilter.Weapon : EinheriLootFilter.Module)
                         : (isRepair ? EinheriLootFilter.Repair : EinheriLootFilter.Salvage));
 
-                ulong affMask = isRepair
-                    ? (RustToDustAffordances.RepairMask | RustToDustAffordances.LootMask)
-                    : RustToDustAffordances.LootMask;
+                SmartObjectSnapshot dropSnap = isRepair
+                    ? RustToDustAffordances.RepairDropSnapshot
+                    : RustToDustAffordances.SalvageDropSnapshot;
                 float util = BotLoadoutHelpers.EvaluateDropUtility(in botObs, in drop, 1.15f, _loadoutPref);
 
                 _contacts.Add(new EinheriContact(
@@ -1240,7 +1353,7 @@ namespace RustToDust.Ymir.Einheri
                     position: new Vector3(drop.X, drop.Y, drop.Z),
                     valueScore: util,
                     lootCategory: lootCat,
-                    affordanceMask: affMask,
+                    smartObject: dropSnap,
                     isLiveSensed: true,
                     positionUncertaintyM: 0f));
             }
@@ -1284,7 +1397,7 @@ namespace RustToDust.Ymir.Einheri
                         position: ballPos,
                         velocity: ballLos ? state.StadiumFootball.Velocity : Vector3.Zero,
                         valueScore: 0.9f,
-                        affordanceMask: RustToDustAffordances.ScoreGoalMask,
+                        smartObject: RustToDustAffordances.FootballSnapshot,
                         isLiveSensed: ballLos,
                         positionUncertaintyM: ballLos ? 0f : 12f));
                 }
@@ -1324,7 +1437,7 @@ namespace RustToDust.Ymir.Einheri
                         flags: EinheriContactFlags.Visible | EinheriContactFlags.CanEngage | EinheriContactFlags.HasLineOfSight,
                         position: bPos,
                         aimPosition: bAim,
-                        affordanceMask: RustToDustAffordances.BreachWallMask,
+                        smartObject: RustToDustAffordances.IntactWallSnapshot,
                         isLiveSensed: true,
                         positionUncertaintyM: 0f));
                     addedStructures++;
@@ -1357,7 +1470,7 @@ namespace RustToDust.Ymir.Einheri
                     flags: EinheriContactFlags.Visible,
                     position: safeCenter,
                     valueScore: 0.45f,
-                    affordanceMask: RustToDustAffordances.HoldRingMask,
+                    smartObject: RustToDustAffordances.RingSnapshot,
                     isLiveSensed: true,
                     positionUncertaintyM: 0f));
             }

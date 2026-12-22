@@ -47,19 +47,69 @@ namespace RustToDust.Tests
         }
 
         [Fact]
-        public void AffordanceCatalog_RegistersCanonicalSlotsDeterministically()
+        public void SmartObjectOntology_RegistersCanonicalAffordancesAndSasTransitions()
         {
-            Assert.True(RustToDustAffordances.Catalog.TryGetBit("loot", out ulong lootBit));
-            Assert.True(RustToDustAffordances.Catalog.TryGetBit("repair", out ulong repairBit));
-            Assert.True(RustToDustAffordances.Catalog.TryGetBit("score_goal", out ulong goalBit));
-            Assert.True(RustToDustAffordances.Catalog.TryGetBit("breach_wall", out ulong breachBit));
-            Assert.True(RustToDustAffordances.Catalog.TryGetBit("hold_ring", out ulong ringBit));
+            SmartObjectOntology ontology = RustToDustAffordances.Ontology;
+            Assert.NotNull(ontology);
+            Assert.Equal(5, ontology.AffordanceCount);
 
-            Assert.Equal(RustToDustAffordances.LootMask, lootBit);
-            Assert.Equal(RustToDustAffordances.RepairMask, repairBit);
-            Assert.Equal(RustToDustAffordances.ScoreGoalMask, goalBit);
-            Assert.Equal(RustToDustAffordances.BreachWallMask, breachBit);
-            Assert.Equal(RustToDustAffordances.HoldRingMask, ringBit);
+            Assert.True(ontology.TryResolveAffordanceWireName("loot", out AffordanceHandle lootHandle));
+            Assert.True(ontology.TryResolveAffordanceWireName("repair", out AffordanceHandle repairHandle));
+            Assert.True(ontology.TryResolveAffordanceWireName("score_goal", out AffordanceHandle goalHandle));
+            Assert.True(ontology.TryResolveAffordanceWireName("breach_wall", out AffordanceHandle breachHandle));
+            Assert.True(ontology.TryResolveAffordanceWireName("hold_ring", out AffordanceHandle ringHandle));
+
+            Assert.Equal((AffordanceHandle)RustToDustAffordances.Loot, lootHandle);
+            Assert.Equal((AffordanceHandle)RustToDustAffordances.Repair, repairHandle);
+            Assert.Equal((AffordanceHandle)RustToDustAffordances.ScoreGoal, goalHandle);
+            Assert.Equal((AffordanceHandle)RustToDustAffordances.BreachWall, breachHandle);
+            Assert.Equal((AffordanceHandle)RustToDustAffordances.HoldRing, ringHandle);
+
+            // BreachableWall: Intact implies BlocksNavigation | BlocksLineOfSight; BreachWall transitions Intact -> Breached and clears BlocksNavigation.
+            SmartObjectSnapshot intactWall = RustToDustAffordances.IntactWallSnapshot;
+            Assert.Equal(
+                SmartObjectWorldEffects.BlocksNavigation | SmartObjectWorldEffects.BlocksLineOfSight,
+                ontology.GetWorldEffects(intactWall));
+            Assert.True(ontology.CanExecute(intactWall, RustToDustAffordances.BreachWall, EinheriCapabilities.StandardGround, default, out _));
+            Assert.False(ontology.CanExecute(intactWall, RustToDustAffordances.BreachWall, EinheriCapabilities.InteractObjective, default, out EinheriFailureReason capReason));
+            Assert.Equal(EinheriFailureReason.UnsupportedCapability, capReason);
+
+            Span<AffordanceHandle> plan = stackalloc AffordanceHandle[4];
+            Assert.True(ontology.TryPlanClearEffect(
+                intactWall,
+                SmartObjectWorldEffects.BlocksNavigation,
+                EinheriCapabilities.StandardGround,
+                default,
+                plan,
+                out int planLen));
+            Assert.Equal(1, planLen);
+            Assert.Equal((AffordanceHandle)RustToDustAffordances.BreachWall, plan[0]);
+
+            SmartObjectSnapshot breachedWall = intactWall.With(RustToDustAffordances.WallIntegrityVar.Set(WallIntegrity.Breached));
+            Assert.Equal(RustToDustAffordances.BreachedWallSnapshot, breachedWall);
+            Assert.Equal(SmartObjectWorldEffects.None, ontology.GetWorldEffects(breachedWall));
+            Assert.False(ontology.CanExecute(breachedWall, RustToDustAffordances.BreachWall, EinheriCapabilities.StandardGround, default, out EinheriFailureReason breachedReason));
+            Assert.Equal(EinheriFailureReason.PreconditionNotMet, breachedReason);
+
+            // GroundDrop: Repair advertises both loot & repair; Salvage advertises only loot.
+            var repairAffs = new System.Collections.Generic.List<string>();
+            ontology.GetAvailableAffordanceNames(RustToDustAffordances.RepairDropSnapshot, EinheriCapabilities.StandardGround, default, repairAffs);
+            Assert.Equal(new[] { "loot", "repair" }, repairAffs);
+
+            var salvageAffs = new System.Collections.Generic.List<string>();
+            ontology.GetAvailableAffordanceNames(RustToDustAffordances.SalvageDropSnapshot, EinheriCapabilities.StandardGround, default, salvageAffs);
+            Assert.Equal(new[] { "loot" }, salvageAffs);
+            Assert.False(ontology.CanExecute(RustToDustAffordances.SalvageDropSnapshot, RustToDustAffordances.Repair, EinheriCapabilities.StandardGround, default, out EinheriFailureReason repairReason));
+            Assert.Equal(EinheriFailureReason.PreconditionNotMet, repairReason);
+
+            // Football & Ring 0-var archetypes.
+            var footballAffs = new System.Collections.Generic.List<string>();
+            ontology.GetAvailableAffordanceNames(RustToDustAffordances.FootballSnapshot, EinheriCapabilities.StandardGround, default, footballAffs);
+            Assert.Equal(new[] { "score_goal" }, footballAffs);
+
+            var ringAffs = new System.Collections.Generic.List<string>();
+            ontology.GetAvailableAffordanceNames(RustToDustAffordances.RingSnapshot, EinheriCapabilities.StandardGround, default, ringAffs);
+            Assert.Equal(new[] { "hold_ring" }, ringAffs);
         }
 
         [Theory]
@@ -120,6 +170,8 @@ namespace RustToDust.Tests
             EinheriObservation obs0 = adapter.Observe();
             Assert.Equal(0u, obs0.Tick.ActorId);
             Assert.Equal(chassisId == "hornet", obs0.Self.Is3D);
+            Assert.Equal(adapter.Capabilities, obs0.Self.Capabilities);
+            Assert.Same(RustToDustAffordances.Ontology, obs0.Ontology);
             Assert.True(obs0.Zone.HasActiveZone);
 
             ulong foeHandle = TargetStableIds.ForContender(1);
@@ -141,13 +193,17 @@ namespace RustToDust.Tests
                 {
                     sawLoot = true;
                     Assert.Equal(EinheriContactKind.LootDrop, c.Kind);
-                    Assert.True((c.AffordanceMask & RustToDustAffordances.LootMask) != 0);
+                    Assert.Equal(RustToDustAffordances.SalvageDropSnapshot, c.SmartObject);
+                    Assert.True(obs0.Ontology!.CanExecute(c.SmartObject, RustToDustAffordances.Loot, obs0.Self.Capabilities, obs0.Self.ActorTags, out _));
+                    Assert.False(obs0.Ontology!.CanExecute(c.SmartObject, RustToDustAffordances.Repair, obs0.Self.Capabilities, obs0.Self.ActorTags, out _));
                 }
                 else if (c.HandleId == RustToDustEinheriAdapter.DropHandleBase + (uint)repairDrop.Id)
                 {
                     sawRepair = true;
                     Assert.Equal(EinheriContactKind.RepairPickup, c.Kind);
-                    Assert.True((c.AffordanceMask & RustToDustAffordances.RepairMask) != 0);
+                    Assert.Equal(RustToDustAffordances.RepairDropSnapshot, c.SmartObject);
+                    Assert.True(obs0.Ontology!.CanExecute(c.SmartObject, RustToDustAffordances.Loot, obs0.Self.Capabilities, obs0.Self.ActorTags, out _));
+                    Assert.True(obs0.Ontology!.CanExecute(c.SmartObject, RustToDustAffordances.Repair, obs0.Self.Capabilities, obs0.Self.ActorTags, out _));
                 }
             }
             Assert.True(sawFoe, $"Expected visible foe handle for {chassisId}.");

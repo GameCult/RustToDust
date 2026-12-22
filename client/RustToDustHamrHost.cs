@@ -43,7 +43,7 @@ internal sealed class RustToDustHamrHost : IHamrHost, IDisposable
     public IEinheri Actor => _adapter
         ?? throw new InvalidOperationException("Hamr actor is not bound to an active LocalArenaSession.");
 
-    public EinheriAffordanceCatalog? Affordances => RustToDustAffordances.Catalog;
+    public SmartObjectOntology? Ontology => RustToDustAffordances.Ontology;
 
     public RustToDustHamrHost(
         Main main,
