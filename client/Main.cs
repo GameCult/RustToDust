@@ -4150,6 +4150,7 @@ public partial class Main : Node3D
             return;
         }
         var state = _session.ViewState;
+        DrainAndFanSimEvents(0f, alpha);
         UpdateCamera(0f, alpha);
         _terrain.UpdateTileLod(_camera.GlobalPosition);
         _terrain.Sync(state.Terrain, state.SionMap);
@@ -5136,6 +5137,11 @@ public partial class Main : Node3D
                 DrainAndFanSimEvents((float)simDelta, alpha);
                 _audio.UpdateFrame(_session, _frameEvents, _frameFootsteps, _camera.GlobalPosition, (float)simDelta, alpha);
             }
+            else if (_hamrSession?.Phase == HamrSessionPhase.SettlingWindowEnd)
+            {
+                DrainAndFanSimEvents(0f, alpha);
+                _audio.UpdateFrame(_session, _frameEvents, _frameFootsteps, _camera.GlobalPosition, realDt, alpha);
+            }
             else
             {
                 _frameEvents.Clear();
@@ -5353,27 +5359,6 @@ public partial class Main : Node3D
             }
         }
         _camJuice.Update(dt, camHorizSpeed, local.Grid.Spec.IsVtol, local.IsInDropPod, localPodPhase);
-    }
-
-    internal void DrainSimEventsForHamr()
-    {
-        if (_session is null || _hamrHost is null)
-        {
-            return;
-        }
-        _frameEvents.Clear();
-        _session.DrainSimEvents(_frameEvents);
-        if (_frameEvents.Count == 0)
-        {
-            return;
-        }
-        _hamrHost.RecordSimEvents(_frameEvents);
-        if (_hud is not null && !_showcaseConfigured)
-        {
-            var localP = _session.LocalContender;
-            float coreRatio = localP.Grid.MaxCoreHp > 0f ? localP.Grid.CoreHp / localP.Grid.MaxCoreHp : 1f;
-            _hud.ConsumeEvents(_frameEvents, _session.LocalContenderId, coreRatio, localP.MaxThermalRatio);
-        }
     }
 
     private static readonly Color DesertDustTint = new(0.76f, 0.59f, 0.40f, 1.0f);

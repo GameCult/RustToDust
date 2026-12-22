@@ -122,6 +122,7 @@ internal sealed class RustToDustHamrHost : IHamrHost, IDisposable
 
         ContenderState player = local.LocalContender;
         bool needPoseRefresh = false;
+        bool teleportApplied = false;
 
         string? swapArchetype = !string.IsNullOrWhiteSpace(op.SwapArchetype)
             ? op.SwapArchetype
@@ -167,11 +168,11 @@ internal sealed class RustToDustHamrHost : IHamrHost, IDisposable
                 }
 
                 local.Inner.SetContenderPose(player.Id, tx, tz, player.Yaw, hoverAgl);
-                needPoseRefresh = false;
+                teleportApplied = true;
                 AddEvent($"dev_op:teleport:{tx:F1},{tz:F1}");
             }
         }
-        else if (needPoseRefresh)
+        if (!teleportApplied && needPoseRefresh)
         {
             float? hoverAgl = player.Grid.Spec.IsVtol ? MatchRules.VtolDefaultHoverAgl : null;
             local.Inner.SetContenderPose(player.Id, player.X, player.Z, player.Yaw, hoverAgl);
@@ -385,7 +386,6 @@ internal sealed class RustToDustHamrHost : IHamrHost, IDisposable
 
     public void DrainEvents(List<string> destination)
     {
-        _main.DrainSimEventsForHamr();
         if (_pendingEvents.Count == 0)
         {
             return;
