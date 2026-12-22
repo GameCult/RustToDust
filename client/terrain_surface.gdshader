@@ -445,11 +445,16 @@ float sample_vertex_disp(vec2 world_xz, vec2 cam_xz, float has_delta) {
 		return disp_raw * surf_allow * fade;
 	}
 
-	// Desert: subtle wind-ripple micro-relief outside scorched craters
+	// Desert: subtle wind-ripple micro-relief outside scorched craters and tire tracks
 	float desert_allow = 0.65;
 	if (has_delta > 0.5) {
-		float d_scorch = textureLod(delta_height_tex, to_baked_uv_world(world_xz), 0.0).b;
-		desert_allow *= (1.0 - smoothstep(0.05, 0.22, d_scorch));
+		vec2 d_uv = to_baked_uv_world(world_xz);
+		float d_scorch = textureLod(delta_height_tex, d_uv, 0.0).b;
+		vec4 d_alb_rgba = textureLod(delta_albedo_tex, d_uv, 0.0);
+		float d_outcrop = clamp(1.0 - d_alb_rgba.a, 0.0, 1.0);
+		float d_lum = dot(d_alb_rgba.rgb, vec3(0.2126, 0.7152, 0.0722));
+		float track_disturb = clamp(max(smoothstep(0.06, 0.24, d_scorch), smoothstep(0.20, 0.11, d_lum) * (1.0 - d_outcrop) * smoothstep(0.04, 0.18, d_scorch)), 0.0, 1.0);
+		desert_allow *= (1.0 - track_disturb);
 	}
 	float h_sand = textureLod(pbr_ormh_tex, vec3(world_xz / max(0.5, pbr_layer_scales[7]), 7.0), 0.0).a;
 	return (h_sand - 0.5) * 0.09 * terrain_disp_scale * desert_allow * fade;
@@ -1929,6 +1934,9 @@ void fragment() {
 		pbr_ao = clamp(min(pbr_ao, leadr_ao) * mix(1.0, sggx_ao, veg_canopy_w), 0.22, 1.0);
 	} else {
 		// Desert: Sion-grade MaskyMix height-contrast blend across Layer 0 Sandstone Cliff, Layer 7 Sand + Phacelle Ripples, Layer 2 Warm Scree/Wadi + LEADR
+		float alb_lum = dot(delta_alb, vec3(0.2126, 0.7152, 0.0722));
+		float alb_dark = smoothstep(0.20, 0.10, alb_lum) * (1.0 - desert_outcrop_rock);
+		float track_disturb = clamp(max(smoothstep(0.06, 0.28, scorch), alb_dark * smoothstep(0.03, 0.15, scorch)), 0.0, 1.0);
 		vec3 inner_alb = clamp(delta_alb, 0.0, 1.0) * (1.0 - 0.30 * scorch);
 		float d_slope_var = 0.0;
 		if (has_leadr > 0.5 && border_dist <= 0.001) {
@@ -1943,7 +1951,7 @@ void fragment() {
 
 		float steep_w = smoothstep(0.14, 0.38, 1.0 - world_normal.y);
 		float cliff_w = clamp(max(steep_w, desert_outcrop_rock * 0.85) * (1.0 - crater_w * 0.45), 0.0, 1.0);
-		float talus_w = clamp(max(crater_w, max(scorch * 0.85, desert_outcrop_rock * smoothstep(0.70, 0.94, world_normal.y) * 0.72)), 0.0, 1.0);
+		float talus_w = clamp(max(crater_w, max(smoothstep(0.58, 0.85, scorch) * 0.85, desert_outcrop_rock * smoothstep(0.70, 0.94, world_normal.y) * 0.72)), 0.0, 1.0);
 		float rock_w = clamp(max(cliff_w, talus_w), 0.0, 1.0);
 		float sand_w = clamp(1.0 - rock_w, 0.0, 1.0);
 
@@ -1983,7 +1991,7 @@ void fragment() {
 			if (d_w4.y > 0.02) {
 				vec2 s_n;
 				sample_pbr_layer_planar(7, wp.xz / sand_sc, dpx_xz / sand_sc, dpy_xz / sand_sc, cam_dist, true, d_dual_eligible, d_sand_det, alb1, s_n, ormh1);
-				wn1 = d_sand_det ? apply_xz_tangent_normal(world_normal, s_n, 0.80) : world_normal;
+				wn1 = d_sand_det ? apply_xz_tangent_normal(world_normal, s_n, mix(0.80, 0.35, track_disturb)) : world_normal;
 			}
 			if (d_w4.z > 0.02) {
 				sample_pbr_layer_biplanar(2, wp.xz / scree_sc, dpx_xz / scree_sc, dpy_xz / scree_sc, side_pos / scree_sc, dpx_s / scree_sc, dpy_s / scree_sc, side_w * 0.72, cam_dist, true, d_dual_eligible && d_w4.z >= 0.45, d_cliff_det, world_normal, alb2, wn2, ormh2);
@@ -2003,16 +2011,17 @@ void fragment() {
 			d_ormh = ormh0 * d_hb.x + ormh1 * d_hb.y + ormh2 * d_hb.z;
 			vec3 d_wn = normalize(wn0 * d_hb.x + wn1 * d_hb.y + wn2 * d_hb.z);
 
-			// Phacelle / Gabor-phasor wind ripples on sand, fading smoothly into LEADR before 95m
+			// Phacelle / Gabor-phasor wind ripples on sand, flattened inside tire tracks & fading smoothly into LEADR before 95m
 			if (cam_dist < 95.0 && d_hb.y > 0.02) {
 				vec2 ph_slope;
 				float ph_crest;
 				eval_phacelle_ripples(wp.xz, world_normal, ph_slope, ph_crest);
-				float ph_fade = (1.0 - smoothstep(32.0, 92.0, cam_dist)) * d_hb.y;
+				float ph_fade = (1.0 - smoothstep(32.0, 92.0, cam_dist)) * d_hb.y * (1.0 - track_disturb);
 				d_wn = normalize(d_wn + vec3(-ph_slope.x, 0.0, -ph_slope.y) * (0.052 * ph_fade));
 				d_pbr_alb *= mix(1.0, mix(0.91, 1.09, ph_crest), ph_fade * 0.85);
 				d_ormh.g = mix(d_ormh.g, mix(0.91, 0.75, ph_crest), ph_fade * 0.65);
 			}
+			d_ormh.g = mix(d_ormh.g, 0.94, track_disturb * 0.45);
 
 			float cliff_presence = clamp(d_hb.x + d_hb.z * 0.85, 0.0, 1.0);
 			float d_n_fade = mix(1.0 - smoothstep(36.0, 140.0, cam_dist), 1.0 - smoothstep(140.0, 420.0, cam_dist), cliff_presence);
@@ -2024,7 +2033,7 @@ void fragment() {
 			vec3 d_rgb_ratio = clamp(d_pbr_alb / max(d_pbr_mean, vec3(0.055)), vec3(0.68), vec3(1.42));
 			float d_alb_fade = 1.0 - smoothstep(120.0, d_pbr_max_dist, cam_dist);
 			d_ratio = mix(vec3(1.0), mix(vec3(d_lum_ratio), d_rgb_ratio, 0.35), clamp(d_alb_fade, 0.25, 1.0));
-			float direct_pbr_w = clamp(d_hb.x * 0.74 + d_hb.z * 0.62 + d_hb.y * 0.24, 0.0, 0.76) * clamp(d_alb_fade, 0.30, 1.0);
+			float direct_pbr_w = clamp(d_hb.x * 0.74 + d_hb.z * 0.62 + d_hb.y * 0.24 * (1.0 - 0.85 * track_disturb), 0.0, 0.76) * clamp(d_alb_fade, 0.30, 1.0);
 			inner_alb = mix(clamp(inner_alb * d_ratio, 0.0, 1.0), d_pbr_alb, direct_pbr_w);
 		}
 		rough = sqrt(clamp(d_ormh.g * d_ormh.g + 0.40 * d_slope_var, 0.04, 0.96));

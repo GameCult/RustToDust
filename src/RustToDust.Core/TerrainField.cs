@@ -49,7 +49,8 @@ namespace RustToDust.Core
         public const float MinWorldHeight = -18f;
         public const float MaxWorldHeight = 52f;
         public const float HeightSpan = MaxWorldHeight - MinWorldHeight; // 70m
-        public const int MaxDynamicDecals = 256;
+        public const int MaxTrackDecals = 4096;
+        public const int MaxScorchDecals = 512;
         public const float CraterCoalesceRadiusMeters = 0.75f;
 
         private readonly record struct BrushPrecomp(
@@ -84,7 +85,8 @@ namespace RustToDust.Core
         private readonly List<int>[] _cellBrushIndices = new List<int>[AccelCellCount];
         private readonly float[] _cellMaxHeight = new float[AccelCellCount];
         private readonly float[] _cellBaseMaxHeight = new float[AccelCellCount];
-        private readonly Queue<int> _dynamicDecalSlots = new();
+        private readonly Queue<int> _trackDecalSlots = new();
+        private readonly Queue<int> _scorchDecalSlots = new();
         private float[]? _heightmap;
         private ushort[]? _sharedU16Heights;
         private float _baseMinY;
@@ -929,13 +931,13 @@ namespace RustToDust.Core
                 RotationRad: -yaw + MathF.PI * 0.5f,
                 RadiusX: Math.Clamp(length * 0.5f, 0.8f, 6f),
                 RadiusZ: Math.Clamp(width * 0.5f, 0.5f, 4f),
-                HeightDelta: -0.04f,
+                HeightDelta: -0.11f,
                 Roughness: 0.95f,
                 Metallic: 0.02f,
-                AlbedoR: 0.42f,
-                AlbedoG: 0.29f,
-                AlbedoB: 0.18f,
-                Dynamic: true));
+                AlbedoR: 0.40f,
+                AlbedoG: 0.27f,
+                AlbedoB: 0.16f,
+                Dynamic: true), _trackDecalSlots, MaxTrackDecals);
         }
 
         public void StampScorch(float x, float z, float radius)
@@ -955,7 +957,7 @@ namespace RustToDust.Core
                 AlbedoR: 0.14f,
                 AlbedoG: 0.11f,
                 AlbedoB: 0.10f,
-                Dynamic: true));
+                Dynamic: true), _scorchDecalSlots, MaxScorchDecals);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
@@ -1900,7 +1902,8 @@ namespace RustToDust.Core
 
             _brushes.Clear();
             _brushPrecomps.Clear();
-            _dynamicDecalSlots.Clear();
+            _trackDecalSlots.Clear();
+            _scorchDecalSlots.Clear();
             CombatScarCount = 0;
             for (int tz = 0; tz < TileGridCount; tz++)
             {
@@ -2318,18 +2321,18 @@ namespace RustToDust.Core
             return brush;
         }
 
-        private TerrainBrush SetDynamicDecal(TerrainBrush template)
+        private TerrainBrush SetDynamicDecal(TerrainBrush template, Queue<int> decalSlots, int maxDecals)
         {
             var brush = template with { Id = _nextBrushId++ };
-            if (_dynamicDecalSlots.Count >= MaxDynamicDecals)
+            if (decalSlots.Count >= maxDecals)
             {
-                int slot = _dynamicDecalSlots.Dequeue();
+                int slot = decalSlots.Dequeue();
                 var prev = _brushes[slot];
                 UnregisterBrushFromTiles(slot, in prev);
                 _brushes[slot] = brush;
                 _brushPrecomps[slot] = BrushPrecomp.From(in brush);
                 RegisterBrushInTiles(slot, in brush, incrementTileVersion: true);
-                _dynamicDecalSlots.Enqueue(slot);
+                decalSlots.Enqueue(slot);
                 return brush;
             }
 
@@ -2337,7 +2340,7 @@ namespace RustToDust.Core
             _brushes.Add(brush);
             _brushPrecomps.Add(BrushPrecomp.From(in brush));
             RegisterBrushInTiles(index, in brush, incrementTileVersion: true);
-            _dynamicDecalSlots.Enqueue(index);
+            decalSlots.Enqueue(index);
             CombatScarCount++;
             return brush;
         }
@@ -2554,7 +2557,7 @@ namespace RustToDust.Core
                 StructuralVersion++;
             }
 
-            if (brush.Kind != TerrainBrushKind.Scorch)
+            if (isStructural)
             {
                 var precomp = _brushPrecomps[index];
                 GetBrushAccelBounds(in brush, out int minCx, out int maxCx, out int minCz, out int maxCz);
@@ -2607,7 +2610,7 @@ namespace RustToDust.Core
                 StructuralVersion++;
             }
 
-            if (brush.Kind != TerrainBrushKind.Scorch)
+            if (isStructural)
             {
                 GetBrushAccelBounds(in brush, out int minCx, out int maxCx, out int minCz, out int maxCz);
                 for (int cz = minCz; cz <= maxCz; cz++)

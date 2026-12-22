@@ -80,6 +80,10 @@ namespace RustToDust.Net
         private readonly CosmeticAuthCredentials? _authCredentials;
         private readonly List<BufferedInput> _unackedInputs = new(MaxUnackedInputs);
         private readonly bool[] _contenderVisible = new bool[MatchState.ContenderCount];
+        private readonly float[] _clientTrackDistAccum = new float[MatchState.ContenderCount];
+        private readonly float[] _clientTrackPrevX = new float[MatchState.ContenderCount];
+        private readonly float[] _clientTrackPrevZ = new float[MatchState.ContenderCount];
+        private readonly bool[] _clientTrackHasPrev = new bool[MatchState.ContenderCount];
         private readonly bool[] _spectatorVisible = new bool[SpectatorRing.DefaultSpectatorCount];
         private readonly uint[] _lastCombatSpecSeenSeq = new uint[SpectatorRing.DefaultSpectatorCount];
         private readonly List<PoseSample>[] _contenderTimeline = new List<PoseSample>[MatchState.ContenderCount];
@@ -535,6 +539,61 @@ namespace RustToDust.Net
                                 _remoteDrones[i].VisualErrPos = Vector3.Zero;
                             }
                         }
+                    }
+                }
+            }
+
+            if (_joined && !_awaitingLoadBarrier && _viewState.MapKind == ArenaMapKind.Desert && _viewState.Phase == MatchPhase.Active)
+            {
+                StampClientDesertTracks(physicsAlpha);
+            }
+        }
+
+        private void StampClientDesertTracks(float physicsAlpha)
+        {
+            int count = Math.Min(_viewState.Contenders.Count, MatchState.ContenderCount);
+            for (int i = 0; i < count; i++)
+            {
+                var c = _viewState.Contenders[i];
+                if (!c.IsGroundedActive || (i != _localContenderId && !IsContenderVisible(i)))
+                {
+                    _clientTrackHasPrev[i] = false;
+                    _clientTrackDistAccum[i] = 0f;
+                    continue;
+                }
+
+                var (pos, rot, vel) = GetInterpolatedContenderPose(i, physicsAlpha);
+                if (!_clientTrackHasPrev[i])
+                {
+                    _clientTrackPrevX[i] = pos.X;
+                    _clientTrackPrevZ[i] = pos.Z;
+                    _clientTrackHasPrev[i] = true;
+                    continue;
+                }
+
+                float dx = pos.X - _clientTrackPrevX[i];
+                float dz = pos.Z - _clientTrackPrevZ[i];
+                _clientTrackPrevX[i] = pos.X;
+                _clientTrackPrevZ[i] = pos.Z;
+
+                float stepDist = MathF.Sqrt(dx * dx + dz * dz);
+                if (stepDist > 20.0f)
+                {
+                    _clientTrackDistAccum[i] = 0f;
+                    continue;
+                }
+
+                float horizSpeed = MathF.Sqrt(vel.X * vel.X + vel.Z * vel.Z);
+                float groundY = _viewState.Terrain.SampleHeight(pos.X, pos.Z);
+                if (horizSpeed > 2.0f && !c.TouchdownOnRoof && pos.Y - MatchRules.GetRideHeight(c.Grid.Spec) <= groundY + 0.65f)
+                {
+                    _clientTrackDistAccum[i] += stepDist;
+                    if (_clientTrackDistAccum[i] >= 2.2f)
+                    {
+                        _clientTrackDistAccum[i] = 0f;
+                        var fwd = Vector3.Transform(Vector3.UnitZ, NormalizeQuat(rot));
+                        float yaw = MathF.Atan2(fwd.X, fwd.Z);
+                        _viewState.Terrain.StampTrack(pos.X, pos.Z, yaw, MathF.Max(2.6f, c.Grid.Spec.HalfWidth * 2.1f), 3.4f);
                     }
                 }
             }
@@ -1533,6 +1592,10 @@ namespace RustToDust.Net
             _predErrorPos = Vector3.Zero;
             _predErrorRot = Quaternion.Identity;
             Array.Clear(_lastCombatSpecSeenSeq);
+            Array.Clear(_clientTrackDistAccum);
+            Array.Clear(_clientTrackPrevX);
+            Array.Clear(_clientTrackPrevZ);
+            Array.Clear(_clientTrackHasPrev);
 
             byte initSquadSize = (byte)Math.Clamp((int)dto.SquadSize, 1, 4);
             _viewState = new MatchState(dto.Seed, (ArenaMapKind)dto.MapKind, skipInitialDrop: true, squadSize: initSquadSize, enableCameraDrones: false, buildNavigation: false)
@@ -2483,6 +2546,11 @@ namespace RustToDust.Net
                 _predErrorPos = Vector3.Zero;
                 _predErrorRot = Quaternion.Identity;
                 _pendingChassisSwapSnap = false;
+                if ((uint)_localContenderId < (uint)_clientTrackHasPrev.Length)
+                {
+                    _clientTrackHasPrev[_localContenderId] = false;
+                    _clientTrackDistAccum[_localContenderId] = 0f;
+                }
                 local.SnapPreviousPose();
                 if (local.IsInDropPod && FindActivePodForContender(local.Id) is { } lp)
                 {
@@ -2541,6 +2609,8 @@ namespace RustToDust.Net
                     _contenderTimeline[i].Clear();
                     _contenderWalkerTimelines.Remove(i);
                     _viewState.OrbitalDrop.CancelContenderPod(i, emitEvent: false);
+                    _clientTrackHasPrev[i] = false;
+                    _clientTrackDistAccum[i] = 0f;
                 }
             }
 
@@ -2633,6 +2703,8 @@ namespace RustToDust.Net
                 {
                     _contenderTimeline[nc.SlotId].Clear();
                     _contenderWalkerTimelines.Remove(nc.SlotId);
+                    _clientTrackHasPrev[nc.SlotId] = false;
+                    _clientTrackDistAccum[nc.SlotId] = 0f;
                 }
                 PushPoseSample(_contenderTimeline[nc.SlotId], pkt.SimTime, nc.Pos, nc.Rot, nc.Vel);
             }

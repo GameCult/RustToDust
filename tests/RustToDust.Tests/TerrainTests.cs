@@ -1,8 +1,11 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Net;
 using System.Numerics;
+using System.Threading;
 using RustToDust.Core;
+using RustToDust.Net;
 using RustToDust.Ymir;
 using Xunit;
 using Xunit.Abstractions;
@@ -141,19 +144,132 @@ namespace RustToDust.Tests
         }
 
         [Fact]
-        public void StampTrack_BoundsDynamicDecalCount()
+        public void StampTrack_Persists4096TracksWithoutEvictingScorches()
         {
+            Assert.Equal(4096, TerrainField.MaxTrackDecals);
+            Assert.Equal(512, TerrainField.MaxScorchDecals);
+
             var terrain = TerrainField.Generate(7UL, Array.Empty<ArenaBoxSpec>());
             int initialCount = terrain.Brushes.Count;
 
-            for (int i = 0; i < TerrainField.MaxDynamicDecals + 40; i++)
+            // Stamp 10 scorch decals first
+            for (int s = 0; s < 10; s++)
             {
-                float x = -80f + (i % 40) * 4f;
-                float z = -80f + (i / 40) * 8f;
-                terrain.StampTrack(x, z, yaw: 0.4f, width: 1.6f, length: 2.5f);
+                terrain.StampScorch(-300f + s * 20f, -300f, radius: 3.5f);
+            }
+            int firstScorchId = terrain.Brushes[initialCount].Id;
+
+            // Stamp 500 tracks — none should evict the first track or any scorch decal
+            terrain.StampTrack(-200f, -200f, yaw: 0.4f, width: 2.2f, length: 3.2f);
+            int firstTrackId = terrain.Brushes[initialCount + 10].Id;
+            for (int i = 1; i < 500; i++)
+            {
+                float x = -180f + (i % 40) * 4f;
+                float z = -180f + (i / 40) * 8f;
+                terrain.StampTrack(x, z, yaw: 0.4f, width: 2.2f, length: 3.2f);
             }
 
-            Assert.Equal(initialCount + TerrainField.MaxDynamicDecals, terrain.Brushes.Count);
+            Assert.Equal(initialCount + 10 + 500, terrain.Brushes.Count);
+            Assert.Equal(firstScorchId, terrain.Brushes[initialCount].Id);
+            Assert.Equal(firstTrackId, terrain.Brushes[initialCount + 10].Id);
+
+            // Exceed 4096 tracks — tracks bound at MaxTrackDecals (4096) and never evict Scorch decals
+            for (int i = 500; i < TerrainField.MaxTrackDecals + 40; i++)
+            {
+                float x = -400f + (i % 64) * 5f;
+                float z = -400f + (i / 64) * 5f;
+                terrain.StampTrack(x, z, yaw: 0.4f, width: 2.2f, length: 3.2f);
+            }
+
+            Assert.Equal(initialCount + 10 + TerrainField.MaxTrackDecals, terrain.Brushes.Count);
+            int scorchCount = 0;
+            int trackCount = 0;
+            for (int i = initialCount; i < terrain.Brushes.Count; i++)
+            {
+                if (terrain.Brushes[i].Kind == TerrainBrushKind.Scorch) scorchCount++;
+                else if (terrain.Brushes[i].Kind == TerrainBrushKind.Track) trackCount++;
+            }
+            Assert.Equal(10, scorchCount);
+            Assert.Equal(TerrainField.MaxTrackDecals, trackCount);
+            Assert.Equal(firstScorchId, terrain.Brushes[initialCount].Id);
+        }
+
+        [Fact]
+        public void StampTrack_DoesNotMutatePhysicsSampleHeightOrTileExtract()
+        {
+            // 1. Desert procedural mode: SampleHeight and structural versions must be bit-identical
+            var desert = TerrainField.Generate(42UL, Array.Empty<ArenaBoxSpec>());
+            desert.MapWorldToTile(-96f, -96f, out int dtx, out int dtz);
+            int beforeDesertStructVer = desert.StructuralVersion;
+            int beforeDesertTileStructVer = desert.StructuralTileVersions[dtx, dtz];
+            int beforeDesertTileVisVer = desert.VisualTileVersions[dtx, dtz];
+
+            var samplePoints = new (float X, float Z)[25];
+            var beforeDesertHeights = new float[25];
+            int idx = 0;
+            for (int oz = -2; oz <= 2; oz++)
+            {
+                for (int ox = -2; ox <= 2; ox++)
+                {
+                    float px = -96f + ox * 0.6f;
+                    float pz = -96f + oz * 0.6f;
+                    samplePoints[idx] = (px, pz);
+                    beforeDesertHeights[idx] = desert.SampleHeight(px, pz);
+                    idx++;
+                }
+            }
+
+            for (int k = 0; k < 16; k++)
+            {
+                desert.StampTrack(-96f + (k % 4) * 0.4f, -96f, yaw: k * 0.1f, width: 2.6f, length: 3.4f);
+            }
+
+            Assert.Equal(beforeDesertStructVer, desert.StructuralVersion);
+            Assert.Equal(beforeDesertTileStructVer, desert.StructuralTileVersions[dtx, dtz]);
+            Assert.False(desert.HasDynamicStructuralBrushes(dtx, dtz));
+            Assert.Equal(beforeDesertTileVisVer + 16, desert.VisualTileVersions[dtx, dtz]);
+            for (int i = 0; i < samplePoints.Length; i++)
+            {
+                Assert.Equal(beforeDesertHeights[i], desert.SampleHeight(samplePoints[i].X, samplePoints[i].Z));
+            }
+
+            // 2. Heightmap mode: both SampleHeight and ExtractTilePhysicsHeights must be bit-identical
+            const float sizeM = 1536f;
+            const int res = 385;
+            var heights = new float[res * res];
+            for (int iz = 0; iz < res; iz++)
+            {
+                for (int ix = 0; ix < res; ix++)
+                {
+                    heights[iz * res + ix] = MathF.Sin(ix * 0.08f) * 2.5f + MathF.Cos(iz * 0.06f) * 1.8f;
+                }
+            }
+            var hm = TerrainField.LoadHeightmap(sizeM, res, heights, minY: -20f, maxY: 20f);
+            hm.MapWorldToTile(0f, 0f, out int htx, out int htz);
+            int side = hm.PhysicsTileResolution;
+            var beforeTile = new float[side * side];
+            hm.ExtractTilePhysicsHeights(htx, htz, beforeTile, out float beforeMin, out float beforeMax);
+
+            var beforeHmSamples = new float[samplePoints.Length];
+            for (int i = 0; i < samplePoints.Length; i++)
+            {
+                beforeHmSamples[i] = hm.SampleHeight(samplePoints[i].X + 96f, samplePoints[i].Z + 96f);
+            }
+
+            for (int k = 0; k < 16; k++)
+            {
+                hm.StampTrack((k % 4) * 0.4f, 0f, yaw: k * 0.1f, width: 2.6f, length: 3.4f);
+            }
+
+            var afterTile = new float[side * side];
+            hm.ExtractTilePhysicsHeights(htx, htz, afterTile, out float afterMin, out float afterMax);
+            Assert.Equal(beforeMin, afterMin);
+            Assert.Equal(beforeMax, afterMax);
+            Assert.Equal(beforeTile, afterTile);
+            for (int i = 0; i < samplePoints.Length; i++)
+            {
+                Assert.Equal(beforeHmSamples[i], hm.SampleHeight(samplePoints[i].X + 96f, samplePoints[i].Z + 96f));
+            }
         }
 
         [Fact]
@@ -984,6 +1100,61 @@ namespace RustToDust.Tests
             _output.WriteLine($"Sion(7,7) ExtractTilePhysicsHeights: cold={swCold.Elapsed.TotalMilliseconds:F2}ms, scarred={swScarred.Elapsed.TotalMilliseconds:F2}ms, cleared={swCleared.Elapsed.TotalMilliseconds:F2}ms, maxDiff={maxDiff:E2}");
             Assert.True(swScarred.Elapsed.TotalMilliseconds < 10.0,
                 $"Scarred ExtractTilePhysicsHeights(7,7) exceeded 10ms CI budget: {swScarred.Elapsed.TotalMilliseconds:F2}ms");
+        }
+
+        [Fact]
+        public void RemoteArenaSession_DesertDriving_StampsClientSandTracksWithZeroWireEvents()
+        {
+            using var host = new ServerMatchHost(IPAddress.Loopback, 0, seed: 42, ArenaMapKind.Desert, maxHumans: 4, autoRestartSec: 0, loadBarrierTimeoutMs: 0);
+            var ep = new IPEndPoint(IPAddress.Loopback, host.BoundPort);
+            using var client = new RemoteArenaSession(ep, host.LocalPeerId, "TrailTester");
+
+            long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            int deadline = Environment.TickCount + 3000;
+            while (!client.IsJoined && Environment.TickCount < deadline)
+            {
+                nowMs += 16;
+                host.StepOnce(nowMs);
+                client.PumpNetwork(nowMs);
+                Thread.Sleep(2);
+            }
+            Assert.True(client.IsJoined, "RemoteArenaSession must join Desert host");
+            client.NotifyClientMapLoaded();
+
+            int slot = client.LocalContenderId;
+            host.Session.SetContenderPose(slot, 0f, 0f, 0f);
+            for (int w = 0; w < 10; w++)
+            {
+                nowMs += 16;
+                host.StepOnce(nowMs);
+                client.BeginRenderFrame(1.0 / 60.0, 1f);
+            }
+
+            int initialClientBrushes = client.ViewState.Terrain.Brushes.Count;
+            for (int t = 0; t < 120; t++)
+            {
+                client.SubmitLocalInput(new PlayerInput(
+                    Throttle: 1f,
+                    Steer: 0f,
+                    AimWorldX: client.LocalContender.X,
+                    AimWorldZ: client.LocalContender.Z + 30f,
+                    Fire: false,
+                    InteractPickup: false,
+                    Brake: false), isPhysicsTick: true);
+                nowMs += 16;
+                host.StepOnce(nowMs);
+                client.BeginRenderFrame(1.0 / 60.0, 1f);
+            }
+
+            int trackBrushes = 0;
+            for (int i = initialClientBrushes; i < client.ViewState.Terrain.Brushes.Count; i++)
+            {
+                if (client.ViewState.Terrain.Brushes[i].Kind == TerrainBrushKind.Track)
+                {
+                    trackBrushes++;
+                }
+            }
+            Assert.True(trackBrushes >= 4, $"Expected Desert client to locally stamp >= 4 sand tracks while driving, got {trackBrushes}");
         }
     }
 }

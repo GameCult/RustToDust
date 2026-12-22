@@ -5041,7 +5041,7 @@ namespace RustToDust.Ymir
                     if (_trackDistAccum[i] >= 2.2f)
                     {
                         _trackDistAccum[i] = 0f;
-                        State.Terrain.StampTrack(c.X, c.Z, c.Yaw, c.Grid.Spec.HalfWidth * 1.4f, 2.5f);
+                        State.Terrain.StampTrack(c.X, c.Z, c.Yaw, MathF.Max(2.6f, c.Grid.Spec.HalfWidth * 2.1f), 3.4f);
                     }
                 }
             }
