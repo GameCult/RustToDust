@@ -141,6 +141,12 @@ public static class ClientCameraRigMath
             // (both upward and downward pitch, at any hull yaw) so the center reticle ray never clips the hull.
             float chassisTopY = input.ContenderPos.Y + clampedHalfHeight + gearTopOffset;
             float baseHeadroom = Math.Clamp(clampedHalfHeight * 0.22f + 0.90f, 1.10f, 2.40f);
+            if (input.IsVtol)
+            {
+                // VTOL chase uses centered symmetry (right offset == 0); raise camera slightly above the
+                // fuselage/rotor plane so shallow-to-moderate downward gun runs aren't occluded by the hull.
+                baseHeadroom += Math.Clamp(clampedHalfHeight * 0.85f + 0.25f, 0.95f, 1.45f);
+            }
             float absPitchRad = Math.Clamp(MathF.Abs(state.CameraPitchRad), 0f, MathF.PI * 0.25f);
             float horizHullExtent = MathF.Sqrt(clampedHalfWidth * clampedHalfWidth + clampedHalfLength * clampedHalfLength);
             float maxPitchClearance = MathF.Max(4.0f, clampedHalfHeight * 1.4f);

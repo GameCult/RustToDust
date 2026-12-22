@@ -100,8 +100,8 @@ namespace RustToDust.Core
             TerminalSpeed: 82.0f,
             NominalRetroAccel: 160.0f,
             TargetTouchdownSpeed: 2.1f,
-            SteerAccel: mapKind == ArenaMapKind.Sion ? 168.0f : 155.0f,
-            FreefallHorizDrag: 1.0f,
+            SteerAccel: 135.0f,
+            FreefallHorizDrag: 3.0f,
             BurnHorizDrag: 4.5f,
             PodFootRadius: 1.65f,
             SafetyMarginM: 4.0f);
@@ -193,6 +193,7 @@ namespace RustToDust.Core
 
     public static class OrbitalDropKinematics
     {
+        public const float MaxContenderHorizontalSpeedMps = 45.0f;
         private const float MaxRetroAccel = 380f;
         private const float HighAltitudeOpenAirAglM = 140.0f;
         private const float WallObstacleClearanceM = 1.5f;
@@ -241,7 +242,22 @@ namespace RustToDust.Core
 
             float vxNext = pod.VelX + (wish.X * preset.SteerAccel - pod.VelX * preset.FreefallHorizDrag) * dt;
             float vzNext = pod.VelZ + (wish.Y * preset.SteerAccel - pod.VelZ * preset.FreefallHorizDrag) * dt;
+            if (pod.PodKind == OrbitalPodKind.Contender)
+            {
+                (vxNext, vzNext) = ClampHorizontalSpeed(vxNext, vzNext, MaxContenderHorizontalSpeedMps);
+            }
             return (vxNext, vzNext);
+        }
+
+        internal static (float Vx, float Vz) ClampHorizontalSpeed(float vx, float vz, float maxSpeed)
+        {
+            float speedSq = vx * vx + vz * vz;
+            if (speedSq <= maxSpeed * maxSpeed || speedSq <= 1e-8f)
+            {
+                return (vx, vz);
+            }
+            float scale = maxSpeed / MathF.Sqrt(speedSq);
+            return (vx * scale, vz * scale);
         }
 
         public static bool StepPod(
@@ -364,6 +380,11 @@ namespace RustToDust.Core
                     vxNext = (dx / dist) * pullSpeed;
                     vzNext = (dz / dist) * pullSpeed;
                 }
+            }
+
+            if (pod.PodKind == OrbitalPodKind.Contender)
+            {
+                (vxNext, vzNext) = ClampHorizontalSpeed(vxNext, vzNext, MaxContenderHorizontalSpeedMps);
             }
 
             float targetX = Math.Clamp(pod.X + vxNext * dt, -maxBound, maxBound);

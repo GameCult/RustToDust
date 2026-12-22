@@ -956,6 +956,16 @@ namespace RustToDust.Core
             return 1.0f;
         }
 
+        public const float JackalMaxReverseSpeedMps = 11.5f;
+
+        public static float GetGroundReverseMaxSpeed(ChassisSpec spec, float forwardMaxSpeed)
+        {
+            float clampedForward = MathF.Max(0.5f, forwardMaxSpeed);
+            return string.Equals(spec.Id, "jackal", StringComparison.OrdinalIgnoreCase)
+                ? MathF.Min(clampedForward, JackalMaxReverseSpeedMps)
+                : clampedForward;
+        }
+
         public static float ComputeWheeledTargetYawRate(
             ChassisSpec spec,
             float signedForwardSpeed,
@@ -971,13 +981,20 @@ namespace RustToDust.Core
             }
 
             float clampedSteer = Math.Clamp(steerCmd, -1f, 1f);
-            float delta = clampedSteer * GetWheeledMaxSteerRad(spec);
+            // Smooth high-speed steering damping above 18 m/s so dune runs stay progressive.
+            float highSpeedSteerScale = absSpeed > 18f
+                ? Math.Clamp(1f - ((absSpeed - 18f) / 18f) * 0.45f, 0.55f, 1f)
+                : 1f;
+            float highSpeedYawCapScale = absSpeed > 18f
+                ? Math.Clamp(1f - ((absSpeed - 18f) / 18f) * 0.30f, 0.70f, 1f)
+                : 1f;
+            float delta = clampedSteer * highSpeedSteerScale * GetWheeledMaxSteerRad(spec);
             float wheelbase = GetWheeledWheelbaseM(spec);
             float omegaKin = -(signedForwardSpeed / wheelbase) * MathF.Tan(delta) * speedGate;
 
             float clampedGrip = Math.Clamp(gripScale, 0.35f, 1f);
             float maxLatAccel = Math.Clamp(14f + effectiveTurnRate * 2.5f, 18f, 30f) * clampedGrip;
-            float omegaGrip = MathF.Min(effectiveTurnRate, maxLatAccel / MathF.Max(absSpeed, 0.5f));
+            float omegaGrip = MathF.Min(effectiveTurnRate, maxLatAccel / MathF.Max(absSpeed, 0.5f)) * highSpeedYawCapScale;
             return Math.Clamp(omegaKin, -omegaGrip, omegaGrip);
         }
 
