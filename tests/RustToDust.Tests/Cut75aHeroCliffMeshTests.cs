@@ -1,7 +1,10 @@
 using System;
+using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.IO;
+using System.IO.Compression;
 using System.Numerics;
+using System.Text;
 using RustToDust.Core;
 using Xunit;
 
@@ -151,6 +154,131 @@ namespace RustToDust.Tests
                 }
             }
             Assert.True(boundaryEdgeChecked > 100, "Expected > 100 outer boundary edges");
+
+            // Decode 1560x1300 R8 tuck mask PNG and verify ZERO non-zero mask pixels touch any borderFade == 0 outer vertex
+            (int maskW, int maskH, byte[] maskPixels) = DecodeGray8Png(File.ReadAllBytes(maskPath));
+            Assert.Equal(1560, maskW);
+            Assert.Equal(1300, maskH);
+
+            int maskZeroCount = 0;
+            int maskFullCount = 0;
+            for (int i = 0; i < maskPixels.Length; i++)
+            {
+                if (maskPixels[i] == 0) maskZeroCount++;
+                else if (maskPixels[i] == 255) maskFullCount++;
+            }
+            Assert.True(maskZeroCount > 0 && maskFullCount > 0,
+                $"Expected both 0 and 255 pixels in cliff mask PNG (zero={maskZeroCount}, full={maskFullCount})");
+
+            int checkedZeroFadeVerts = 0;
+            for (int i = 0; i < mesh.VertexCount; i++)
+            {
+                if (borderFade[i] != 0) continue;
+                checkedZeroFadeVerts++;
+                Vector3 p = positions[i];
+                int vc = (int)MathF.Round(p.X * 2f);
+                int vr = (int)MathF.Round((p.Z + 750f) * 2f);
+                for (int dr = -1; dr <= 0; dr++)
+                {
+                    int r = vr + dr;
+                    if (r < 0 || r >= maskH) continue;
+                    for (int dc = -1; dc <= 0; dc++)
+                    {
+                        int c = vc + dc;
+                        if (c < 0 || c >= maskW) continue;
+                        byte mv = maskPixels[r * maskW + c];
+                        Assert.True(mv == 0,
+                            $"Mask pixel ({c},{r}) touching borderFade==0 vertex {i} at ({p.X:F2},{p.Z:F2}) has non-zero tuck {mv}");
+                    }
+                }
+            }
+            Assert.True(checkedZeroFadeVerts > 1000, $"Expected > 1000 borderFade==0 vertices, checked {checkedZeroFadeVerts}");
+        }
+
+        private static (int Width, int Height, byte[] Pixels) DecodeGray8Png(byte[] png)
+        {
+            Assert.True(png.Length >= 33);
+            ReadOnlySpan<byte> sig = stackalloc byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A };
+            Assert.True(png.AsSpan(0, 8).SequenceEqual(sig), "Invalid PNG signature");
+
+            int width = 0, height = 0, bitDepth = 0, colorType = 0;
+            using var idat = new MemoryStream();
+            int pos = 8;
+            while (pos + 12 <= png.Length)
+            {
+                int chunkLen = (int)BinaryPrimitives.ReadUInt32BigEndian(png.AsSpan(pos, 4));
+                string type = Encoding.ASCII.GetString(png, pos + 4, 4);
+                int dataStart = pos + 8;
+                if (type == "IHDR")
+                {
+                    width = (int)BinaryPrimitives.ReadUInt32BigEndian(png.AsSpan(dataStart, 4));
+                    height = (int)BinaryPrimitives.ReadUInt32BigEndian(png.AsSpan(dataStart + 4, 4));
+                    bitDepth = png[dataStart + 8];
+                    colorType = png[dataStart + 9];
+                }
+                else if (type == "IDAT")
+                {
+                    idat.Write(png, dataStart, chunkLen);
+                }
+                else if (type == "IEND")
+                {
+                    break;
+                }
+                pos = dataStart + chunkLen + 4;
+            }
+
+            Assert.Equal(8, bitDepth);
+            Assert.Equal(0, colorType);
+
+            byte[] raw = new byte[height * (width + 1)];
+            idat.Position = 0;
+            using (var zs = new ZLibStream(idat, CompressionMode.Decompress))
+            {
+                int totalRead = 0;
+                while (totalRead < raw.Length)
+                {
+                    int n = zs.Read(raw, totalRead, raw.Length - totalRead);
+                    if (n <= 0) break;
+                    totalRead += n;
+                }
+                Assert.Equal(raw.Length, totalRead);
+            }
+
+            byte[] pixels = new byte[height * width];
+            for (int y = 0; y < height; y++)
+            {
+                int srcOff = y * (width + 1);
+                byte filter = raw[srcOff];
+                int dstOff = y * width;
+                for (int x = 0; x < width; x++)
+                {
+                    byte v = raw[srcOff + 1 + x];
+                    byte a = x >= 1 ? pixels[dstOff + x - 1] : (byte)0;
+                    byte b = y > 0 ? pixels[dstOff - width + x] : (byte)0;
+                    byte c = (x >= 1 && y > 0) ? pixels[dstOff - width + x - 1] : (byte)0;
+                    pixels[dstOff + x] = filter switch
+                    {
+                        0 => v,
+                        1 => (byte)(v + a),
+                        2 => (byte)(v + b),
+                        3 => (byte)(v + ((a + b) >> 1)),
+                        4 => (byte)(v + Paeth(a, b, c)),
+                        _ => throw new InvalidDataException($"Unsupported PNG filter {filter}"),
+                    };
+                }
+            }
+
+            return (width, height, pixels);
+        }
+
+        private static byte Paeth(byte a, byte b, byte c)
+        {
+            int p = a + b - c;
+            int pa = Math.Abs(p - a);
+            int pb = Math.Abs(p - b);
+            int pc = Math.Abs(p - c);
+            if (pa <= pb && pa <= pc) return a;
+            return pb <= pc ? b : c;
         }
 
         [Fact]

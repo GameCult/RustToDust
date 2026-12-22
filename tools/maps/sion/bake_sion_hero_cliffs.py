@@ -131,7 +131,7 @@ def _compute_combined_normals(
 def _bake_vertex_masks(
     hm: np.ndarray,
     sm_f: np.ndarray,
-    pruned_cells: np.ndarray,
+    vert_interior: np.ndarray,
     vr: np.ndarray,
     vc: np.ndarray,
     vx: np.ndarray,
@@ -170,13 +170,6 @@ def _bake_vertex_masks(
     cavity_ao = np.clip(1.0 - np.maximum(dep, 0.0) / 4.5, 0.15, 1.0)
 
     # B: borderFade (0 on any outer boundary vertex, linear ramp to 1.0 at >= 2.0 m strictly interior)
-    vert_interior = np.zeros((BOX_H + 1, BOX_W + 1), dtype=bool)
-    vert_interior[1:BOX_H, 1:BOX_W] = (
-        pruned_cells[:-1, :-1]
-        & pruned_cells[:-1, 1:]
-        & pruned_cells[1:, :-1]
-        & pruned_cells[1:, 1:]
-    )
     d_vert_px = ndimage.distance_transform_edt(vert_interior)
     fade_cells = BORDER_FADE_M / CELL_SIZE_M
     border_fade = np.clip(d_vert_px[vr, vc] / fade_cells, 0.0, 1.0)
@@ -580,9 +573,16 @@ def bake_hero_cliffs(sion_dir: Path, zlib_level: int = 6) -> dict:
     t1_a = np.where(use_b_a[:, None], np.stack([i10, i01, i11], axis=1), np.stack([i00, i11, i10], axis=1))
     comb_tris = np.concatenate([t0_a, t1_a], axis=0)
 
+    vert_interior = np.zeros((BOX_H + 1, BOX_W + 1), dtype=bool)
+    vert_interior[1:BOX_H, 1:BOX_W] = (
+        pruned[:-1, :-1]
+        & pruned[:-1, 1:]
+        & pruned[1:, :-1]
+        & pruned[1:, 1:]
+    )
     comb_vn = _compute_combined_normals(comb_pos, comb_tris)
     comb_rgba, mask_stats = _bake_vertex_masks(
-        hm, sm_f, pruned, vr_a, vc_a, vx_a, vy_a, vz_a, comb_vn, ix0, iz0, size_meters
+        hm, sm_f, vert_interior, vr_a, vc_a, vx_a, vy_a, vz_a, comb_vn, ix0, iz0, size_meters
     )
 
     # Split into Tourbillon (north) & Valere (south) along saddle Z = -395 m
@@ -667,9 +667,15 @@ def bake_hero_cliffs(sion_dir: Path, zlib_level: int = 6) -> dict:
     rclf_path = sion_dir / "valere_tourbillon_cliffs.rclf"
     rclf_path.write_bytes(rclf_bytes)
 
-    # Bake 1560x1300 R8 terrain tuck mask
-    edt_cells = ndimage.distance_transform_edt(pruned)
-    mask_f = np.where(pruned, np.clip(edt_cells / (BORDER_FADE_M / CELL_SIZE_M), 0.0, 1.0), 0.0)
+    # Bake 1560x1300 R8 terrain tuck mask: zero on every cell touching a borderFade == 0 outer vertex
+    cell_interior = (
+        vert_interior[:-1, :-1]
+        & vert_interior[:-1, 1:]
+        & vert_interior[1:, :-1]
+        & vert_interior[1:, 1:]
+    )
+    edt_cells = ndimage.distance_transform_edt(cell_interior)
+    mask_f = np.clip(edt_cells / (BORDER_FADE_M / CELL_SIZE_M), 0.0, 1.0)
     mask_u8 = np.clip(np.round(mask_f * 255.0), 0, 255).astype(np.uint8)
     mask_png = imagecodecs.png_encode(mask_u8, level=9)
     mask_path = sion_dir / "valere_tourbillon_cliff_mask.png"
