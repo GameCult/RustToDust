@@ -4,13 +4,16 @@ Cut 75c: Valere & Tourbillon Raw LiDAR Screened Poisson Hero Cliff Mesh Baker.
 
 Reconstructs a true 3D watertight Screened Poisson surface directly from the raw
 swissSURFACE3D Class-2 LiDAR point cloud (`indexed_pts_v1/*.npz`, `c2_xyz`),
-orients point normals strictly outward against the 0.5 m DEM gradient, prunes
-Poisson ballooning via 3D nearest-neighbor distance & active cliff mask,
-adaptively decimates via quadric edge collapse, stitches outer rims seamlessly
-to `heightmap_05m.u16z` (`borderFade == 0`), parameterizes clean contour
-arc-length UVs (v = y locked, u periodic modulo 4.2 m across +X east seam),
-bakes per-vertex R8G8B8A8Unorm masks (moss/ledge, 3D cavity AO, borderFade,
-8-azimuth sky openness), and writes:
+filters isolated vertical spike outliers, orients point normals strictly outward
+against the 0.5 m DEM gradient, prunes Poisson ballooning (dist <= 2.0 m) while
+preserving real 3D overhangs, enforces manifold edge incidence (<= 2), welds
+micro-slits & caps small pinholes, adaptively decimates via quadric edge collapse,
+stitches outer rims cleanly onto `heightmap_05m.u16z` (`borderFade == 0`),
+parameterizes clean contour arc-length UVs (v = y locked, u periodic modulo
+4.2 m across +X east seam) with zero orphan vertices, bakes per-vertex
+R8G8B8A8Unorm masks (moss/ledge, 3D cavity AO, borderFade, 8-azimuth sky
+openness), bakes an exact-triangle-coverage + boundary-cleared R8 tuck mask PNG,
+and writes:
   1. `assets/maps/sion/valere_tourbillon_cliffs.rclf`
   2. `assets/maps/sion/valere_tourbillon_cliff_mask.png`
 """
@@ -50,8 +53,10 @@ MASK_COLLAR_M = 10.0
 SADDLE_OVERLAP_M = 15.0
 SADDLE_SPLIT_Z_M = -395.0
 MIN_ISLAND_CELLS = 48
-MAX_POISSON_DIST_M = 8.0
-STITCH_MAX_DY_M = 2.5
+MIN_COMPONENT_TRIS = 32
+MAX_POISSON_DIST_M = 2.0
+MAX_CLIFF_SHADOW_DIST_M = 6.5
+STITCH_MAX_DY_M = 3.0
 BORDER_FADE_M = 2.0
 UV_WORLD_SCALE_M = 4.2
 MAX_DISP_M = 0.40
@@ -114,8 +119,13 @@ def _bilinear_sample_rgba(img_f: np.ndarray, ux: np.ndarray, uz: np.ndarray) -> 
 def _load_c2_points(
     indexed_dir: Path,
     pruned: np.ndarray,
+    hm: np.ndarray,
+    half_extent: float,
 ) -> np.ndarray:
-    """Load raw swissSURFACE3D Class-2 LiDAR points (c2_xyz) near the active cliff mask."""
+    """
+    Load raw swissSURFACE3D Class-2 LiDAR points (c2_xyz) near the active cliff mask
+    and reject isolated vertical spike outliers (> 3.5 m above 16 XY neighbors and 3D-isolated/above DEM).
+    """
     if not indexed_dir.is_dir():
         raise FileNotFoundError(f"Indexed LiDAR directory not found: {indexed_dir}")
 
@@ -175,9 +185,26 @@ def _load_c2_points(
         raise RuntimeError(f"Found 0 Class-2 LiDAR points inside cliff mask in {indexed_dir}")
 
     all_pts = np.concatenate(chunks, axis=0)
+
+    # Filter isolated vertical spike outliers without touching genuine cliff-top rims
+    _, idx_xy = spatial.cKDTree(all_pts[:, [0, 2]]).query(all_pts[:, [0, 2]], k=17, workers=-1)
+    nbr_med_y = np.median(all_pts[idx_xy[:, 1:], 1], axis=1)
+    d3, _ = spatial.cKDTree(all_pts).query(all_pts, k=7, workers=-1)
+    d6_3d = d3[:, 6]
+    y_dem_pts = _bilinear_sample_2d(
+        hm,
+        (all_pts[:, 0] + half_extent) / CELL_SIZE_M,
+        (all_pts[:, 2] + half_extent) / CELL_SIZE_M,
+    )
+    outliers = ((all_pts[:, 1] - nbr_med_y) > 3.5) & ((d6_3d > 1.5) | (all_pts[:, 1] > y_dem_pts + 3.0))
+    n_outliers = int(outliers.sum())
+    if n_outliers > 0:
+        all_pts = all_pts[~outliers]
+
     print(
         f"[HeroCliffs] Loaded c2_xyz from {len(tile_paths)} tile(s): "
-        f"box={raw_box_count:,}, mask+{MASK_COLLAR_M:.0f}m_collar={len(all_pts):,}"
+        f"box={raw_box_count:,}, mask+{MASK_COLLAR_M:.0f}m_collar={len(all_pts) + n_outliers:,}, "
+        f"filtered_spikes={n_outliers:,}, kept={len(all_pts):,}"
     )
     return all_pts
 
@@ -197,10 +224,99 @@ def _find_boundary_vertices(num_verts: int, tris: np.ndarray) -> np.ndarray:
     return is_b
 
 
+def _drop_degenerate_and_compact(pos: np.ndarray, tris: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Drop degenerate or duplicate-vertex-set triangles and compact unreferenced vertices."""
+    if len(tris) == 0:
+        return pos[:0], tris
+    fn = np.cross(pos[tris[:, 1]] - pos[tris[:, 0]], pos[tris[:, 2]] - pos[tris[:, 0]])
+    fn_len = np.linalg.norm(fn, axis=1)
+    valid = (
+        (tris[:, 0] != tris[:, 1])
+        & (tris[:, 1] != tris[:, 2])
+        & (tris[:, 0] != tris[:, 2])
+        & (fn_len > MIN_TRI_AREA2)
+    )
+    tris = tris[valid]
+    if len(tris) == 0:
+        return pos[:0], tris
+    _, uniq_idx = np.unique(np.sort(tris, axis=1), axis=0, return_index=True)
+    if len(uniq_idx) < len(tris):
+        tris = tris[np.sort(uniq_idx)]
+    used, inv = np.unique(tris, return_inverse=True)
+    return pos[used], inv.reshape(-1, 3).astype(np.int32)
+
+
+def _remove_small_components(pos: np.ndarray, tris: np.ndarray, min_tris: int) -> tuple[np.ndarray, np.ndarray]:
+    """Drop disconnected triangle components (< min_tris) and compact."""
+    if len(tris) == 0:
+        return pos, tris
+    nv = len(pos)
+    adj: list[list[int]] = [[] for _ in range(nv)]
+    for t in tris:
+        a, b, c = int(t[0]), int(t[1]), int(t[2])
+        adj[a].extend((b, c))
+        adj[b].extend((a, c))
+        adj[c].extend((a, b))
+
+    comp = np.full(nv, -1, dtype=np.int32)
+    cid = 0
+    for s in range(nv):
+        if comp[s] >= 0 or not adj[s]:
+            continue
+        stack = [s]
+        comp[s] = cid
+        while stack:
+            u = stack.pop()
+            for w in adj[u]:
+                if comp[w] < 0:
+                    comp[w] = cid
+                    stack.append(w)
+        cid += 1
+
+    tri_comp = comp[tris[:, 0]]
+    counts = np.bincount(tri_comp, minlength=cid)
+    tris = tris[(counts >= min_tris)[tri_comp]]
+    return _drop_degenerate_and_compact(pos, tris)
+
+
+def _resolve_non_manifold_edges(pos: np.ndarray, tris: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """
+    Ensure every undirected edge has incidence <= 2 by keeping the 2 largest-area
+    triangles on any over-shared edge instead of splitting vertices into 1 cm open slits.
+    """
+    for _ in range(8):
+        e0 = np.sort(tris[:, [0, 1]], axis=1)
+        e1 = np.sort(tris[:, [1, 2]], axis=1)
+        e2 = np.sort(tris[:, [2, 0]], axis=1)
+        edges = np.concatenate([e0, e1, e2], axis=0)
+        uniq_e, inv_e, counts = np.unique(edges, axis=0, return_inverse=True, return_counts=True)
+        nm_edge_ids = np.where(counts > 2)[0]
+        if len(nm_edge_ids) == 0:
+            break
+        fn_len = np.linalg.norm(np.cross(pos[tris[:, 1]] - pos[tris[:, 0]], pos[tris[:, 2]] - pos[tris[:, 0]]), axis=1)
+        nt = len(tris)
+        drop_tri = np.zeros(nt, dtype=bool)
+        edge_to_tris: dict[int, list[int]] = {}
+        nm_set = set(int(x) for x in nm_edge_ids)
+        for k_side in range(3):
+            offset = k_side * nt
+            for ti in range(nt):
+                eid = int(inv_e[offset + ti])
+                if eid in nm_set:
+                    edge_to_tris.setdefault(eid, []).append(ti)
+        for eid, t_list in edge_to_tris.items():
+            uniq_ts = sorted(set(t_list), key=lambda t: float(fn_len[t]), reverse=True)
+            for ti in uniq_ts[2:]:
+                drop_tri[ti] = True
+        tris = tris[~drop_tri]
+        pos, tris = _drop_degenerate_and_compact(pos, tris)
+    return pos, tris
+
+
 def _weld_close_vertices(pos: np.ndarray, tris: np.ndarray, eps_m: float = 0.04) -> tuple[np.ndarray, np.ndarray]:
     """
-    Weld near-coincident vertices within eps_m (closing 5-20 mm Poisson octree
-    corner micro-slits before degenerate triangle removal) and compact.
+    Weld near-coincident vertices within eps_m while skipping any merge that would
+    introduce a non-manifold edge, then compact.
     """
     if len(pos) == 0 or len(tris) == 0:
         return pos, tris
@@ -214,7 +330,7 @@ def _weld_close_vertices(pos: np.ndarray, tris: np.ndarray, eps_m: float = 0.04)
                 x = parent[x]
             return int(x)
 
-        for a, b in pairs:
+        for a, b in sorted(pairs):
             ra, rb = find(a), find(b)
             if ra != rb:
                 if ra < rb:
@@ -225,26 +341,30 @@ def _weld_close_vertices(pos: np.ndarray, tris: np.ndarray, eps_m: float = 0.04)
         roots = np.array([find(i) for i in range(len(pos))], dtype=np.int32)
         tris = roots[tris]
 
-    return _drop_degenerate_and_compact(pos, tris)
+    pos, tris = _drop_degenerate_and_compact(pos, tris)
+    return _resolve_non_manifold_edges(pos, tris)
 
 
 def _fill_small_pinhole_loops(
     pos: np.ndarray,
     tris: np.ndarray,
-    max_loop_verts: int = 12,
-    max_diam_m: float = 2.0,
+    max_loop_verts: int = 20,
+    max_diam_m: float = 4.0,
 ) -> tuple[np.ndarray, np.ndarray]:
     """
     Cap tiny interior boundary pinhole loops (<= max_loop_verts, <= max_diam_m)
-    with matching outward CCW winding so interior micro-gaps never create fake
-    borderFade == 0 islands in the cliff tuck mask.
+    with matching outward CCW winding and strict manifold-edge safety (never
+    raising any edge incidence > 2).
     """
     if len(tris) == 0:
         return pos, tris
 
     de = np.concatenate([tris[:, [0, 1]], tris[:, [1, 2]], tris[:, [2, 0]]], axis=0)
     de_set = {(int(a), int(b)) for a, b in de}
-    # Directed boundary edges (a -> b) whose twin (b -> a) is absent
+    e_sorted = np.sort(de, axis=1)
+    uniq_e, counts = np.unique(e_sorted, axis=0, return_counts=True)
+    edge_count = {(int(uniq_e[i, 0]), int(uniq_e[i, 1])): int(counts[i]) for i in range(len(uniq_e))}
+
     b_next: dict[int, list[int]] = {}
     b_prev: dict[int, list[int]] = {}
     for a, b in de:
@@ -253,7 +373,6 @@ def _fill_small_pinhole_loops(
             b_next.setdefault(ia, []).append(ib)
             b_prev.setdefault(ib, []).append(ia)
 
-    # Precompute average face normal at each boundary vertex for sanity check
     fn_all = np.cross(pos[tris[:, 1]] - pos[tris[:, 0]], pos[tris[:, 2]] - pos[tris[:, 0]])
     fn_len = np.linalg.norm(fn_all, axis=1)
     fn_u = fn_all / np.maximum(fn_len[:, None], 1e-12)
@@ -265,6 +384,9 @@ def _fill_small_pinhole_loops(
     new_verts: list[np.ndarray] = []
     new_tris: list[list[int]] = []
     nv_base = len(pos)
+
+    def uedge(u: int, v: int) -> tuple[int, int]:
+        return (u, v) if u < v else (v, u)
 
     for start in list(b_next.keys()):
         if start in visited:
@@ -305,8 +427,15 @@ def _fill_small_pinhole_loops(
             tri = [loop[0], loop[2], loop[1]]
             fn = np.cross(pos[tri[1]] - pos[tri[0]], pos[tri[2]] - pos[tri[0]])
             fl = float(np.linalg.norm(fn))
-            if fl > MIN_TRI_AREA2 and float(np.dot(fn / fl, ref_n)) > 0.15:
+            e_keys = [uedge(tri[0], tri[1]), uedge(tri[1], tri[2]), uedge(tri[2], tri[0])]
+            if (
+                fl > MIN_TRI_AREA2
+                and float(np.dot(fn / fl, ref_n)) > 0.15
+                and all(edge_count.get(ek, 0) < 2 for ek in e_keys)
+            ):
                 new_tris.append(tri)
+                for ek in e_keys:
+                    edge_count[ek] = edge_count.get(ek, 0) + 1
         else:
             vc_idx = nv_base + len(new_verts)
             cand_tris = []
@@ -316,38 +445,22 @@ def _fill_small_pinhole_loops(
                 vb = loop[i]
                 fn = np.cross(pos[va] - c_pt, pos[vb] - c_pt)
                 fl = float(np.linalg.norm(fn))
-                if fl <= MIN_TRI_AREA2 or float(np.dot(fn / fl, ref_n)) <= 0.15:
+                if fl <= MIN_TRI_AREA2 or float(np.dot(fn / fl, ref_n)) <= 0.15 or edge_count.get(uedge(va, vb), 0) >= 2:
                     cand_ok = False
                     break
                 cand_tris.append([vc_idx, va, vb])
             if cand_ok:
                 new_verts.append(c_pt)
                 new_tris.extend(cand_tris)
+                for t in cand_tris:
+                    for ek in (uedge(t[0], t[1]), uedge(t[1], t[2]), uedge(t[2], t[0])):
+                        edge_count[ek] = edge_count.get(ek, 0) + 1
 
     if new_tris:
         if new_verts:
             pos = np.concatenate([pos, np.stack(new_verts, axis=0)], axis=0)
         tris = np.concatenate([tris, np.array(new_tris, dtype=np.int32)], axis=0)
-    return pos, tris
-
-
-def _drop_degenerate_and_compact(pos: np.ndarray, tris: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Drop degenerate or duplicate-vertex-set triangles and compact unreferenced vertices."""
-    fn = np.cross(pos[tris[:, 1]] - pos[tris[:, 0]], pos[tris[:, 2]] - pos[tris[:, 0]])
-    fn_len = np.linalg.norm(fn, axis=1)
-    valid = (
-        (tris[:, 0] != tris[:, 1])
-        & (tris[:, 1] != tris[:, 2])
-        & (tris[:, 0] != tris[:, 2])
-        & (fn_len > MIN_TRI_AREA2)
-    )
-    tris = tris[valid]
-    # Drop double-sided zero-volume fins sharing the exact same 3 vertex indices
-    _, uniq_idx = np.unique(np.sort(tris, axis=1), axis=0, return_index=True)
-    if len(uniq_idx) < len(tris):
-        tris = tris[np.sort(uniq_idx)]
-    used, inv = np.unique(tris, return_inverse=True)
-    return pos[used], inv.reshape(-1, 3).astype(np.int32)
+    return _resolve_non_manifold_edges(pos, tris)
 
 
 def _reconstruct_massif_poisson(
@@ -368,8 +481,8 @@ def _reconstruct_massif_poisson(
 ) -> tuple[np.ndarray, np.ndarray]:
     """
     Estimate outward-oriented point normals, run Screened Poisson reconstruction,
-    prune Poisson ballooning and non-cliff flat ground while preserving true 3D
-    overhangs beneath plateaus, and clean the manifold mesh.
+    prune Poisson ballooning (dist <= 2.0 m) and non-cliff flat ground while
+    preserving true 3D overhangs beneath plateaus, and enforce manifoldness.
     """
     t0 = time.perf_counter()
     pts = pts_all[(pts_all[:, 2] >= z_pt_lo) & (pts_all[:, 2] <= z_pt_hi)]
@@ -383,9 +496,6 @@ def _reconstruct_massif_poisson(
     v_pts = ms.current_mesh().vertex_matrix()
     n_pts = ms.current_mesh().vertex_normal_matrix().copy()
 
-    # Orient point normals strictly outward: non-vertical points must point upward (n_y > 0)
-    # so sharp cliff-top terraces never flip upside-down against steep DEM edge gradients;
-    # vertical cliff points (|n_y| <= 0.35) orient horizontally along smoothed (-gx_s, -gy_s).
     ux_hm = (v_pts[:, 0] + half_extent) / CELL_SIZE_M
     uz_hm = (v_pts[:, 2] + half_extent) / CELL_SIZE_M
     dem_nx = -_bilinear_sample_2d(gx_s, ux_hm, uz_hm)
@@ -415,12 +525,12 @@ def _reconstruct_massif_poisson(
         mvn_len = np.linalg.norm(mvn, axis=1)
     mvn_u = mvn / np.maximum(mvn_len[:, None], 1e-12)
 
-    # Prune Poisson ballooning: 3D distance to input c2_xyz <= MAX_POISSON_DIST_M
-    # AND inside cliff mask OR overhang/steep wall within 8 m collar of cliff mask.
-    # Never amputate overhanging rock walls that tuck horizontally underneath flat DEM plateaus!
     tree = spatial.cKDTree(v_pts)
     dist, _ = tree.query(mv, workers=-1)
 
+    skirt_cells = max(1, int(round(2.5 / CELL_SIZE_M)))
+    k_sk = 2 * skirt_cells + 1
+    dilated_skirt = ndimage.binary_dilation(pruned, structure=np.ones((k_sk, k_sk), dtype=bool))
     overhang_collar_cells = max(1, int(round(8.0 / CELL_SIZE_M)))
     k_ov = 2 * overhang_collar_cells + 1
     dilated_ov = ndimage.binary_dilation(pruned, structure=np.ones((k_ov, k_ov), dtype=bool))
@@ -444,39 +554,32 @@ def _reconstruct_massif_poisson(
         (mv[:, 0] + half_extent) / CELL_SIZE_M,
         (mv[:, 2] + half_extent) / CELL_SIZE_M,
     )
-    in_mask_or_overhang = pruned[vr_c, vc_c] | (
+    in_skirt = dilated_skirt[vr_c, vc_c] & (~urban_water_box[vr_c, vc_c]) & (~cut_box[vr_c, vc_c])
+    in_mask_or_overhang = pruned[vr_c, vc_c] | in_skirt | (
         dilated_ov[vr_c, vc_c]
         & (~urban_water_box[vr_c, vc_c])
         & ((~cut_box[vr_c, vc_c]) | (mv[:, 1] < y_dem_mv - 2.0))
         & ((np.abs(mvn_u[:, 1]) < 0.80) | (mv[:, 1] < y_dem_mv - 1.5))
     )
-    v_ok = (dist <= MAX_POISSON_DIST_M) & in_bounds & in_mask_or_overhang
+    in_cliff_or_under_overhang = pruned[vr_c, vc_c] | (dilated_ov[vr_c, vc_c] & (mv[:, 1] < y_dem_mv - 2.0))
+    in_cliff_shadow = in_cliff_or_under_overhang & (dist <= MAX_CLIFF_SHADOW_DIST_M) & (mv[:, 1] <= y_dem_mv + 2.5)
+    v_ok = ((dist <= MAX_POISSON_DIST_M) | in_cliff_shadow) & in_bounds & in_mask_or_overhang
     f_ok = v_ok[mf[:, 0]] & v_ok[mf[:, 1]] & v_ok[mf[:, 2]]
     mf_pruned = mf[f_ok]
     used, inv = np.unique(mf_pruned, return_inverse=True)
     mv_p = mv[used]
     mf_p = inv.reshape(-1, 3)
 
-    # Weld micro-slits (<= 4 cm) BEFORE null-face removal so Poisson octree corner splits
-    # collapse cleanly instead of opening 8 mm pinholes, then clean and drop floaters (< 16 tris).
     mv_p, mf_p = _weld_close_vertices(mv_p, mf_p, eps_m=0.04)
-    mv_p, mf_p = _fill_small_pinhole_loops(mv_p, mf_p, max_loop_verts=20, max_diam_m=4.0)
+    mv_p, mf_p = _fill_small_pinhole_loops(mv_p, mf_p, max_loop_verts=32, max_diam_m=6.0)
+    mv_p, mf_p = _remove_small_components(mv_p, mf_p, MIN_COMPONENT_TRIS)
 
-    ms_c = pymeshlab.MeshSet()
-    ms_c.add_mesh(pymeshlab.Mesh(vertex_matrix=mv_p, face_matrix=mf_p))
-    ms_c.meshing_remove_duplicate_vertices()
-    ms_c.meshing_remove_null_faces()
-    ms_c.meshing_remove_connected_component_by_face_number(mincomponentsize=16)
-
-    pos_c = ms_c.current_mesh().vertex_matrix().astype(np.float64)
-    tris_c = ms_c.current_mesh().face_matrix().astype(np.int32)
-    pos_c, tris_c = _drop_degenerate_and_compact(pos_c, tris_c)
     dt = time.perf_counter() - t0
     print(
         f"[HeroCliffs] Poisson {name}: in_pts={len(pts):,} (flipped_n={int(flipped.sum()):,}) "
-        f"-> raw_tris={len(mf):,} -> pruned_clean_tris={len(tris_c):,}, verts={len(pos_c):,} ({dt:.1f}s)"
+        f"-> raw_tris={len(mf):,} -> pruned_clean_tris={len(mf_p):,}, verts={len(mv_p):,} ({dt:.1f}s)"
     )
-    return pos_c, tris_c
+    return mv_p, mf_p
 
 
 def _decimate_and_stitch_massif(
@@ -484,14 +587,18 @@ def _decimate_and_stitch_massif(
     pos: np.ndarray,
     tris: np.ndarray,
     target_tris: int,
-    pruned: np.ndarray,
     hm: np.ndarray,
+    ny_full: np.ndarray,
+    sm_f: np.ndarray,
+    pruned: np.ndarray,
     half_extent: float,
+    size_meters: float,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """
-    Adaptively decimate via curvature-preserving quadric edge collapse, then
-    seamlessly stitch boundary vertices (borderFade == 0) onto bilinear DEM height.
-    Returns `(pos, tris, border_fade)`.
+    Adaptively decimate via quadric edge collapse, prune any floating boundary-rim
+    outliers (> 3 m above DEM or > 3 m off DEM on gentle/grass cells), enforce
+    manifold edges & >= 32-tri components, and stitch outer boundary vertices cleanly
+    to bilinear DEM height (0 boundary vertices floating > +0.5 m above DEM).
     """
     t0 = time.perf_counter()
     ms = pymeshlab.MeshSet()
@@ -505,21 +612,45 @@ def _decimate_and_stitch_massif(
             optimalplacement=True,
             autoclean=True,
         )
-    ms.meshing_remove_duplicate_vertices()
-    ms.meshing_remove_null_faces()
-    ms.meshing_remove_connected_component_by_face_number(mincomponentsize=16)
 
     d_pos = ms.current_mesh().vertex_matrix().astype(np.float64)
     d_tris = ms.current_mesh().face_matrix().astype(np.int32)
     d_pos, d_tris = _weld_close_vertices(d_pos, d_tris, eps_m=0.04)
-    d_pos, d_tris = _fill_small_pinhole_loops(d_pos, d_tris, max_loop_verts=20, max_diam_m=4.0)
+    d_pos, d_tris = _fill_small_pinhole_loops(d_pos, d_tris, max_loop_verts=32, max_diam_m=6.0)
+    d_pos, d_tris = _remove_small_components(d_pos, d_tris, MIN_COMPONENT_TRIS)
 
-    # Compute 3D distance to topological boundary vertices so sheer vertical cliffs
-    # keep borderFade == 1.0 and never get yanked back onto the 2.5D DEM!
     d_pos[:, 0] = np.clip(d_pos[:, 0], BOX_X_MIN, BOX_X_MAX)
     d_pos[:, 2] = np.clip(d_pos[:, 2], BOX_Z_MIN, BOX_Z_MAX)
-    y_poisson = d_pos[:, 1].copy()
 
+    # Prune any floating boundary rim triangles (> 3.0 m above DEM, or |dy| > 3.0 m on gentle/grass terrain)
+    sm_res = sm_f.shape[0]
+    for _ in range(4):
+        is_b = _find_boundary_vertices(len(d_pos), d_tris)
+        ux_hm = (d_pos[:, 0] + half_extent) / CELL_SIZE_M
+        uz_hm = (d_pos[:, 2] + half_extent) / CELL_SIZE_M
+        y_dem = _bilinear_sample_2d(hm, ux_hm, uz_hm)
+        ny_dem = _bilinear_sample_2d(ny_full, ux_hm, uz_hm)
+        ux_sm = (d_pos[:, 0] + half_extent) / size_meters * (sm_res - 1)
+        uz_sm = (d_pos[:, 2] + half_extent) / size_meters * (sm_res - 1)
+        cls_g = _bilinear_sample_rgba(sm_f, ux_sm, uz_sm)[:, 1]
+
+        vc_d = np.clip(np.floor((d_pos[:, 0] - BOX_X_MIN) / CELL_SIZE_M).astype(np.int32), 0, BOX_W - 1)
+        vr_d = np.clip(np.floor((d_pos[:, 2] - BOX_Z_MIN) / CELL_SIZE_M).astype(np.int32), 0, BOX_H - 1)
+        pruned_v = pruned[vr_d, vc_d]
+
+        bad_b = is_b & (
+            ((d_pos[:, 1] - y_dem) > STITCH_MAX_DY_M)
+            | ((d_pos[:, 1] < y_dem - STITCH_MAX_DY_M) & (~pruned_v) & (ny_dem >= 0.75) & (cls_g > 0.45))
+        )
+        if not np.any(bad_b):
+            break
+        keep_t = ~(bad_b[d_tris[:, 0]] | bad_b[d_tris[:, 1]] | bad_b[d_tris[:, 2]])
+        d_tris = d_tris[keep_t]
+        d_pos, d_tris = _drop_degenerate_and_compact(d_pos, d_tris)
+        d_pos, d_tris = _resolve_non_manifold_edges(d_pos, d_tris)
+        d_pos, d_tris = _remove_small_components(d_pos, d_tris, MIN_COMPONENT_TRIS)
+
+    y_poisson = d_pos[:, 1].copy()
     fn_pre = np.cross(d_pos[d_tris[:, 1]] - d_pos[d_tris[:, 0]], d_pos[d_tris[:, 2]] - d_pos[d_tris[:, 0]])
     fn_pre /= np.maximum(np.linalg.norm(fn_pre, axis=1, keepdims=True), 1e-12)
 
@@ -527,6 +658,7 @@ def _decimate_and_stitch_massif(
     ux_hm = (d_pos[:, 0] + half_extent) / CELL_SIZE_M
     uz_hm = (d_pos[:, 2] + half_extent) / CELL_SIZE_M
     y_dem = _bilinear_sample_2d(hm, ux_hm, uz_hm)
+    ny_dem_s = _bilinear_sample_2d(ny_full, ux_hm, uz_hm)
 
     if np.any(is_b):
         b_tree_3d = spatial.cKDTree(d_pos[is_b])
@@ -538,13 +670,16 @@ def _decimate_and_stitch_massif(
     border_fade = np.clip(border_dist_m / BORDER_FADE_M, 0.0, 1.0)
     border_fade[border_fade < (0.5 / 255.0)] = 0.0
 
-    dy_abs = np.abs(y_poisson - y_dem)
-    w_dy = np.clip(1.0 - np.maximum(0.0, dy_abs - 1.5) / (STITCH_MAX_DY_M - 1.5), 0.0, 1.0)
+    # Stitch outer boundary & 2m collar cleanly onto y_dem on above-DEM rims and
+    # gentle upper grass rims (ny >= 0.50 within 4.5m); attenuate on steep under-cliff walls.
+    below_only = np.maximum(0.0, y_dem - y_poisson)
+    w_dy = np.where(
+        (y_poisson >= y_dem - 1.5) | ((y_poisson >= y_dem - 4.5) & (ny_dem_s >= 0.50)),
+        1.0,
+        np.clip(1.0 - np.maximum(0.0, below_only - 1.5) / 2.5, 0.0, 1.0),
+    )
     alpha_dem = (1.0 - border_fade) * w_dy
 
-    # Safe stitch: never delete triangles (which would punch holes in sheer walls).
-    # Instead, if pulling a vertex toward y_dem folds or collapses any incident triangle,
-    # halve alpha_dem on that triangle's vertices until 100% of triangles stay unfolded.
     for step in range(8):
         d_pos[:, 1] = y_dem * alpha_dem + y_poisson * (1.0 - alpha_dem)
         fn_now = np.cross(d_pos[d_tris[:, 1]] - d_pos[d_tris[:, 0]], d_pos[d_tris[:, 2]] - d_pos[d_tris[:, 0]])
@@ -555,15 +690,61 @@ def _decimate_and_stitch_massif(
         if not np.any(bad_tris):
             break
         bad_v = np.unique(d_tris[bad_tris])
-        if step < 6:
-            alpha_dem[bad_v] *= 0.5
+        # Never release above-DEM or gentle-slope (ny >= 0.45) boundary vertices off y_dem
+        backoff = bad_v[(~is_b[bad_v]) | ((y_poisson[bad_v] <= y_dem[bad_v] + 0.5) & (ny_dem_s[bad_v] < 0.45))]
+        if len(backoff) > 0:
+            if step < 6:
+                alpha_dem[backoff] *= 0.5
+            else:
+                alpha_dem[backoff] = 0.0
         else:
-            alpha_dem[bad_v] = 0.0
+            break
+
+    # Finalize boundary rim clamp (over_rim only, no peeling), 2 mm weld, manifoldness, and >=32-tri components
+    for _ in range(6):
+        is_b = _find_boundary_vertices(len(d_pos), d_tris)
+        y_dem_chk = _bilinear_sample_2d(hm, (d_pos[:, 0] + half_extent) / CELL_SIZE_M, (d_pos[:, 2] + half_extent) / CELL_SIZE_M)
+        over_rim = is_b & ((d_pos[:, 1] - y_dem_chk) > 0.5)
+        changed = bool(np.any(over_rim))
+        if changed:
+            d_pos[over_rim, 1] = y_dem_chk[over_rim]
+        n_before = len(d_tris)
+        d_pos, d_tris = _drop_degenerate_and_compact(d_pos, d_tris)
+        d_pos, d_tris = _weld_close_vertices(d_pos, d_tris, eps_m=0.002)
+        d_pos, d_tris = _remove_small_components(d_pos, d_tris, MIN_COMPONENT_TRIS)
+        if not changed and len(d_tris) == n_before:
+            break
+
+    is_b_final = _find_boundary_vertices(len(d_pos), d_tris)
+    if np.any(is_b_final):
+        b_tree_3d = spatial.cKDTree(d_pos[is_b_final])
+        b_dist, _ = b_tree_3d.query(d_pos, workers=-1)
+    else:
+        b_dist = np.full(len(d_pos), 1e9, dtype=np.float64)
+    b_dist[is_b_final] = 0.0
+    border_fade = np.clip(b_dist / BORDER_FADE_M, 0.0, 1.0)
+    border_fade[border_fade < (0.5 / 255.0)] = 0.0
+
+    y_dem_final = _bilinear_sample_2d(hm, (d_pos[:, 0] + half_extent) / CELL_SIZE_M, (d_pos[:, 2] + half_extent) / CELL_SIZE_M)
+    n_floating_rim = int(np.sum((d_pos[is_b_final, 1] - y_dem_final[is_b_final]) > 0.5))
+    if n_floating_rim > 0:
+        raise RuntimeError(f"Massif {name}: {n_floating_rim} boundary vertices float > +0.5 m above DEM!")
+
+    qpos_m = np.rint(d_pos.astype(np.float32).astype(np.float64) * 1000.0).astype(np.int64)
+    _, inv_qm = np.unique(qpos_m, axis=0, return_inverse=True)
+    qt_m = inv_qm[d_tris]
+    edges_m = np.concatenate(
+        [np.sort(qt_m[:, [0, 1]], axis=1), np.sort(qt_m[:, [1, 2]], axis=1), np.sort(qt_m[:, [2, 0]], axis=1)],
+        axis=0,
+    )
+    _, ec_m = np.unique(edges_m, axis=0, return_counts=True)
+    if np.any(ec_m > 2):
+        raise RuntimeError(f"Massif {name}: {int(np.sum(ec_m > 2))} non-manifold edges after final cleanup!")
 
     dt = time.perf_counter() - t0
     print(
         f"[HeroCliffs] Decimate+Stitch {name}: verts={len(d_pos):,}, tris={len(d_tris):,}, "
-        f"b_verts={int(is_b.sum()):,}, zero_fade={int((border_fade == 0).sum()):,} ({dt:.1f}s)"
+        f"b_verts={int(is_b_final.sum()):,}, zero_fade={int((border_fade == 0).sum()):,}, floating_rim=0 ({dt:.1f}s)"
     )
     return d_pos, d_tris, border_fade
 
@@ -583,7 +764,21 @@ def _compute_smooth_normals(pos: np.ndarray, tris: np.ndarray) -> np.ndarray:
     for k in range(3):
         np.add.at(vn_acc, tris[:, k], fn_unit)
     vn_len = np.linalg.norm(vn_acc, axis=1)
+    # Seed any near-zero canceled ridge normal directly from an incident face normal
+    zero_n = vn_len < 1e-6
+    if np.any(zero_n):
+        for k in range(3):
+            np.add.at(vn_acc, tris[:, k], fn_unit * 1e-3 * zero_n[tris[:, k], None])
+        vn_len = np.linalg.norm(vn_acc, axis=1)
     vn = vn_acc / np.maximum(vn_len[:, None], 1e-12)
+    still_bad = np.linalg.norm(vn, axis=1) < 0.9
+    if np.any(still_bad):
+        for ti in range(len(tris)):
+            for k in range(3):
+                vi = int(tris[ti, k])
+                if still_bad[vi]:
+                    vn[vi] = fn_unit[ti]
+                    still_bad[vi] = False
 
     for _ in range(24):
         avg_vn = vn[tris[:, 0]] + vn[tris[:, 1]] + vn[tris[:, 2]]
@@ -596,9 +791,14 @@ def _compute_smooth_normals(pos: np.ndarray, tris: np.ndarray) -> np.ndarray:
         for ti in bad:
             for k in range(3):
                 vi = tris[ti, k]
-                vn[vi] = vn[vi] + 0.35 * fn_unit[ti]
-                vn[vi] /= max(float(np.linalg.norm(vn[vi])), 1e-12)
+                cand = vn[vi] + 0.35 * fn_unit[ti]
+                cl = float(np.linalg.norm(cand))
+                vn[vi] = cand / cl if cl > 1e-6 else fn_unit[ti]
 
+    vn /= np.maximum(np.linalg.norm(vn, axis=1, keepdims=True), 1e-12)
+    vn_unit_err = float(np.max(np.abs(np.linalg.norm(vn, axis=1) - 1.0)))
+    if vn_unit_err > 1e-5:
+        raise RuntimeError(f"Non-unit vertex normal detected (max |len-1|={vn_unit_err:.6g})")
     avg_vn = vn[tris[:, 0]] + vn[tris[:, 1]] + vn[tris[:, 2]]
     avg_unit = avg_vn / np.maximum(np.linalg.norm(avg_vn, axis=1)[:, None], 1e-12)
     dots = np.sum(fn_unit * avg_unit, axis=1)
@@ -631,7 +831,6 @@ def _bake_vertex_masks_3d(
     vy = pos[:, 1]
     vz = pos[:, 2]
 
-    # R: moss / grass ledge weight
     ux = (vx + half_extent) / size_meters * (sm_res - 1)
     uz = (vz + half_extent) / size_meters * (sm_res - 1)
     cls_v = _bilinear_sample_rgba(sm_f, ux, uz)
@@ -640,18 +839,16 @@ def _bake_vertex_masks_3d(
     ledge_smooth = t_ledge * t_ledge * (3.0 - 2.0 * t_ledge)
     moss = np.clip(cls_g * 0.85 + ledge_smooth * (0.28 + 0.45 * cls_g), 0.0, 1.0)
 
-    # G: true 3D cavity AO from multi-scale 3D neighborhood concavity along outward normal
     tree = spatial.cKDTree(pos)
     _, nbr_idx = tree.query(pos, k=33, workers=-1)
-    nbr_idx = nbr_idx[:, 1:]  # exclude self (N, 32)
-    diff = pos[nbr_idx] - pos[:, None, :]  # (N, 32, 3)
-    proj = np.sum(diff * vn[:, None, :], axis=2)  # (N, 32), >0 means neighbors are in front (crevice)
+    nbr_idx = nbr_idx[:, 1:]
+    diff = pos[nbr_idx] - pos[:, None, :]
+    proj = np.sum(diff * vn[:, None, :], axis=2)
     dep_fine = np.mean(proj[:, :10], axis=1)
     dep_broad = np.mean(proj[:, 10:], axis=1)
     dep = 0.6 * np.maximum(dep_fine, 0.0) + 0.4 * np.maximum(dep_broad, 0.0)
     cavity_ao = np.clip(1.0 - dep / 1.4, 0.15, 1.0)
 
-    # A: 8-azimuth horizon elevation average against full 0.5 m DEM
     radii_m = np.array([1.0, 2.0, 4.0, 7.0, 11.0, 16.0, 23.0, 32.0, 44.0, 60.0, 80.0, 105.0, 135.0, 170.0])
     gix = (vx + half_extent) / CELL_SIZE_M
     giz = (vz + half_extent) / CELL_SIZE_M
@@ -695,7 +892,7 @@ def _parameterize_massif_3d(
     """
     Parameterize a general 3D triangle mesh with periodic contour arc-length UVs
     (v = y locked, u periodic modulo integer multiple of UV_WORLD_SCALE_M across
-    +X east seam ray), solved via FEM contour-tangent cotangent Poisson + Jacobi passes.
+    +X east seam ray), compacting any seam-orphaned vertices.
     """
     nv = len(pos)
     vx = pos[:, 0].astype(np.float64)
@@ -706,7 +903,6 @@ def _parameterize_massif_3d(
     cx = float(vx[hi].mean())
     cz = float(vz[hi].mean())
 
-    # Seed u from smoothed perimeter contour arc length around (cx, cz)
     ang = -np.arctan2(vz - cz, vx - cx)
     ang01 = np.mod(ang, 2.0 * np.pi)
     rad = np.hypot(vx - cx, vz - cz)
@@ -749,7 +945,6 @@ def _parameterize_massif_3d(
     n_unit = n_raw / np.maximum(area2[:, None], 1e-12)
     nh_len = np.hypot(n_unit[:, 0], n_unit[:, 2])
 
-    # Horizontal contour tangent CW around hill: t_tri = normalize(N.z, 0, -N.x)
     tx_tri = np.where(nh_len > 1e-4, n_unit[:, 2] / np.maximum(nh_len, 1e-4), 0.0)
     tz_tri = np.where(nh_len > 1e-4, -n_unit[:, 0] / np.maximum(nh_len, 1e-4), 0.0)
     g_vec = np.stack([tx_tri, np.zeros_like(tx_tri), tz_tri], axis=1)
@@ -806,7 +1001,6 @@ def _parameterize_massif_3d(
         u_step = num / np.maximum(diag, 1e-12)
         u = 0.5 * u + 0.5 * u_step
 
-    # Wrap u cleanly into [0, l_wrap) and duplicate only vertices of seam-crossing tris
     u_mod = np.mod(u, l_wrap)
     tris = tris.copy()
     u0 = u_mod[tris[:, 0]]
@@ -848,7 +1042,6 @@ def _parameterize_massif_3d(
     out_rgba = np.concatenate(rgba_list, axis=0)
     out_u = np.concatenate(u_list, axis=0)
     out_v = np.concatenate(v_list, axis=0)
-    out_uv = np.stack([out_u, out_v], axis=1).astype(np.float32)
 
     seam_max_err = 0.0
     if n_seam_dups > 0:
@@ -892,6 +1085,18 @@ def _parameterize_massif_3d(
     s2 = np.sqrt(np.maximum(0.0, 0.5 * (tr - disc)))
     stretch = np.maximum(s1, 1.0 / np.maximum(s2, 1e-6))
 
+    # Compact any original vertices orphaned when all their incident tris moved to seam duplicates
+    used_v, inv_t = np.unique(tris, return_inverse=True)
+    if len(used_v) < len(out_pos):
+        out_pos = out_pos[used_v]
+        out_vn = out_vn[used_v]
+        out_rgba = out_rgba[used_v]
+        out_u = out_u[used_v]
+        out_v = out_v[used_v]
+        tris = inv_t.reshape(-1, 3)
+
+    out_uv = np.stack([out_u, out_v], axis=1).astype(np.float32)
+
     return {
         "name": name,
         "centroid": (cx, cz),
@@ -910,55 +1115,135 @@ def _parameterize_massif_3d(
         "stretch_p95": float(np.percentile(stretch, 95)),
         "stretch_p99": float(np.percentile(stretch, 99)),
         "stretch_max": float(np.max(stretch)),
-        "s1_p50": float(np.percentile(s1, 50)),
-        "s1_p95": float(np.percentile(s1, 95)),
-        "s1_max": float(np.max(s1)),
     }
 
 
+def _rasterize_exact_xz_coverage(all_pos: np.ndarray, all_tris: np.ndarray) -> np.ndarray:
+    """
+    Exact triangle XZ coverage on the 1560x1300 pixel-center grid:
+    pixel (c, r) is True iff center (BOX_X_MIN + (c+0.5)*0.5, BOX_Z_MIN + (r+0.5)*0.5)
+    lies inside or on at least one non-vertical-XZ cliff triangle.
+    """
+    covered = np.zeros((BOX_H, BOX_W), dtype=bool)
+    p0 = all_pos[all_tris[:, 0]].astype(np.float64)
+    p1 = all_pos[all_tris[:, 1]].astype(np.float64)
+    p2 = all_pos[all_tris[:, 2]].astype(np.float64)
+
+    x0, z0 = p0[:, 0], p0[:, 2]
+    x1, z1 = p1[:, 0], p1[:, 2]
+    x2, z2 = p2[:, 0], p2[:, 2]
+    area2 = (x1 - x0) * (z2 - z0) - (z1 - z0) * (x2 - x0)
+    keep = np.abs(area2) > 1e-8
+    x0, z0, x1, z1, x2, z2, area2 = x0[keep], z0[keep], x1[keep], z1[keep], x2[keep], z2[keep], area2[keep]
+
+    px_min = np.minimum(x0, np.minimum(x1, x2))
+    px_max = np.maximum(x0, np.maximum(x1, x2))
+    pz_min = np.minimum(z0, np.minimum(z1, z2))
+    pz_max = np.maximum(z0, np.maximum(z1, z2))
+
+    c_min = np.clip(np.ceil((px_min - BOX_X_MIN) / CELL_SIZE_M - 0.5).astype(np.int32), 0, BOX_W - 1)
+    c_max = np.clip(np.floor((px_max - BOX_X_MIN) / CELL_SIZE_M - 0.5).astype(np.int32), 0, BOX_W - 1)
+    r_min = np.clip(np.ceil((pz_min - BOX_Z_MIN) / CELL_SIZE_M - 0.5).astype(np.int32), 0, BOX_H - 1)
+    r_max = np.clip(np.floor((pz_max - BOX_Z_MIN) / CELL_SIZE_M - 0.5).astype(np.int32), 0, BOX_H - 1)
+
+    valid = (c_max >= c_min) & (r_max >= r_min)
+    x0, z0, x1, z1, x2, z2, area2 = x0[valid], z0[valid], x1[valid], z1[valid], x2[valid], z2[valid], area2[valid]
+    c_min, c_max, r_min, r_max = c_min[valid], c_max[valid], r_min[valid], r_max[valid]
+
+    dc_span = c_max - c_min
+    dr_span = r_max - r_min
+    small = (dc_span <= 16) & (dr_span <= 16)
+
+    for dr in range(17):
+        mr = small & (dr_span >= dr)
+        if not np.any(mr):
+            continue
+        for dc in range(17):
+            m = mr & (dc_span >= dc)
+            if not np.any(m):
+                continue
+            cc = c_min[m] + dc
+            rr = r_min[m] + dr
+            xc = BOX_X_MIN + (cc + 0.5) * CELL_SIZE_M
+            zc = BOX_Z_MIN + (rr + 0.5) * CELL_SIZE_M
+            e0 = (x1[m] - x0[m]) * (zc - z0[m]) - (z1[m] - z0[m]) * (xc - x0[m])
+            e1 = (x2[m] - x1[m]) * (zc - z1[m]) - (z2[m] - z1[m]) * (xc - x1[m])
+            e2 = (x0[m] - x2[m]) * (zc - z2[m]) - (z0[m] - z2[m]) * (xc - x2[m])
+            pos_a = area2[m] > 0.0
+            inside = np.where(
+                pos_a,
+                (e0 >= -1e-7) & (e1 >= -1e-7) & (e2 >= -1e-7),
+                (e0 <= 1e-7) & (e1 <= 1e-7) & (e2 <= 1e-7),
+            )
+            if np.any(inside):
+                covered[rr[inside], cc[inside]] = True
+
+    for idx in np.where(~small)[0]:
+        cs = np.arange(c_min[idx], c_max[idx] + 1)
+        rs = np.arange(r_min[idx], r_max[idx] + 1)
+        cc, rr = np.meshgrid(cs, rs)
+        xc = BOX_X_MIN + (cc + 0.5) * CELL_SIZE_M
+        zc = BOX_Z_MIN + (rr + 0.5) * CELL_SIZE_M
+        e0 = (x1[idx] - x0[idx]) * (zc - z0[idx]) - (z1[idx] - z0[idx]) * (xc - x0[idx])
+        e1 = (x2[idx] - x1[idx]) * (zc - z1[idx]) - (z2[idx] - z1[idx]) * (xc - x1[idx])
+        e2 = (x0[idx] - x2[idx]) * (zc - z2[idx]) - (z0[idx] - z2[idx]) * (xc - x2[idx])
+        if area2[idx] > 0.0:
+            inside = (e0 >= -1e-7) & (e1 >= -1e-7) & (e2 >= -1e-7)
+        else:
+            inside = (e0 <= 1e-7) & (e1 <= 1e-7) & (e2 <= 1e-7)
+        covered[rr[inside], cc[inside]] = True
+
+    return covered
+
+
 def _build_tuck_mask_png(
-    pruned: np.ndarray,
     all_pos: np.ndarray,
     all_tris: np.ndarray,
     all_rgba: np.ndarray,
 ) -> np.ndarray:
     """
-    Bake 1560x1300 R8 terrain tuck mask: only active on cells genuinely covered by
-    surviving hero cliff triangles, and guaranteed 0 on every pixel touching any
-    borderFade == 0 outer vertex so TerrainRenderer never creates sky holes.
+    Bake 1560x1300 R8 terrain tuck mask from exact triangle XZ coverage, clearing the
+    exact 2x2 bilinear texels touched by every open 3D boundary edge and borderFade==0
+    vertex so narrow steep cliffs retain tuck/discard while 0 boundary points leak >0.04.
     """
-    # Compute actual XZ coverage from surviving mesh (vertices + edge midpoints + centroids)
-    p0 = all_pos[all_tris[:, 0]]
-    p1 = all_pos[all_tris[:, 1]]
-    p2 = all_pos[all_tris[:, 2]]
-    samples_xz = np.concatenate(
-        [
-            all_pos[:, [0, 2]],
-            0.5 * (p0[:, [0, 2]] + p1[:, [0, 2]]),
-            0.5 * (p1[:, [0, 2]] + p2[:, [0, 2]]),
-            0.5 * (p2[:, [0, 2]] + p0[:, [0, 2]]),
-            (p0[:, [0, 2]] + p1[:, [0, 2]] + p2[:, [0, 2]]) / 3.0,
-        ],
-        axis=0,
-    )
-    pr_idx, pc_idx = np.where(pruned)
-    cell_xz = np.column_stack([BOX_X_MIN + (pc_idx + 0.5) * CELL_SIZE_M, BOX_Z_MIN + (pr_idx + 0.5) * CELL_SIZE_M])
-    cov_tree = spatial.cKDTree(samples_xz)
-    d_cov, _ = cov_tree.query(cell_xz, workers=-1)
-    covered = np.zeros((BOX_H, BOX_W), dtype=bool)
-    covered[pr_idx[d_cov <= 0.45], pc_idx[d_cov <= 0.45]] = True
+    covered = _rasterize_exact_xz_coverage(all_pos, all_tris)
+    raw_covered = covered.copy()
 
-    cell_interior = (
-        covered[:-1, :-1]
-        & covered[:-1, 1:]
-        & covered[1:, :-1]
-        & covered[1:, 1:]
-    )
-    interior_mask = np.zeros((BOX_H, BOX_W), dtype=bool)
-    interior_mask[1:BOX_H, 1:BOX_W] = cell_interior
-    interior_mask &= covered
+    # Find open 3D boundary edges (ignoring UV seam-duplicated edges at identical 3D coords)
+    qpos = np.rint(all_pos.astype(np.float64) * 1000.0).astype(np.int64)
+    _, inv_q = np.unique(qpos, axis=0, return_inverse=True)
+    qtris = inv_q[all_tris]
+    e0 = np.sort(qtris[:, [0, 1]], axis=1)
+    e1 = np.sort(qtris[:, [1, 2]], axis=1)
+    e2 = np.sort(qtris[:, [2, 0]], axis=1)
+    qedges = np.concatenate([e0, e1, e2], axis=0)
+    raw_edges = np.concatenate([all_tris[:, [0, 1]], all_tris[:, [1, 2]], all_tris[:, [2, 0]]], axis=0)
+    _, first_idx, counts = np.unique(qedges, axis=0, return_index=True, return_counts=True)
+    b_edges = raw_edges[first_idx[counts == 1]]
 
-    # Explicitly zero the 2x2 pixel block touched by every borderFade == 0 vertex
+    boundary_2x2 = np.zeros((BOX_H, BOX_W), dtype=bool)
+    if len(b_edges) > 0:
+        pa = all_pos[b_edges[:, 0]].astype(np.float64)
+        pb = all_pos[b_edges[:, 1]].astype(np.float64)
+        elen = np.linalg.norm(pb - pa, axis=1)
+        max_steps = max(2, int(np.ceil(float(elen.max()) / 0.15)) + 1)
+        for s_i in range(max_steps):
+            t = s_i / max(1, max_steps - 1)
+            px = pa[:, 0] * (1.0 - t) + pb[:, 0] * t
+            pz = pa[:, 2] * (1.0 - t) + pb[:, 2] * t
+            ux = (px - BOX_X_MIN) / CELL_SIZE_M - 0.5
+            uz = (pz - BOX_Z_MIN) / CELL_SIZE_M - 0.5
+            c_lo = np.floor(ux).astype(np.int32)
+            r_lo = np.floor(uz).astype(np.int32)
+            for dr in (0, 1):
+                rr = r_lo + dr
+                valid_r = (rr >= 0) & (rr < BOX_H)
+                for dc in (0, 1):
+                    cc = c_lo + dc
+                    valid = valid_r & (cc >= 0) & (cc < BOX_W)
+                    boundary_2x2[rr[valid], cc[valid]] = True
+
+    # Also clear the 2x2 pixel block touched by every borderFade == 0 vertex (Cut75aHeroCliffMeshTests contract)
     b_fade_u8 = (all_rgba >> 16) & 0xFF
     zero_verts = all_pos[b_fade_u8 == 0]
     if len(zero_verts) > 0:
@@ -970,13 +1255,36 @@ def _build_tuck_mask_png(
             for dc in (-1, 0):
                 cc = vcs + dc
                 valid = valid_r & (cc >= 0) & (cc < BOX_W)
-                interior_mask[rr[valid], cc[valid]] = False
+                boundary_2x2[rr[valid], cc[valid]] = True
 
-    edt_cells = ndimage.distance_transform_edt(interior_mask)
-    # Ramp quickly to full tuck/discard (1.0 cell inward = 1.0) while keeping 100%
-    # of pixels touching borderFade == 0 outer vertices strictly at 0.
-    mask_f = np.clip(edt_cells, 0.0, 1.0)
+    covered[boundary_2x2] = False
+    d_px = ndimage.distance_transform_edt(covered)
+    mask_f = np.clip(d_px / 2.0, 0.0, 1.0)
     mask_u8 = np.clip(np.round(mask_f * 255.0), 0, 255).astype(np.uint8)
+
+    # Baker assertions before writing
+    uncovered_nonzero = int(np.sum((mask_u8 > 0) & (~raw_covered)))
+    if uncovered_nonzero > 0:
+        raise RuntimeError(f"Tuck mask has {uncovered_nonzero} pixels with mask > 0 uncovered by any triangle in XZ!")
+
+    if len(b_edges) > 0:
+        mask_norm = mask_u8.astype(np.float64) / 255.0
+        for t_chk in (0.25, 0.5, 0.75):
+            pts_chk = pa * (1.0 - t_chk) + pb * t_chk
+            ux_m = (pts_chk[:, 0] - BOX_X_MIN) / CELL_SIZE_M - 0.5
+            uz_m = (pts_chk[:, 2] - BOX_Z_MIN) / CELL_SIZE_M - 0.5
+            gpu_m = _bilinear_sample_2d(mask_norm, ux_m, uz_m)
+            leaked = int(np.sum(gpu_m > 0.04))
+            if leaked > 0:
+                raise RuntimeError(
+                    f"Tuck mask has {leaked} boundary-edge t={t_chk} points with gpu_bilinear_mask > 0.04 (max={gpu_m.max():.4f})!"
+                )
+
+    print(
+        f"[HeroCliffs] Tuck mask: exact_xz_covered={int(raw_covered.sum()):,}, "
+        f"mask>0={int((mask_u8 > 0).sum()):,}, mask==255={int((mask_u8 == 255).sum()):,}, "
+        f"uncovered_nonzero=0, boundary_midpoint_leaks=0"
+    )
     return mask_u8
 
 
@@ -985,7 +1293,7 @@ def bake_hero_cliffs(
     indexed_dir: Path,
     zlib_level: int = 9,
     poisson_depth: int = 10,
-    target_tris: int = 400_000,
+    target_tris: int = 440_000,
 ) -> dict:
     t0 = time.perf_counter()
 
@@ -1048,11 +1356,10 @@ def bake_hero_cliffs(
     )
 
     closed = ndimage.binary_closing(raw_active, structure=np.ones((3, 3), dtype=bool), iterations=2)
-    # Fill only small interior pinholes (<= 64 cells = 16 m^2), never entire hilltops
     hole_lbl, _ = ndimage.label(~closed)
     hole_sizes = np.bincount(hole_lbl.ravel())
     border_labels = np.unique(np.concatenate([hole_lbl[0, :], hole_lbl[-1, :], hole_lbl[:, 0], hole_lbl[:, -1]]))
-    small_hole = (hole_sizes <= 64)
+    small_hole = hole_sizes <= 64
     small_hole[0] = False
     small_hole[border_labels] = False
     closed = closed | small_hole[hole_lbl]
@@ -1065,8 +1372,6 @@ def bake_hero_cliffs(
     pruned = keep[lbl]
     pruned_islands = int(n_comp - keep.sum())
 
-    # Expand cliff mask 1 cell (0.5 m) onto gentle talus apron (still excluding cutout, urban, water)
-    # so the CDLOD discard boundary sits on flatter ground instead of slicing vertically up cliff feet.
     pruned = (
         ndimage.binary_dilation(pruned, structure=np.ones((3, 3), dtype=bool), iterations=1)
         & (~cut_box)
@@ -1075,12 +1380,9 @@ def bake_hero_cliffs(
         & (hm_box > 16.0)
     )
 
-    # Load raw swissSURFACE3D Class-2 LiDAR point cloud
-    pts_all = _load_c2_points(indexed_dir, pruned)
-
+    pts_all = _load_c2_points(indexed_dir, pruned, hm, half_extent)
     urban_water_box = (cls[..., 2] >= 0.15) | (cls[..., 3] >= 0.15)
 
-    # Reconstruct Tourbillon (north) and Valere (south) separately at full octree depth
     pos_t_raw, tris_t_raw = _reconstruct_massif_poisson(
         "Tourbillon",
         pts_all,
@@ -1119,10 +1421,10 @@ def bake_hero_cliffs(
     target_v = max(80_000, target_tris - target_t)
 
     pos_t, tris_t, fade_t = _decimate_and_stitch_massif(
-        "Tourbillon", pos_t_raw, tris_t_raw, target_t, pruned, hm, half_extent
+        "Tourbillon", pos_t_raw, tris_t_raw, target_t, hm, ny_full, sm_f, pruned, half_extent, size_meters
     )
     pos_v, tris_v, fade_v = _decimate_and_stitch_massif(
-        "Valere", pos_v_raw, tris_v_raw, target_v, pruned, hm, half_extent
+        "Valere", pos_v_raw, tris_v_raw, target_v, hm, ny_full, sm_f, pruned, half_extent, size_meters
     )
 
     vn_t = _compute_smooth_normals(pos_t, tris_t)
@@ -1134,7 +1436,6 @@ def bake_hero_cliffs(
     m_tourb = _parameterize_massif_3d("Tourbillon", pos_t, vn_t, rgba_t, tris_t)
     m_valere = _parameterize_massif_3d("Valere", pos_v, vn_v, rgba_v, tris_v)
 
-    # Combine massifs into single RCLF mesh
     v_off = len(m_tourb["pos"])
     all_pos = np.concatenate([m_tourb["pos"], m_valere["pos"]], axis=0)
     all_vn = np.concatenate([m_tourb["vn"], m_valere["vn"]], axis=0)
@@ -1142,9 +1443,25 @@ def bake_hero_cliffs(
     all_rgba = np.concatenate([m_tourb["rgba"], m_valere["rgba"]], axis=0)
     all_tris = np.concatenate([m_tourb["tris"], m_valere["tris"] + np.uint32(v_off)], axis=0)
 
-    # Final mesh integrity checks
+    # Topology & integrity invariants
     if not (np.all(np.isfinite(all_pos)) and np.all(np.isfinite(all_vn)) and np.all(np.isfinite(all_uv))):
         raise RuntimeError("Non-finite vertex attributes detected!")
+    if len(np.unique(all_tris)) != len(all_pos):
+        raise RuntimeError(f"Found {len(all_pos) - len(np.unique(all_tris))} orphan vertices!")
+
+    # Verify zero non-manifold edges across combined mesh (using quantized 3D coords so seam edges share properly)
+    qpos_all = np.rint(all_pos.astype(np.float64) * 1000.0).astype(np.int64)
+    _, inv_q_all = np.unique(qpos_all, axis=0, return_inverse=True)
+    qt_all = inv_q_all[all_tris]
+    edges_all = np.concatenate(
+        [np.sort(qt_all[:, [0, 1]], axis=1), np.sort(qt_all[:, [1, 2]], axis=1), np.sort(qt_all[:, [2, 0]], axis=1)],
+        axis=0,
+    )
+    _, e_cnt_all = np.unique(edges_all, axis=0, return_counts=True)
+    nm_count = int(np.sum(e_cnt_all > 2))
+    if nm_count > 0:
+        raise RuntimeError(f"Found {nm_count} non-manifold edges (incidence > 2) in final mesh!")
+
     fn = np.cross(
         all_pos[all_tris[:, 1]].astype(np.float64) - all_pos[all_tris[:, 0]].astype(np.float64),
         all_pos[all_tris[:, 2]].astype(np.float64) - all_pos[all_tris[:, 0]].astype(np.float64),
@@ -1159,7 +1476,6 @@ def bake_hero_cliffs(
     if np.any(dots <= 0.0):
         raise RuntimeError(f"Final outward CCW check failed: min dot={dots.min():.6f}")
 
-    # Pack 36-byte interleaved vertex struct
     vert_dtype = np.dtype(
         [
             ("px", "<f4"), ("py", "<f4"), ("pz", "<f4"),
@@ -1205,12 +1521,11 @@ def bake_hero_cliffs(
     rclf_path = sion_dir / "valere_tourbillon_cliffs.rclf"
     rclf_path.write_bytes(rclf_bytes)
 
-    mask_u8 = _build_tuck_mask_png(pruned, all_pos, all_tris, all_rgba)
+    mask_u8 = _build_tuck_mask_png(all_pos, all_tris, all_rgba)
     mask_png = imagecodecs.png_encode(mask_u8, level=9)
     mask_path = sion_dir / "valere_tourbillon_cliff_mask.png"
     mask_path.write_bytes(mask_png)
 
-    # Combined stats
     total_tris = len(all_tris)
     all_det_neg = m_tourb["det_neg_count"] + m_valere["det_neg_count"]
     w_t = len(m_tourb["tris"]) / total_tris
@@ -1250,8 +1565,8 @@ def bake_hero_cliffs(
         f"det<=0={m_valere['det_neg_count']} ({m_valere['det_neg_frac']*100:.3f}%), seam_err={m_valere['seam_max_err']:.2e}"
     )
     print(
-        f"[HeroCliffs] Combined: verts={len(all_pos):,}, tris={total_tris:,}, degen=0, "
-        f"min_ccw_dot={float(dots.min()):.4f}, boundsMin=({bmin[0]:.2f},{bmin[1]:.2f},{bmin[2]:.2f}), "
+        f"[HeroCliffs] Combined: verts={len(all_pos):,} (orphans=0, non_manifold=0), tris={total_tris:,}, "
+        f"degen=0, min_ccw_dot={float(dots.min()):.4f}, boundsMin=({bmin[0]:.2f},{bmin[1]:.2f},{bmin[2]:.2f}), "
         f"boundsMax=({bmax[0]:.2f},{bmax[1]:.2f},{bmax[2]:.2f})"
     )
     print(
