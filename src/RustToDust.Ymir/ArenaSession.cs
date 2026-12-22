@@ -30,7 +30,7 @@ namespace RustToDust.Ymir
 
         internal const ulong GroundStableId = 1;
         internal const ulong StaticBoxStableIdBase = 10;
-        internal const ulong StadiumPitchMeshStableId = 8_501;
+        public const ulong StadiumPitchMeshStableId = 901;
         internal const ulong StaticMeshStableIdBase = 100;
         public const ulong ContenderStableIdBase = TargetStableIds.ContenderBase;
         public const ulong SpectatorStableIdBase = TargetStableIds.SpectatorBase;
@@ -965,7 +965,7 @@ namespace RustToDust.Ymir
             {
                 return "terrain";
             }
-            if (Box3DPhysicsTileSync.IsStreetTileStableId(stableId))
+            if (stableId == StadiumPitchMeshStableId || Box3DPhysicsTileSync.IsStreetTileStableId(stableId))
             {
                 return "street";
             }

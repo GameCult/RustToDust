@@ -277,6 +277,12 @@ namespace RustToDust.Tests
             Assert.Equal(2, unpacked.Length);
             Assert.IsType<StadiumFootballStateEvent>(unpacked[0]);
             Assert.IsType<StadiumGoalEvent>(unpacked[1]);
+
+            // Static stable-ID classification & NaN out-of-bounds guards
+            Assert.True(ArenaSession.IsStaticWorldStableId(ArenaSession.StadiumPitchMeshStableId));
+            Assert.True(ArenaSession.IsStaticDriveSurfaceStableId(ArenaSession.StadiumPitchMeshStableId));
+            Assert.True(SionStadiumFootball.IsOutOfBounds(new Vector3(float.NaN, 7f, 0f)));
+            Assert.True(SionStadiumFootball.IsOutOfBounds(new Vector3(0f, float.PositiveInfinity, 0f)));
         }
     }
 }

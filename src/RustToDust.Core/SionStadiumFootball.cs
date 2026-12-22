@@ -97,6 +97,10 @@ namespace RustToDust.Core
 
         public static bool IsOutOfBounds(Vector3 ballCenter)
         {
+            if (!float.IsFinite(ballCenter.X) || !float.IsFinite(ballCenter.Y) || !float.IsFinite(ballCenter.Z))
+            {
+                return true;
+            }
             if (ballCenter.Y < OutOfBoundsMinY || ballCenter.Y > OutOfBoundsMaxY)
             {
                 return true;

@@ -2903,9 +2903,11 @@ namespace RustToDust.Net
                         {
                             _viewState.StadiumFootball.GoalScoredThisMatch = sf.GoalScoredThisMatch;
                             _viewState.StadiumFootball.LastTouchedByEntityId = sf.LastTouchedByEntityId;
+                            var q = new Quaternion(sf.RotX, sf.RotY, sf.RotZ, sf.RotW);
+                            q = q.LengthSquared() > 1e-6f ? Quaternion.Normalize(q) : Quaternion.Identity;
                             _viewState.StadiumFootball.ApplyPose(
                                 new Vector3(sf.PosX, sf.PosY, sf.PosZ),
-                                Quaternion.Normalize(new Quaternion(sf.RotX, sf.RotY, sf.RotZ, sf.RotW)),
+                                q,
                                 new Vector3(sf.VelX, sf.VelY, sf.VelZ),
                                 snapPrev: sf.SnapPrev);
                         }
