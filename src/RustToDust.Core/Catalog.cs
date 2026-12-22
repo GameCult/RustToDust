@@ -457,6 +457,34 @@ namespace RustToDust.Core
             SpreadRad: 0f,
             BurstCount: 0);
 
+        public static readonly ModuleSpec TourbillonVuvuzela = new(
+            Id: "vuvuzela",
+            Name: "Tourbillon Vuvuzela",
+            Kind: HardpointKind.Weapon,
+            Width: 1,
+            Height: 1,
+            IsImperial: true,
+            ThermalMass: 10f,
+            Conductivity: 15f,
+            OptimalTemp: 90f,
+            PlateauWidth: 110f,
+            MinTemp: 0f,
+            MaxTemp: 240f,
+            HeatOutput: 11f,
+            CoolingPower: 0f,
+            ThrustBonus: 0f,
+            TurnBonus: 0f,
+            ArmorBonus: 0f,
+            WeaponDamage: 10f,
+            WeaponRange: 48f,
+            FireCooldown: 0.09f,
+            ProjectileSpeed: 120f,
+            SpreadRad: 0.14f,
+            BurstCount: 3,
+            IsWideArc: true,
+            MinPitchDeg: -15f,
+            MaxPitchDeg: 65f);
+
         public static readonly IReadOnlyList<ModuleSpec> HumanModules = new[]
         {
             Mg762, Autocannon, Flak, PointDefenseFlak, Recoilless, DieselCore, TurboCore, CopperRad, WeldedPlate
@@ -470,7 +498,8 @@ namespace RustToDust.Core
         public static readonly IReadOnlyList<ModuleSpec> AllModules = new[]
         {
             Mg762, Autocannon, Flak, PointDefenseFlak, Recoilless, DieselCore, TurboCore, CopperRad, WeldedPlate,
-            GildedLance, TouringPlasma, ImperialAegisPd, GoldRadiator, NobleCore, GildedPlate
+            GildedLance, TouringPlasma, ImperialAegisPd, GoldRadiator, NobleCore, GildedPlate,
+            TourbillonVuvuzela
         };
 
         public static readonly IReadOnlyDictionary<string, ModuleSpec> ModulesById =

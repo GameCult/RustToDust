@@ -30,9 +30,11 @@ namespace RustToDust.Ymir
 
         internal const ulong GroundStableId = 1;
         internal const ulong StaticBoxStableIdBase = 10;
+        internal const ulong StadiumPitchMeshStableId = 8_501;
         internal const ulong StaticMeshStableIdBase = 100;
         public const ulong ContenderStableIdBase = TargetStableIds.ContenderBase;
         public const ulong SpectatorStableIdBase = TargetStableIds.SpectatorBase;
+        public const ulong StadiumFootballStableId = 8_500;
 
         private readonly Box3DSoaWorld _world;
         private readonly Box3DPhysicsTileSync _tileSync = new();
@@ -131,6 +133,12 @@ namespace RustToDust.Ymir
         private long _forwardedPodEventId;
         private bool _detectionMemoriesDirty;
         private float _lastDetectionSensorRange = -1f;
+        private Box3DSoaBodyHandle _stadiumFootballBody;
+        private bool _hasStadiumFootballBody;
+        private int _stadiumFootballSyncTick;
+        private Vector3 _lastSentFootballPos;
+        private Quaternion _lastSentFootballRot = Quaternion.Identity;
+        private bool _lastSentGoalScored;
         private bool _disposed;
 
         public ArenaSession(
@@ -251,6 +259,7 @@ namespace RustToDust.Ymir
             BuildStaticArena(_world, State, _tileSync, warmAllActors: true);
             SpawnContenderBodies();
             SpawnSpectatorBodies();
+            SpawnStadiumFootballBody();
             UpdateObserverDetectionMemories();
             if (enableBackgroundCollisionWarm && State.MapKind == ArenaMapKind.Sion && State.SionCity is not null)
             {
@@ -353,6 +362,10 @@ namespace RustToDust.Ymir
             if (State.SionMap is { Streets.PopulatedTileCount: > 0 })
             {
                 _tileSync.FlushDirtyStreetTiles(_world, State.SionMap.Streets, State.Terrain, maxTilesPerTick: 256);
+            }
+            if (State.StadiumFootball.Enabled)
+            {
+                ResetStadiumFootballBodyToCenter(clearGoalFlag: true, emitEvent: true);
             }
             BumpAllContenderPoseEpochs();
         }
@@ -1586,6 +1599,7 @@ namespace RustToDust.Ymir
                 _world.Step(FixedDt, subSteps);
                 PostStepWalkers();
                 SyncBodiesFromWorld();
+                StepStadiumFootball(FixedDt);
 
                 UpdateObserverDetectionMemories(advanceAge: true);
                 _detectionMemoriesDirty = false;
@@ -1625,6 +1639,7 @@ namespace RustToDust.Ymir
             PostStepWalkers();
             long t4 = Stopwatch.GetTimestamp();
             SyncBodiesFromWorld();
+            StepStadiumFootball(FixedDt);
             long t5 = Stopwatch.GetTimestamp();
             UpdateObserverDetectionMemories(advanceAge: true);
             _detectionMemoriesDirty = false;
@@ -1680,6 +1695,7 @@ namespace RustToDust.Ymir
             }
 
             SpawnContenderBodies();
+            SpawnStadiumFootballBody();
             FlushPodEventsToStepEvents();
             EmitStepEvent(new MatchStartedEvent
             {
@@ -1733,6 +1749,18 @@ namespace RustToDust.Ymir
                         (b.HalfX, b.HalfY, b.HalfZ),
                         friction: 0.35f,
                         restitution: 0.1f);
+                }
+
+                if (state.StadiumFootball.Enabled)
+                {
+                    SionStadiumFootball.BuildPitchDeckCollisionMesh(out var pitchVerts, out var pitchIndices);
+                    world.AddStaticMesh(
+                        StadiumPitchMeshStableId,
+                        (0f, 0f, 0f),
+                        pitchVerts,
+                        pitchIndices,
+                        friction: 0.48f,
+                        restitution: 0.08f);
                 }
                 return;
             }
@@ -5045,6 +5073,335 @@ namespace RustToDust.Ymir
                     ws.SyncBodyPoseOnly(new Vector3(s.X, s.Y, s.Z), Quaternion.Normalize(q), view.Mass[lane]);
                 }
             }
+        }
+
+        public Box3DSoaBodyHandle? GetStadiumFootballBody() =>
+            _hasStadiumFootballBody ? _stadiumFootballBody : null;
+
+        public void KickStadiumFootball(Vector3 impulse, Vector3? worldPoint = null, int? kickerContenderId = null)
+        {
+            if (!State.StadiumFootball.Enabled || !_hasStadiumFootballBody)
+            {
+                return;
+            }
+            if (kickerContenderId.HasValue && kickerContenderId.Value >= 0 && kickerContenderId.Value < State.Contenders.Count)
+            {
+                State.StadiumFootball.LastTouchedByEntityId = kickerContenderId.Value;
+                State.StadiumFootball.LastTouchTime = State.Time;
+            }
+            Vector3 pt = worldPoint ?? State.StadiumFootball.Position;
+            _world.ApplyImpulse(
+                _stadiumFootballBody.Lane,
+                (impulse.X, impulse.Y, impulse.Z),
+                (pt.X, pt.Y, pt.Z));
+        }
+
+        private void SpawnStadiumFootballBody()
+        {
+            if (_hasStadiumFootballBody)
+            {
+                _world.RemoveBody(_stadiumFootballBody);
+                _stadiumFootballBody = default;
+                _hasStadiumFootballBody = false;
+            }
+            if (!State.StadiumFootball.Enabled)
+            {
+                return;
+            }
+
+            State.StadiumFootball.ResetToCenter(clearGoalFlag: true);
+            Vector3 pos = State.StadiumFootball.Position;
+            _stadiumFootballBody = _world.AddSphere(
+                StadiumFootballStableId,
+                (pos.X, pos.Y, pos.Z),
+                SionStadiumFootball.BallRadius,
+                SionStadiumFootball.BallDensity,
+                velocity: (0f, 0f, 0f),
+                friction: SionStadiumFootball.BallFriction,
+                restitution: SionStadiumFootball.BallRestitution,
+                rollingResistance: SionStadiumFootball.BallRollingResistance);
+            _hasStadiumFootballBody = true;
+            _lastSentFootballPos = pos;
+            _lastSentFootballRot = Quaternion.Identity;
+            _lastSentGoalScored = false;
+            _stadiumFootballSyncTick = 0;
+        }
+
+        private void ResetStadiumFootballBodyToCenter(bool clearGoalFlag, bool emitEvent)
+        {
+            if (!State.StadiumFootball.Enabled)
+            {
+                return;
+            }
+
+            State.StadiumFootball.ResetToCenter(clearGoalFlag: clearGoalFlag);
+            Vector3 c = State.StadiumFootball.Position;
+            if (_hasStadiumFootballBody)
+            {
+                _world.SetBodyMotion(
+                    _stadiumFootballBody,
+                    position: (c.X, c.Y, c.Z),
+                    rotation: (0f, 0f, 0f, 1f),
+                    linearVelocity: (0f, 0f, 0f),
+                    angularVelocity: (0f, 0f, 0f));
+            }
+            else
+            {
+                SpawnStadiumFootballBody();
+            }
+
+            _lastSentFootballPos = c;
+            _lastSentFootballRot = Quaternion.Identity;
+            _lastSentGoalScored = State.StadiumFootball.GoalScoredThisMatch;
+            if (emitEvent)
+            {
+                EmitStadiumFootballStateEvent(snapPrev: true);
+            }
+        }
+
+        private void ApplyFootballWeaponImpulse(
+            Vector3 dir,
+            Vector3 hitPoint,
+            float damage,
+            string weaponId,
+            ContenderState? shooterContender,
+            bool isSplash = false)
+        {
+            if (!State.StadiumFootball.Enabled || !_hasStadiumFootballBody)
+            {
+                return;
+            }
+
+            if (shooterContender is not null)
+            {
+                State.StadiumFootball.LastTouchedByEntityId = shooterContender.Id;
+                State.StadiumFootball.LastTouchTime = State.Time;
+            }
+
+            Vector3 nDir = dir.LengthSquared() > 1e-5f ? Vector3.Normalize(dir) : Vector3.UnitZ;
+            bool isVuvuzela = string.Equals(weaponId, Catalog.TourbillonVuvuzela.Id, StringComparison.OrdinalIgnoreCase);
+            float baseMag = isVuvuzela
+                ? MathF.Max(340f, damage * 38f)
+                : Math.Clamp(damage * (isSplash ? 28f : 24f), 220f, 3800f);
+            Vector3 kickDir = Vector3.Normalize(new Vector3(nDir.X, MathF.Max(0.18f, nDir.Y + 0.25f), nDir.Z));
+            _world.ApplyImpulse(
+                _stadiumFootballBody.Lane,
+                (kickDir.X * baseMag, kickDir.Y * baseMag, kickDir.Z * baseMag),
+                (hitPoint.X, hitPoint.Y, hitPoint.Z));
+        }
+
+        private void StepStadiumFootball(float dt)
+        {
+            if (!State.StadiumFootball.Enabled || !_hasStadiumFootballBody)
+            {
+                return;
+            }
+
+            int lane = _stadiumFootballBody.Lane;
+            var view = _world.View;
+            Vector3 pos = new(view.PositionX[lane], view.PositionY[lane], view.PositionZ[lane]);
+            Quaternion rot = Quaternion.Normalize(new Quaternion(
+                view.RotationX[lane],
+                view.RotationY[lane],
+                view.RotationZ[lane],
+                view.RotationW[lane]));
+            Vector3 vel = new(view.VelocityX[lane], view.VelocityY[lane], view.VelocityZ[lane]);
+            Vector3 angVel = new(view.AngularVelocityX[lane], view.AngularVelocityY[lane], view.AngularVelocityZ[lane]);
+
+            // 1. Track last-touched contender from Box3D contact & hit facts + lively vehicle dribble impulse
+            int touchedContenderId = -1;
+            Vector3 contactKickImpulse = Vector3.Zero;
+            Vector3 contactKickPt = pos;
+
+            var hits = _world.Facts.Hit;
+            for (int i = 0; i < hits.Length; i++)
+            {
+                ref readonly var hit = ref hits[i];
+                ulong otherId;
+                if (hit.LaneA == lane) otherId = hit.StableIdB;
+                else if (hit.LaneB == lane) otherId = hit.StableIdA;
+                else continue;
+
+                if (TargetStableIds.TryDecode(otherId, out var tk, out int cid) &&
+                    tk == TargetKind.Contender &&
+                    (uint)cid < (uint)State.Contenders.Count)
+                {
+                    touchedContenderId = cid;
+                    var c = State.Contenders[cid];
+                    Vector3 cVel = new(c.VelX, 0f, c.VelZ);
+                    float cSpd = cVel.Length();
+                    if (cSpd > 0.8f)
+                    {
+                        Vector3 away = new(pos.X - c.X, 0f, pos.Z - c.Z);
+                        away = away.LengthSquared() > 1e-4f ? Vector3.Normalize(away) : cVel / cSpd;
+                        Vector3 push = Vector3.Normalize(away * 0.65f + (cVel / cSpd) * 0.35f);
+                        float kickMag = Math.Clamp(cSpd * 75f, 160f, 1100f);
+                        contactKickImpulse += new Vector3(push.X * kickMag, kickMag * 0.22f, push.Z * kickMag);
+                        contactKickPt = new Vector3(hit.PointX, hit.PointY, hit.PointZ);
+                    }
+                }
+            }
+
+            if (touchedContenderId < 0)
+            {
+                var touches = _world.Facts.Touching;
+                for (int i = 0; i < touches.Length; i++)
+                {
+                    ref readonly var touch = ref touches[i];
+                    ulong otherId;
+                    if (touch.LaneA == lane) otherId = touch.StableIdB;
+                    else if (touch.LaneB == lane) otherId = touch.StableIdA;
+                    else continue;
+
+                    if (TargetStableIds.TryDecode(otherId, out var tk, out int cid) &&
+                        tk == TargetKind.Contender &&
+                        (uint)cid < (uint)State.Contenders.Count)
+                    {
+                        touchedContenderId = cid;
+                        break;
+                    }
+                }
+            }
+
+            // Proximity kick check for walkers / vehicles grazing the sphere
+            if (touchedContenderId < 0 && SionStadiumFootball.IsInsidePitchFootprint(pos.X, pos.Z, marginM: 12f))
+            {
+                for (int i = 0; i < State.Contenders.Count; i++)
+                {
+                    var c = State.Contenders[i];
+                    if (!c.IsGroundedActive) continue;
+                    float dx = pos.X - c.X;
+                    float dz = pos.Z - c.Z;
+                    float dy = MathF.Abs(pos.Y - c.Y);
+                    float reach = SionStadiumFootball.BallRadius + MathF.Max(c.Grid.Spec.HalfWidth, c.Grid.Spec.HalfLength) + 0.25f;
+                    if (dy <= c.Grid.Spec.HalfHeight + SionStadiumFootball.BallRadius + 0.4f &&
+                        dx * dx + dz * dz <= reach * reach)
+                    {
+                        touchedContenderId = c.Id;
+                        Vector3 cVel = new(c.VelX, 0f, c.VelZ);
+                        float cSpd = cVel.Length();
+                        if (cSpd > 1.2f)
+                        {
+                            Vector3 away = new(dx, 0f, dz);
+                            away = away.LengthSquared() > 1e-4f ? Vector3.Normalize(away) : cVel / cSpd;
+                            float kickMag = Math.Clamp(cSpd * 60f, 120f, 750f);
+                            contactKickImpulse += new Vector3(away.X * kickMag, kickMag * 0.20f, away.Z * kickMag);
+                            contactKickPt = pos - away * (SionStadiumFootball.BallRadius * 0.65f);
+                        }
+                        break;
+                    }
+                }
+            }
+
+            if (touchedContenderId >= 0)
+            {
+                State.StadiumFootball.LastTouchedByEntityId = touchedContenderId;
+                State.StadiumFootball.LastTouchTime = State.Time;
+                if (contactKickImpulse.LengthSquared() > 1f)
+                {
+                    _world.ApplyImpulse(
+                        lane,
+                        (contactKickImpulse.X, contactKickImpulse.Y, contactKickImpulse.Z),
+                        (contactKickPt.X, contactKickPt.Y, contactKickPt.Z));
+                }
+            }
+
+            // 2. Apply gentle linear/angular damping and clamp max speed
+            float linDamp = MathF.Exp(-SionStadiumFootball.LinearDampingPerSec * dt);
+            float angDamp = MathF.Exp(-SionStadiumFootball.AngularDampingPerSec * dt);
+            Vector3 newVel = vel * linDamp;
+            Vector3 newAngVel = angVel * angDamp;
+            float spdSq = newVel.LengthSquared();
+            if (spdSq > SionStadiumFootball.MaxSpeedMps * SionStadiumFootball.MaxSpeedMps)
+            {
+                newVel *= SionStadiumFootball.MaxSpeedMps / MathF.Sqrt(spdSq);
+            }
+            if (spdSq > 1e-4f || newAngVel.LengthSquared() > 1e-4f)
+            {
+                _world.SetBodyMotion(
+                    _stadiumFootballBody,
+                    linearVelocity: (newVel.X, newVel.Y, newVel.Z),
+                    angularVelocity: (newAngVel.X, newAngVel.Y, newAngVel.Z));
+                vel = newVel;
+            }
+
+            // 3. Out-of-bounds / below-terrain safety recovery
+            if (SionStadiumFootball.IsOutOfBounds(pos))
+            {
+                ResetStadiumFootballBodyToCenter(clearGoalFlag: false, emitEvent: true);
+                return;
+            }
+
+            // 4. Goalmouth detection & one-shot Vuvuzela reward drop
+            if (!State.StadiumFootball.GoalScoredThisMatch && SionStadiumFootball.TryGetGoalHit(pos, out int goalSign))
+            {
+                State.StadiumFootball.GoalScoredThisMatch = true;
+                State.StadiumFootball.LastScoringGoalSign = goalSign;
+                int scorerId = State.StadiumFootball.LastTouchedByEntityId;
+                int? validScorer = (uint)scorerId < (uint)State.Contenders.Count ? scorerId : null;
+                State.Broadcast.EmitStadiumGoal(State.Time, validScorer, goalSign);
+
+                Vector3 dropPos = SionStadiumFootball.GetRewardDropPosition(goalSign);
+                GroundDrop rewardDrop = State.SpawnModuleDrop(
+                    dropPos.X,
+                    dropPos.Z,
+                    Catalog.TourbillonVuvuzela,
+                    isContested: true);
+
+                if (RecordStepEvents)
+                {
+                    Vector3 goalCenter = SionStadiumFootball.GetGoalMouthCenter(goalSign);
+                    _stepEvents.Add(new StadiumGoalEvent
+                    {
+                        GoalSign = goalSign,
+                        ScorerContenderId = validScorer ?? -1,
+                        GoalX = goalCenter.X,
+                        GoalY = goalCenter.Y,
+                        GoalZ = goalCenter.Z,
+                        RewardDropId = rewardDrop.Id
+                    });
+                }
+            }
+
+            // 5. Sync MatchState & emit replication event when moving or goal state changed
+            State.StadiumFootball.ApplyPose(pos, rot, vel, snapPrev: false);
+
+            _stadiumFootballSyncTick++;
+            bool moved = Vector3.DistanceSquared(pos, _lastSentFootballPos) > 0.0004f ||
+                         MathF.Abs(Quaternion.Dot(rot, _lastSentFootballRot)) < 0.9995f ||
+                         _lastSentGoalScored != State.StadiumFootball.GoalScoredThisMatch;
+            if (RecordStepEvents && (moved || (_stadiumFootballSyncTick % 30 == 0 && vel.LengthSquared() > 0.01f)))
+            {
+                _lastSentFootballPos = pos;
+                _lastSentFootballRot = rot;
+                _lastSentGoalScored = State.StadiumFootball.GoalScoredThisMatch;
+                EmitStadiumFootballStateEvent(snapPrev: false);
+            }
+        }
+
+        private void EmitStadiumFootballStateEvent(bool snapPrev)
+        {
+            if (!RecordStepEvents || !State.StadiumFootball.Enabled)
+            {
+                return;
+            }
+            var sf = State.StadiumFootball;
+            _stepEvents.Add(new StadiumFootballStateEvent
+            {
+                PosX = sf.PosX,
+                PosY = sf.PosY,
+                PosZ = sf.PosZ,
+                RotX = sf.RotX,
+                RotY = sf.RotY,
+                RotZ = sf.RotZ,
+                RotW = sf.RotW,
+                VelX = sf.VelX,
+                VelY = sf.VelY,
+                VelZ = sf.VelZ,
+                GoalScoredThisMatch = sf.GoalScoredThisMatch,
+                LastTouchedByEntityId = sf.LastTouchedByEntityId,
+                SnapPrev = snapPrev
+            });
         }
 
         private void EnsureSpectatorRuntimeCapacity(int specCount)
@@ -8677,6 +9034,16 @@ namespace RustToDust.Ymir
             bool isSpectatorShooter,
             int shooterEntityId)
         {
+            if (targetStableId == StadiumFootballStableId)
+            {
+                ApplyFootballWeaponImpulse(
+                    shotDir,
+                    new Vector3(hitPoint.X, hitPoint.Y, hitPoint.Z),
+                    damage,
+                    weaponId,
+                    shooterContender);
+                return;
+            }
             if (!_entityByStableId.TryGetValue(targetStableId, out var targetRef))
             {
                 return;
@@ -8770,6 +9137,28 @@ namespace RustToDust.Ymir
                         _droneDestroyedScratch) > 0)
                 {
                     HandleDestroyedCameraDrones(_droneDestroyedScratch);
+                }
+            }
+
+            if (State.StadiumFootball.Enabled && _hasStadiumFootballBody && ignoreStableId != StadiumFootballStableId)
+            {
+                Vector3 ballPos = State.StadiumFootball.Position;
+                float rawDist = Vector3.Distance(center, ballPos);
+                float effDist = MathF.Max(0f, rawDist - SionStadiumFootball.BallRadius);
+                if (effDist <= radius)
+                {
+                    float atten = 1f - 0.55f * Math.Clamp(effDist / MathF.Max(0.1f, radius), 0f, 1f);
+                    Vector3 pushDir = rawDist > 1e-4f
+                        ? Vector3.Normalize(ballPos - center)
+                        : Vector3.UnitZ;
+                    float blastDmg = MathF.Max(splashDamage, heatTransfer * 0.5f) * atten;
+                    ApplyFootballWeaponImpulse(
+                        pushDir,
+                        ballPos - pushDir * MathF.Min(rawDist, SionStadiumFootball.BallRadius * 0.7f),
+                        blastDmg,
+                        weaponId,
+                        shooterContender,
+                        isSplash: true);
                 }
             }
 

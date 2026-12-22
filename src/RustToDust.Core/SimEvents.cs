@@ -49,6 +49,8 @@ namespace RustToDust.Core
     [Union(25, typeof(DeathRecapEvent))]
     [Union(26, typeof(PlayerCombatStatsEvent))]
     [Union(27, typeof(CuratedPropStateEvent))]
+    [Union(28, typeof(StadiumFootballStateEvent))]
+    [Union(29, typeof(StadiumGoalEvent))]
     public interface ISimEvent
     {
     }
@@ -939,5 +941,34 @@ namespace RustToDust.Core
         [Key(8)] public int Kills { get; set; }
         [Key(9)] public int ContenderKills { get; set; }
         [Key(10)] public int SpectatorKills { get; set; }
+    }
+
+    [MessagePackObject]
+    public sealed class StadiumFootballStateEvent : ISimEvent
+    {
+        [Key(0)] public float PosX { get; set; }
+        [Key(1)] public float PosY { get; set; }
+        [Key(2)] public float PosZ { get; set; }
+        [Key(3)] public float RotX { get; set; }
+        [Key(4)] public float RotY { get; set; }
+        [Key(5)] public float RotZ { get; set; }
+        [Key(6)] public float RotW { get; set; } = 1f;
+        [Key(7)] public float VelX { get; set; }
+        [Key(8)] public float VelY { get; set; }
+        [Key(9)] public float VelZ { get; set; }
+        [Key(10)] public bool GoalScoredThisMatch { get; set; }
+        [Key(11)] public int LastTouchedByEntityId { get; set; } = -1;
+        [Key(12)] public bool SnapPrev { get; set; }
+    }
+
+    [MessagePackObject]
+    public sealed class StadiumGoalEvent : ISimEvent
+    {
+        [Key(0)] public int GoalSign { get; set; }
+        [Key(1)] public int ScorerContenderId { get; set; } = -1;
+        [Key(2)] public float GoalX { get; set; }
+        [Key(3)] public float GoalY { get; set; }
+        [Key(4)] public float GoalZ { get; set; }
+        [Key(5)] public int RewardDropId { get; set; }
     }
 }
