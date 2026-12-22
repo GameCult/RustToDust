@@ -83,6 +83,7 @@ namespace RustToDust.Ymir
         }
 
         private readonly IBotBrain?[] _botBrains = new IBotBrain?[MatchState.ContenderCount];
+        private readonly bool[] _externalEinheriControlled = new bool[MatchState.ContenderCount];
         private readonly BotSlotTelemetry[] _botTelemetry = new BotSlotTelemetry[MatchState.ContenderCount];
         private readonly ReinforcementRequest[] _reinforcementScratch = new ReinforcementRequest[MatchState.ContenderCount];
         private readonly BotWorldQueryAdapter[] _worldQueries = new BotWorldQueryAdapter[MatchState.ContenderCount];
@@ -312,7 +313,62 @@ namespace RustToDust.Ymir
             ArgumentNullException.ThrowIfNull(brain);
             brain.Reset(State.Seed, contenderId, State.Contenders[contenderId].SquadId, State.MapKind);
             _botBrains[contenderId] = brain;
+            _externalEinheriControlled[contenderId] = false;
             _botTelemetry[contenderId] = default;
+        }
+
+        internal int SimStepTick => _simStepTick;
+
+        internal void SetExternalEinheriControlled(int contenderId, bool controlled)
+        {
+            if ((uint)contenderId >= (uint)State.Contenders.Count)
+            {
+                throw new ArgumentOutOfRangeException(nameof(contenderId));
+            }
+            _externalEinheriControlled[contenderId] = controlled;
+        }
+
+        internal IBotWorldQuery GetBotWorldQuery(int contenderId)
+        {
+            if ((uint)contenderId >= (uint)_worldQueries.Length)
+            {
+                throw new ArgumentOutOfRangeException(nameof(contenderId));
+            }
+            return _worldQueries[contenderId];
+        }
+
+        internal BotObservation PrepareAndBuildBotObservation(int contenderId)
+        {
+            if ((uint)contenderId >= (uint)State.Contenders.Count)
+            {
+                throw new ArgumentOutOfRangeException(nameof(contenderId));
+            }
+            if (_detectionMemoriesDirty ||
+                MathF.Abs(_lastDetectionSensorRange - TargetLockState.GetEffectiveMaxTargetRangeM(State)) > 0.01f)
+            {
+                UpdateObserverDetectionMemories(advanceAge: false);
+                _detectionMemoriesDirty = false;
+            }
+
+            int terrainVer = State.Terrain.StructuralVersion;
+            var drops = State.GroundDrops;
+            for (int d = 0; d < drops.Count; d++)
+            {
+                var drop = drops[d];
+                if (!drop.PickedUp && drop.HasPayload && drop.CachedGroundTerrainVersion != terrainVer)
+                {
+                    drop.CachedGroundY = State.Terrain.SampleHeight(drop.X, drop.Z);
+                    drop.CachedGroundTerrainVersion = terrainVer;
+                }
+            }
+
+            EnsureBotObsScratchCapacity(drops.Count, State.OrbitalDrop.ActivePods.Count, State.Spectators.Spectators.Count);
+            ulong worldGeoVersion = ((ulong)(uint)(State.SionCity?.ColVersion ?? 0) << 32) | (uint)terrainVer;
+            return BuildBotObservation(
+                State.Contenders[contenderId],
+                _botObsScratch[contenderId],
+                _botDropLosCache[contenderId],
+                worldGeoVersion);
         }
 
         public BotSlotTelemetry GetBotTelemetry(int contenderId)
@@ -1542,7 +1598,7 @@ namespace RustToDust.Ymir
                 for (int i = 0; i < State.Contenders.Count; i++)
                 {
                     var c = State.Contenders[i];
-                    if (!c.IsHuman)
+                    if (!c.IsHuman || _externalEinheriControlled[i])
                     {
                         continue;
                     }
@@ -5514,7 +5570,7 @@ namespace RustToDust.Ymir
             for (int i = 0; i < contenderCount; i++)
             {
                 var c = State.Contenders[i];
-                if (!c.IsHuman && (c.IsGroundedActive || c.IsInDropPod) && _botBrains[i] is not null)
+                if (!c.IsHuman && !_externalEinheriControlled[i] && (c.IsGroundedActive || c.IsInDropPod) && _botBrains[i] is not null)
                 {
                     activeBotCount++;
                 }
@@ -6301,7 +6357,7 @@ namespace RustToDust.Ymir
         private void EvaluateBotSlot(int i, ulong worldGeoVersion)
         {
             var c = State.Contenders[i];
-            if (c.IsHuman || (!c.IsGroundedActive && !c.IsInDropPod))
+            if (c.IsHuman || _externalEinheriControlled[i] || (!c.IsGroundedActive && !c.IsInDropPod))
             {
                 _botHasDecisionScratch[i] = false;
                 return;

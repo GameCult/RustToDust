@@ -1,5 +1,6 @@
 using System;
 using System.Numerics;
+using GameCult.Einherjar;
 using RustToDust.ArenaBots.Common;
 using RustToDust.ArenaBots.Contracts;
 using RustToDust.Core;
@@ -7,20 +8,14 @@ using RustToDust.Core.Bots;
 
 namespace RustToDust.ArenaBots.Brains.BehaviorTree
 {
-    public enum BtStatus : byte
-    {
-        Failure = 0,
-        Success = 1,
-        Running = 2
-    }
-
     /// <summary>
     /// Pre-allocated per-brain blackboard populated each tick from BotObservation so
     /// BehaviorTree nodes execute completely allocation-free.
     /// </summary>
-    public sealed class BotBlackboard
+    public sealed class BotBlackboard : IBtBlackboard
     {
         public float Dt;
+        float IBtBlackboard.Dt => Dt;
         public float MatchTime;
         public int SlotId;
         public ArenaMapKind MapKind;
@@ -130,151 +125,6 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
         public int? PreferredSwapDropId;
     }
 
-    public abstract class BtNode
-    {
-        public abstract BtStatus Tick(BotBlackboard bb);
-        public virtual void Reset() { }
-    }
-
-    public sealed class BtSelector : BtNode
-    {
-        private readonly BtNode[] _children;
-        public BtSelector(params BtNode[] children) => _children = children;
-
-        public override BtStatus Tick(BotBlackboard bb)
-        {
-            for (int i = 0; i < _children.Length; i++)
-            {
-                BtStatus st = _children[i].Tick(bb);
-                if (st != BtStatus.Failure)
-                {
-                    return st;
-                }
-            }
-            return BtStatus.Failure;
-        }
-
-        public override void Reset()
-        {
-            for (int i = 0; i < _children.Length; i++)
-            {
-                _children[i].Reset();
-            }
-        }
-    }
-
-    public sealed class BtSequence : BtNode
-    {
-        private readonly BtNode[] _children;
-        public BtSequence(params BtNode[] children) => _children = children;
-
-        public override BtStatus Tick(BotBlackboard bb)
-        {
-            for (int i = 0; i < _children.Length; i++)
-            {
-                BtStatus st = _children[i].Tick(bb);
-                if (st != BtStatus.Success)
-                {
-                    return st;
-                }
-            }
-            return BtStatus.Success;
-        }
-
-        public override void Reset()
-        {
-            for (int i = 0; i < _children.Length; i++)
-            {
-                _children[i].Reset();
-            }
-        }
-    }
-
-    public sealed class BtMemSequence : BtNode
-    {
-        private readonly BtNode[] _children;
-        private int _runningIndex;
-
-        public BtMemSequence(params BtNode[] children) => _children = children;
-
-        public override BtStatus Tick(BotBlackboard bb)
-        {
-            for (int i = _runningIndex; i < _children.Length; i++)
-            {
-                BtStatus st = _children[i].Tick(bb);
-                if (st == BtStatus.Running)
-                {
-                    _runningIndex = i;
-                    return BtStatus.Running;
-                }
-                if (st == BtStatus.Failure)
-                {
-                    _runningIndex = 0;
-                    return BtStatus.Failure;
-                }
-            }
-            _runningIndex = 0;
-            return BtStatus.Success;
-        }
-
-        public override void Reset()
-        {
-            _runningIndex = 0;
-            for (int i = 0; i < _children.Length; i++)
-            {
-                _children[i].Reset();
-            }
-        }
-    }
-
-    public sealed class BtCondition : BtNode
-    {
-        private readonly Func<BotBlackboard, bool> _predicate;
-        public BtCondition(Func<BotBlackboard, bool> predicate) => _predicate = predicate;
-        public override BtStatus Tick(BotBlackboard bb) => _predicate(bb) ? BtStatus.Success : BtStatus.Failure;
-    }
-
-    public sealed class BtCooldown : BtNode
-    {
-        private readonly BtNode _child;
-        private readonly float _cooldownSec;
-        private float _remaining;
-
-        public BtCooldown(float cooldownSec, BtNode child)
-        {
-            _cooldownSec = cooldownSec;
-            _child = child;
-        }
-
-        public override BtStatus Tick(BotBlackboard bb)
-        {
-            if (_remaining > 0f)
-            {
-                _remaining = MathF.Max(0f, _remaining - bb.Dt);
-                return BtStatus.Failure;
-            }
-            BtStatus st = _child.Tick(bb);
-            if (st == BtStatus.Success)
-            {
-                _remaining = _cooldownSec;
-            }
-            return st;
-        }
-
-        public override void Reset()
-        {
-            _remaining = 0f;
-            _child.Reset();
-        }
-    }
-
-    public sealed class BtAction : BtNode
-    {
-        private readonly Func<BotBlackboard, BtStatus> _execute;
-        public BtAction(Func<BotBlackboard, BtStatus> execute) => _execute = execute;
-        public override BtStatus Tick(BotBlackboard bb) => _execute(bb);
-    }
-
     /// <summary>
     /// Allocation-free compositional Behavior Tree brain constructing strategy-specific
     /// priority, acquireFiringLos peek, and stealth/kite/zone subtrees over ArenaBots/Common.
@@ -288,7 +138,7 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
         private readonly BotNavigationController _nav = new();
         private readonly BotGunneryController _gunnery = new();
         private readonly BotBlackboard _bb = new();
-        private readonly BtNode _root;
+        private readonly BtNode<BotBlackboard> _root;
         private BotThermalController _thermal;
         private BotCornerPeekController _cornerPeek;
         private float _lastSteer;
@@ -916,15 +766,15 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
             RingRisk.ClampDriftGoal(in obs, ref _bb.PatrolGoalX, ref _bb.PatrolGoalZ);
         }
 
-        private BtNode BuildTree(BehaviorTreeStrategyConfig cfg)
+        private BtNode<BotBlackboard> BuildTree(BehaviorTreeStrategyConfig cfg)
         {
-            var ringEscape = new BtSequence(
-                new BtCondition(bb =>
+            var ringEscape = new BtSequence<BotBlackboard>(
+                new BtCondition<BotBlackboard>(bb =>
                     bb.EscapeUrgency > 0f &&
                     (bb.EscapeUrgency >= 1.10f ||
                      (!bb.HasChassisDrop &&
                       !(bb.HasRepairDrop && bb.RepairDrop.RepairKind == FieldRepairKind.InstantCoreKit && bb.SelfDurability < 0.72f)))),
-                new BtAction(bb =>
+                new BtAction<BotBlackboard>(bb =>
                 {
                     bb.GoalX = bb.SafeRingCenterX;
                     bb.GoalZ = bb.SafeRingCenterZ;
@@ -933,9 +783,9 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
                     return BtStatus.Success;
                 }));
 
-            var ordnanceDodge = new BtSequence(
-                new BtCondition(bb => bb.HasDodge),
-                new BtAction(bb =>
+            var ordnanceDodge = new BtSequence<BotBlackboard>(
+                new BtCondition<BotBlackboard>(bb => bb.HasDodge),
+                new BtAction<BotBlackboard>(bb =>
                 {
                     bb.GoalX = bb.SelfPos.X + bb.DodgeX * 18f;
                     bb.GoalZ = bb.SelfPos.Z + bb.DodgeZ * 18f;
@@ -943,11 +793,11 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
                     return BtStatus.Success;
                 }));
 
-            var grabUrgentRepairDrop = new BtSequence(
-                new BtCondition(bb => bb.HasRepairDrop &&
+            var grabUrgentRepairDrop = new BtSequence<BotBlackboard>(
+                new BtCondition<BotBlackboard>(bb => bb.HasRepairDrop &&
                     ((bb.RepairDrop.RepairKind == FieldRepairKind.InstantCoreKit && bb.RepairDropDist < 85f && bb.SelfDurability < 0.75f) ||
                      (bb.SelfDurability < 0.65f && bb.RepairDropDist < 65f))),
-                new BtAction(bb =>
+                new BtAction<BotBlackboard>(bb =>
                 {
                     bb.GoalX = bb.RepairDrop.X;
                     bb.GoalZ = bb.RepairDrop.Z;
@@ -956,10 +806,10 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
                     return BtStatus.Success;
                 }));
 
-            var coverBreak = new BtSequence(
-                new BtCondition(bb => bb.HasTarget && bb.PeekCommitTimer <= 0f &&
+            var coverBreak = new BtSequence<BotBlackboard>(
+                new BtCondition<BotBlackboard>(bb => bb.HasTarget && bb.PeekCommitTimer <= 0f &&
                     (bb.SelfCoreHpRatio <= cfg.CoverBreakHpRatio || bb.AllWeaponsHot || bb.CoverBreakTimer > 0f)),
-                new BtAction(bb =>
+                new BtAction<BotBlackboard>(bb =>
                 {
                     if (bb.SelfCoreHpRatio <= cfg.CoverBreakHpRatio || bb.AllWeaponsHot)
                     {
@@ -987,9 +837,9 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
                     return BtStatus.Success;
                 }));
 
-            var grabRepairDrop = new BtSequence(
-                new BtCondition(bb => bb.HasRepairDrop && (!bb.HasTarget || bb.TargetDist > 75f || bb.SelfDurability < 0.72f)),
-                new BtAction(bb =>
+            var grabRepairDrop = new BtSequence<BotBlackboard>(
+                new BtCondition<BotBlackboard>(bb => bb.HasRepairDrop && (!bb.HasTarget || bb.TargetDist > 75f || bb.SelfDurability < 0.72f)),
+                new BtAction<BotBlackboard>(bb =>
                 {
                     bb.GoalX = bb.RepairDrop.X;
                     bb.GoalZ = bb.RepairDrop.Z;
@@ -998,9 +848,9 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
                     return BtStatus.Success;
                 }));
 
-            var grabUpgradeDrop = new BtSequence(
-                new BtCondition(bb => bb.HasDrop && (!bb.HasTarget || bb.TargetDist > 85f || bb.Drop.Chassis is not null || bb.Drop.IsContested)),
-                new BtAction(bb =>
+            var grabUpgradeDrop = new BtSequence<BotBlackboard>(
+                new BtCondition<BotBlackboard>(bb => bb.HasDrop && (!bb.HasTarget || bb.TargetDist > 85f || bb.Drop.Chassis is not null || bb.Drop.IsContested)),
+                new BtAction<BotBlackboard>(bb =>
                 {
                     bb.GoalX = bb.Drop.X;
                     bb.GoalZ = bb.Drop.Z;
@@ -1023,9 +873,9 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
                     return BtStatus.Success;
                 }));
 
-            var acquireFiringLos = new BtSequence(
-                new BtCondition(bb => bb.HasTarget && !bb.TargetHasLos && !bb.CornerPeekActive && bb.HasPeekPoint),
-                new BtAction(bb =>
+            var acquireFiringLos = new BtSequence<BotBlackboard>(
+                new BtCondition<BotBlackboard>(bb => bb.HasTarget && !bb.TargetHasLos && !bb.CornerPeekActive && bb.HasPeekPoint),
+                new BtAction<BotBlackboard>(bb =>
                 {
                     bb.GoalX = bb.PeekX;
                     bb.GoalZ = bb.PeekZ;
@@ -1036,18 +886,18 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
             var flankSubtree = BuildFlankAmbushSubtree(cfg);
             var kiteSubtree = BuildKiteSniperSubtree(cfg);
             var zoneSubtree = BuildZoneControllerSubtree(cfg);
-            var combatSubtree = new BtSelector(
-                new BtSequence(
-                    new BtCondition(bb => string.Equals(bb.EffectiveStrategyId, BotStrategyId.FlankAmbush, StringComparison.Ordinal)),
+            var combatSubtree = new BtSelector<BotBlackboard>(
+                new BtSequence<BotBlackboard>(
+                    new BtCondition<BotBlackboard>(bb => string.Equals(bb.EffectiveStrategyId, BotStrategyId.FlankAmbush, StringComparison.Ordinal)),
                     flankSubtree),
-                new BtSequence(
-                    new BtCondition(bb => string.Equals(bb.EffectiveStrategyId, BotStrategyId.KiteSniper, StringComparison.Ordinal)),
+                new BtSequence<BotBlackboard>(
+                    new BtCondition<BotBlackboard>(bb => string.Equals(bb.EffectiveStrategyId, BotStrategyId.KiteSniper, StringComparison.Ordinal)),
                     kiteSubtree),
                 zoneSubtree);
 
-            var spectatorEngage = new BtSequence(
-                new BtCondition(bb => bb.HasSpectator),
-                new BtAction(bb =>
+            var spectatorEngage = new BtSequence<BotBlackboard>(
+                new BtCondition<BotBlackboard>(bb => bb.HasSpectator),
+                new BtAction<BotBlackboard>(bb =>
                 {
                     bb.GoalX = bb.SafeRingCenterX;
                     bb.GoalZ = bb.SafeRingCenterZ;
@@ -1055,9 +905,9 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
                     return BtStatus.Success;
                 }));
 
-            var cornerPeekPersist = new BtSequence(
-                new BtCondition(bb => bb.CornerPeekActive),
-                new BtAction(bb =>
+            var cornerPeekPersist = new BtSequence<BotBlackboard>(
+                new BtCondition<BotBlackboard>(bb => bb.CornerPeekActive),
+                new BtAction<BotBlackboard>(bb =>
                 {
                     bb.GoalX = bb.CornerPeekGoalX;
                     bb.GoalZ = bb.CornerPeekGoalZ;
@@ -1067,32 +917,32 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
                     return BtStatus.Success;
                 }));
 
-            var huntContact = new BtSequence(
-                new BtCondition(bb => bb.HasContact),
-                new BtAction(bb =>
+            var huntContact = new BtSequence<BotBlackboard>(
+                new BtCondition<BotBlackboard>(bb => bb.HasContact),
+                new BtAction<BotBlackboard>(bb =>
                 {
                     bb.GoalX = bb.ContactX;
                     bb.GoalZ = bb.ContactZ;
                     return BtStatus.Success;
                 }));
 
-            var squadRegroup = new BtSequence(
-                new BtCondition(bb => bb.HasSquadAnchor),
-                new BtAction(bb =>
+            var squadRegroup = new BtSequence<BotBlackboard>(
+                new BtCondition<BotBlackboard>(bb => bb.HasSquadAnchor),
+                new BtAction<BotBlackboard>(bb =>
                 {
                     bb.GoalX = bb.SquadAnchorX;
                     bb.GoalZ = bb.SquadAnchorZ;
                     return BtStatus.Success;
                 }));
 
-            var patrolSweep = new BtAction(bb =>
+            var patrolSweep = new BtAction<BotBlackboard>(bb =>
             {
                 bb.GoalX = bb.PatrolGoalX;
                 bb.GoalZ = bb.PatrolGoalZ;
                 return BtStatus.Success;
             });
 
-            return new BtSelector(
+            return new BtSelector<BotBlackboard>(
                 ringEscape,
                 ordnanceDodge,
                 grabUrgentRepairDrop,
@@ -1108,9 +958,9 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
                 patrolSweep);
         }
 
-        private static BtNode BuildFlankAmbushSubtree(BehaviorTreeStrategyConfig cfg)
+        private static BtNode<BotBlackboard> BuildFlankAmbushSubtree(BehaviorTreeStrategyConfig cfg)
         {
-            var maneuverToFlank = new BtAction(bb =>
+            var maneuverToFlank = new BtAction<BotBlackboard>(bb =>
             {
                 if (!bb.HasTarget)
                 {
@@ -1136,7 +986,7 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
                 return BtStatus.Running;
             });
 
-            var commitPeekFire = new BtAction(bb =>
+            var commitPeekFire = new BtAction<BotBlackboard>(bb =>
             {
                 if (!bb.HasTarget)
                 {
@@ -1171,16 +1021,16 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
                 return bb.PeekCommitTimer > 0.05f ? BtStatus.Running : BtStatus.Success;
             });
 
-            return new BtSequence(
-                new BtCondition(bb => bb.HasTarget),
-                new BtMemSequence(maneuverToFlank, commitPeekFire));
+            return new BtSequence<BotBlackboard>(
+                new BtCondition<BotBlackboard>(bb => bb.HasTarget),
+                new BtMemSequence<BotBlackboard>(maneuverToFlank, commitPeekFire));
         }
 
-        private static BtNode BuildKiteSniperSubtree(BehaviorTreeStrategyConfig cfg)
+        private static BtNode<BotBlackboard> BuildKiteSniperSubtree(BehaviorTreeStrategyConfig cfg)
         {
-            return new BtSequence(
-                new BtCondition(bb => bb.HasTarget),
-                new BtAction(bb =>
+            return new BtSequence<BotBlackboard>(
+                new BtCondition<BotBlackboard>(bb => bb.HasTarget),
+                new BtAction<BotBlackboard>(bb =>
                 {
                     if (bb.CornerPeekActive)
                     {
@@ -1199,11 +1049,11 @@ namespace RustToDust.ArenaBots.Brains.BehaviorTree
                 }));
         }
 
-        private static BtNode BuildZoneControllerSubtree(BehaviorTreeStrategyConfig cfg)
+        private static BtNode<BotBlackboard> BuildZoneControllerSubtree(BehaviorTreeStrategyConfig cfg)
         {
-            return new BtSequence(
-                new BtCondition(bb => bb.HasTarget),
-                new BtAction(bb =>
+            return new BtSequence<BotBlackboard>(
+                new BtCondition<BotBlackboard>(bb => bb.HasTarget),
+                new BtAction<BotBlackboard>(bb =>
                 {
                     if (bb.CornerPeekActive)
                     {

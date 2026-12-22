@@ -1,5 +1,6 @@
 using System;
 using System.Numerics;
+using GameCult.Einherjar;
 using RustToDust.ArenaBots.Common;
 using RustToDust.ArenaBots.Contracts;
 using RustToDust.Core;
@@ -42,204 +43,6 @@ namespace RustToDust.ArenaBots.Brains.Goap
         EvadeOrdnance,
         PeekForLos,
         AcquireRepair
-    }
-
-    public readonly record struct GoapOperator(
-        GoapActionKind Kind,
-        GoapFact RequiredTrue,
-        GoapFact RequiredFalse,
-        GoapFact AddFacts,
-        GoapFact RemoveFacts,
-        float Cost);
-
-    /// <summary>
-    /// Deterministic, zero-allocation bounded A* symbolic GOAP planner over GoapFact bitmasks.
-    /// </summary>
-    public static class GoapPlanner
-    {
-        private const int MaxExpandedNodes = 64;
-
-        private struct SearchNode
-        {
-            public GoapFact State;
-            public float G;
-            public float F;
-            public int ParentIndex;
-            public GoapActionKind Action;
-            public int Depth;
-            public bool Closed;
-        }
-
-        public static int Plan(
-            GoapFact startState,
-            GoapFact goalRequiredTrue,
-            ReadOnlySpan<GoapOperator> operators,
-            int maxHorizon,
-            Span<GoapActionKind> outPlan)
-        {
-            if ((startState & goalRequiredTrue) == goalRequiredTrue)
-            {
-                return 0;
-            }
-
-            Span<SearchNode> nodes = stackalloc SearchNode[MaxExpandedNodes];
-            int count = 1;
-            nodes[0] = new SearchNode
-            {
-                State = startState,
-                G = 0f,
-                F = Heuristic(startState, goalRequiredTrue),
-                ParentIndex = -1,
-                Action = GoapActionKind.None,
-                Depth = 0,
-                Closed = false
-            };
-
-            int goalIndex = -1;
-            int bestPartialIndex = 0;
-            int bestPartialMissing = BitOperations.PopCount((uint)(goalRequiredTrue & ~startState));
-
-            while (true)
-            {
-                int currentIdx = -1;
-                float bestF = float.PositiveInfinity;
-                for (int i = 0; i < count; i++)
-                {
-                    if (!nodes[i].Closed && nodes[i].F < bestF)
-                    {
-                        bestF = nodes[i].F;
-                        currentIdx = i;
-                    }
-                }
-
-                if (currentIdx < 0)
-                {
-                    break;
-                }
-
-                nodes[currentIdx].Closed = true;
-                var cur = nodes[currentIdx];
-
-                if ((cur.State & goalRequiredTrue) == goalRequiredTrue)
-                {
-                    goalIndex = currentIdx;
-                    break;
-                }
-
-                if (cur.Depth >= maxHorizon)
-                {
-                    continue;
-                }
-
-                for (int opIdx = 0; opIdx < operators.Length; opIdx++)
-                {
-                    ref readonly var op = ref operators[opIdx];
-                    if ((cur.State & op.RequiredTrue) != op.RequiredTrue)
-                    {
-                        continue;
-                    }
-                    if ((cur.State & op.RequiredFalse) != 0)
-                    {
-                        continue;
-                    }
-
-                    GoapFact nextState = (cur.State | op.AddFacts) & ~op.RemoveFacts;
-                    if (nextState == cur.State)
-                    {
-                        continue;
-                    }
-
-                    float nextG = cur.G + op.Cost;
-                    float h = Heuristic(nextState, goalRequiredTrue);
-                    float nextF = nextG + h;
-                    int missingCount = BitOperations.PopCount((uint)(goalRequiredTrue & ~nextState));
-
-                    int nextDepth = cur.Depth + 1;
-                    bool dominated = false;
-                    int sameDepthIdx = -1;
-                    for (int i = 0; i < count; i++)
-                    {
-                        if (nodes[i].State == nextState)
-                        {
-                            if (nodes[i].Depth <= nextDepth && nodes[i].G <= nextG)
-                            {
-                                dominated = true;
-                                break;
-                            }
-                            if (nodes[i].Depth == nextDepth)
-                            {
-                                sameDepthIdx = i;
-                            }
-                        }
-                    }
-
-                    if (dominated)
-                    {
-                        continue;
-                    }
-
-                    if (sameDepthIdx >= 0)
-                    {
-                        nodes[sameDepthIdx].G = nextG;
-                        nodes[sameDepthIdx].F = nextF;
-                        nodes[sameDepthIdx].ParentIndex = currentIdx;
-                        nodes[sameDepthIdx].Action = op.Kind;
-                        nodes[sameDepthIdx].Closed = false;
-
-                        if (missingCount < bestPartialMissing ||
-                            (missingCount == bestPartialMissing && nextG < nodes[bestPartialIndex].G))
-                        {
-                            bestPartialMissing = missingCount;
-                            bestPartialIndex = sameDepthIdx;
-                        }
-                    }
-                    else if (count < MaxExpandedNodes)
-                    {
-                        int idx = count++;
-                        nodes[idx] = new SearchNode
-                        {
-                            State = nextState,
-                            G = nextG,
-                            F = nextF,
-                            ParentIndex = currentIdx,
-                            Action = op.Kind,
-                            Depth = nextDepth,
-                            Closed = false
-                        };
-
-                        if (missingCount < bestPartialMissing ||
-                            (missingCount == bestPartialMissing && nextG < nodes[bestPartialIndex].G))
-                        {
-                            bestPartialMissing = missingCount;
-                            bestPartialIndex = idx;
-                        }
-                    }
-                }
-            }
-
-            int traceIdx = goalIndex >= 0 ? goalIndex : bestPartialIndex;
-            if (traceIdx <= 0)
-            {
-                return 0;
-            }
-
-            Span<GoapActionKind> reversed = stackalloc GoapActionKind[8];
-            int len = 0;
-            while (traceIdx > 0 && len < reversed.Length)
-            {
-                reversed[len++] = nodes[traceIdx].Action;
-                traceIdx = nodes[traceIdx].ParentIndex;
-            }
-
-            int writeLen = Math.Min(len, outPlan.Length);
-            for (int i = 0; i < writeLen; i++)
-            {
-                outPlan[i] = reversed[len - 1 - i];
-            }
-            return writeLen;
-        }
-
-        private static float Heuristic(GoapFact state, GoapFact goal) => 0f;
     }
 
     /// <summary>
@@ -1010,36 +813,36 @@ namespace RustToDust.ArenaBots.Brains.Goap
             {
                 float escapeCost = _config.ActionCostRingEscape / MathF.Max(0.5f, escapeUrgency);
                 ops[opCount++] = new GoapOperator(
-                    GoapActionKind.EscapeRing,
-                    RequiredTrue: GoapFact.None,
-                    RequiredFalse: GoapFact.InsideSafeRing,
-                    AddFacts: GoapFact.InsideSafeRing,
-                    RemoveFacts: GoapFact.None,
-                    Cost: escapeCost);
+                    (byte)GoapActionKind.EscapeRing,
+                    requiredTrue: (uint)GoapFact.None,
+                    requiredFalse: (uint)GoapFact.InsideSafeRing,
+                    addFacts: (uint)GoapFact.InsideSafeRing,
+                    removeFacts: (uint)GoapFact.None,
+                    cost: escapeCost);
             }
 
             if ((worldState & GoapFact.OrdnanceSafe) == 0)
             {
                 float dodgeScale = _tuning.DodgeSkill > 0f ? Math.Clamp(_tuning.DodgeSkill, 0.50f, 1.80f) : 1.0f;
                 ops[opCount++] = new GoapOperator(
-                    GoapActionKind.EvadeOrdnance,
-                    RequiredTrue: GoapFact.None,
-                    RequiredFalse: GoapFact.OrdnanceSafe,
-                    AddFacts: GoapFact.OrdnanceSafe,
-                    RemoveFacts: GoapFact.None,
-                    Cost: (_config.ActionCostRingEscape * 0.85f) / dodgeScale);
+                    (byte)GoapActionKind.EvadeOrdnance,
+                    requiredTrue: (uint)GoapFact.None,
+                    requiredFalse: (uint)GoapFact.OrdnanceSafe,
+                    addFacts: (uint)GoapFact.OrdnanceSafe,
+                    removeFacts: (uint)GoapFact.None,
+                    cost: (_config.ActionCostRingEscape * 0.85f) / dodgeScale);
             }
 
             if ((worldState & GoapFact.ThermalReady) == 0)
             {
                 float coolScale = _tuning.CoolingWeight > 0f ? Math.Clamp(_tuning.CoolingWeight, 0.45f, 1.85f) : 1.0f;
                 ops[opCount++] = new GoapOperator(
-                    GoapActionKind.VentInCover,
-                    RequiredTrue: GoapFact.InsideSafeRing | GoapFact.OrdnanceSafe,
-                    RequiredFalse: GoapFact.ThermalReady,
-                    AddFacts: GoapFact.ThermalReady,
-                    RemoveFacts: GoapFact.None,
-                    Cost: _config.ActionCostVentInCover / coolScale);
+                    (byte)GoapActionKind.VentInCover,
+                    requiredTrue: (uint)(GoapFact.InsideSafeRing | GoapFact.OrdnanceSafe),
+                    requiredFalse: (uint)GoapFact.ThermalReady,
+                    addFacts: (uint)GoapFact.ThermalReady,
+                    removeFacts: (uint)GoapFact.None,
+                    cost: _config.ActionCostVentInCover / coolScale);
             }
 
             if ((worldState & GoapFact.HasChassisDropVisible) != 0 && (worldState & GoapFact.HasUpgradeChassis) == 0)
@@ -1049,24 +852,24 @@ namespace RustToDust.ArenaBots.Brains.Goap
                     : GoapFact.InsideSafeRing | GoapFact.OrdnanceSafe | GoapFact.HasChassisDropVisible;
                 float chassisGreed = _tuning.IsNeutral ? 1.0f : Math.Clamp(_tuning.LootGreed * _tuning.ChassisUpgradeBias, 0.45f, 2.50f);
                 ops[opCount++] = new GoapOperator(
-                    GoapActionKind.AcquireChassis,
-                    RequiredTrue: chassisReq,
-                    RequiredFalse: GoapFact.HasUpgradeChassis,
-                    AddFacts: GoapFact.HasUpgradeChassis,
-                    RemoveFacts: GoapFact.None,
-                    Cost: _config.ActionCostScavenge / chassisGreed);
+                    (byte)GoapActionKind.AcquireChassis,
+                    requiredTrue: (uint)chassisReq,
+                    requiredFalse: (uint)GoapFact.HasUpgradeChassis,
+                    addFacts: (uint)GoapFact.HasUpgradeChassis,
+                    removeFacts: (uint)GoapFact.None,
+                    cost: _config.ActionCostScavenge / chassisGreed);
             }
 
             if ((worldState & GoapFact.HasModuleDropVisible) != 0 && (worldState & GoapFact.HasTargetWeapons) == 0)
             {
                 float modGreed = _tuning.LootGreed > 0f ? Math.Clamp(_tuning.LootGreed, 0.45f, 2.20f) : 1.0f;
                 ops[opCount++] = new GoapOperator(
-                    GoapActionKind.AcquireModule,
-                    RequiredTrue: GoapFact.InsideSafeRing | GoapFact.OrdnanceSafe | GoapFact.HasModuleDropVisible,
-                    RequiredFalse: GoapFact.HasTargetWeapons,
-                    AddFacts: GoapFact.HasTargetWeapons,
-                    RemoveFacts: GoapFact.None,
-                    Cost: (_config.ActionCostScavenge * 1.15f) / modGreed);
+                    (byte)GoapActionKind.AcquireModule,
+                    requiredTrue: (uint)(GoapFact.InsideSafeRing | GoapFact.OrdnanceSafe | GoapFact.HasModuleDropVisible),
+                    requiredFalse: (uint)GoapFact.HasTargetWeapons,
+                    addFacts: (uint)GoapFact.HasTargetWeapons,
+                    removeFacts: (uint)GoapFact.None,
+                    cost: (_config.ActionCostScavenge * 1.15f) / modGreed);
             }
 
             if ((worldState & GoapFact.HasRepairDropVisible) != 0 && (worldState & GoapFact.HullRepaired) == 0)
@@ -1077,35 +880,35 @@ namespace RustToDust.ArenaBots.Brains.Goap
                     ? GoapFact.OrdnanceSafe | GoapFact.HasRepairDropVisible
                     : GoapFact.InsideSafeRing | GoapFact.OrdnanceSafe | GoapFact.HasRepairDropVisible;
                 ops[opCount++] = new GoapOperator(
-                    GoapActionKind.AcquireRepair,
-                    RequiredTrue: repairReq,
-                    RequiredFalse: GoapFact.HullRepaired,
-                    AddFacts: GoapFact.HullRepaired,
-                    RemoveFacts: GoapFact.None,
-                    Cost: repairCost);
+                    (byte)GoapActionKind.AcquireRepair,
+                    requiredTrue: (uint)repairReq,
+                    requiredFalse: (uint)GoapFact.HullRepaired,
+                    addFacts: (uint)GoapFact.HullRepaired,
+                    removeFacts: (uint)GoapFact.None,
+                    cost: repairCost);
             }
 
             if ((worldState & GoapFact.HasFiringLos) == 0)
             {
                 ops[opCount++] = new GoapOperator(
-                    GoapActionKind.PeekForLos,
-                    RequiredTrue: GoapFact.InsideSafeRing | GoapFact.OrdnanceSafe | GoapFact.ThermalReady | GoapFact.HasVisibleEnemy,
-                    RequiredFalse: GoapFact.HasFiringLos,
-                    AddFacts: GoapFact.HasFiringLos,
-                    RemoveFacts: GoapFact.None,
-                    Cost: _config.ActionCostFlank * 0.75f);
+                    (byte)GoapActionKind.PeekForLos,
+                    requiredTrue: (uint)(GoapFact.InsideSafeRing | GoapFact.OrdnanceSafe | GoapFact.ThermalReady | GoapFact.HasVisibleEnemy),
+                    requiredFalse: (uint)GoapFact.HasFiringLos,
+                    addFacts: (uint)GoapFact.HasFiringLos,
+                    removeFacts: (uint)GoapFact.None,
+                    cost: _config.ActionCostFlank * 0.75f);
             }
 
             if ((worldState & GoapFact.HasFlankPosition) == 0)
             {
                 float flankScale = _tuning.FlankSkill > 0f ? Math.Clamp(_tuning.FlankSkill, 0.50f, 1.80f) : 1.0f;
                 ops[opCount++] = new GoapOperator(
-                    GoapActionKind.FlankTarget,
-                    RequiredTrue: GoapFact.InsideSafeRing | GoapFact.OrdnanceSafe | GoapFact.ThermalReady | GoapFact.HasVisibleEnemy,
-                    RequiredFalse: GoapFact.HasFlankPosition,
-                    AddFacts: GoapFact.HasFlankPosition,
-                    RemoveFacts: GoapFact.None,
-                    Cost: _config.ActionCostFlank / flankScale);
+                    (byte)GoapActionKind.FlankTarget,
+                    requiredTrue: (uint)(GoapFact.InsideSafeRing | GoapFact.OrdnanceSafe | GoapFact.ThermalReady | GoapFact.HasVisibleEnemy),
+                    requiredFalse: (uint)GoapFact.HasFlankPosition,
+                    addFacts: (uint)GoapFact.HasFlankPosition,
+                    removeFacts: (uint)GoapFact.None,
+                    cost: _config.ActionCostFlank / flankScale);
             }
 
             GoapFact assaultPrecond = GoapFact.InsideSafeRing | GoapFact.OrdnanceSafe | GoapFact.ThermalReady | GoapFact.HasVisibleEnemy | GoapFact.HasFiringLos;
@@ -1115,33 +918,33 @@ namespace RustToDust.ArenaBots.Brains.Goap
             }
             float aggroScale = _tuning.Aggression > 0f ? Math.Clamp(_tuning.Aggression, 0.50f, 1.80f) : 1.0f;
             ops[opCount++] = new GoapOperator(
-                GoapActionKind.Assault,
-                RequiredTrue: assaultPrecond,
-                RequiredFalse: GoapFact.None,
-                AddFacts: GoapFact.EnemyNeutralized,
-                RemoveFacts: GoapFact.None,
-                Cost: _config.ActionCostAssault / aggroScale);
+                (byte)GoapActionKind.Assault,
+                requiredTrue: (uint)assaultPrecond,
+                requiredFalse: (uint)GoapFact.None,
+                addFacts: (uint)GoapFact.EnemyNeutralized,
+                removeFacts: (uint)GoapFact.None,
+                cost: _config.ActionCostAssault / aggroScale);
 
             if ((worldState & GoapFact.HasVisibleEnemy) == 0)
             {
                 if ((worldState & GoapFact.HasContactLead) != 0)
                 {
                     ops[opCount++] = new GoapOperator(
-                        GoapActionKind.SearchContact,
-                        RequiredTrue: GoapFact.InsideSafeRing | GoapFact.OrdnanceSafe | GoapFact.HasContactLead,
-                        RequiredFalse: GoapFact.HasVisibleEnemy,
-                        AddFacts: GoapFact.HasVisibleEnemy | GoapFact.HasFiringLos,
-                        RemoveFacts: GoapFact.None,
-                        Cost: _config.ActionCostAssault * 1.1f);
+                        (byte)GoapActionKind.SearchContact,
+                        requiredTrue: (uint)(GoapFact.InsideSafeRing | GoapFact.OrdnanceSafe | GoapFact.HasContactLead),
+                        requiredFalse: (uint)GoapFact.HasVisibleEnemy,
+                        addFacts: (uint)(GoapFact.HasVisibleEnemy | GoapFact.HasFiringLos),
+                        removeFacts: (uint)GoapFact.None,
+                        cost: _config.ActionCostAssault * 1.1f);
                 }
 
                 ops[opCount++] = new GoapOperator(
-                    GoapActionKind.HoldZone,
-                    RequiredTrue: GoapFact.InsideSafeRing | GoapFact.OrdnanceSafe,
-                    RequiredFalse: GoapFact.HasVisibleEnemy,
-                    AddFacts: GoapFact.InZoneControl | GoapFact.HasVisibleEnemy | GoapFact.HasFiringLos,
-                    RemoveFacts: GoapFact.None,
-                    Cost: _config.ActionCostAssault * 1.4f);
+                    (byte)GoapActionKind.HoldZone,
+                    requiredTrue: (uint)(GoapFact.InsideSafeRing | GoapFact.OrdnanceSafe),
+                    requiredFalse: (uint)GoapFact.HasVisibleEnemy,
+                    addFacts: (uint)(GoapFact.InZoneControl | GoapFact.HasVisibleEnemy | GoapFact.HasFiringLos),
+                    removeFacts: (uint)GoapFact.None,
+                    cost: _config.ActionCostAssault * 1.4f);
             }
 
             GoapFact goal = SelectGoal(
@@ -1154,7 +957,17 @@ namespace RustToDust.ArenaBots.Brains.Goap
                 hasCloseThreat,
                 selfDurability,
                 repairDist);
-            _planLength = GoapPlanner.Plan(worldState, goal, ops.Slice(0, opCount), _config.PlanHorizon, _plan);
+            Span<byte> rawPlan = stackalloc byte[8];
+            _planLength = GoapPlanner.Plan(
+                (uint)worldState,
+                (uint)goal,
+                ops.Slice(0, opCount),
+                _config.PlanHorizon,
+                rawPlan);
+            for (int i = 0; i < _planLength; i++)
+            {
+                _plan[i] = (GoapActionKind)rawPlan[i];
+            }
             _planStepIndex = 0;
 
             if (_planLength == 0)
