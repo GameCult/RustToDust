@@ -7,6 +7,9 @@ uniform sampler2D base_mask_tex : filter_linear_mipmap, repeat_disable;
 uniform sampler2D cutout_mask_tex : filter_nearest, repeat_disable;
 uniform float has_cutout_mask = 0.0;
 uniform float cutout_max_dist_m = 436.0;
+uniform sampler2D hero_cliff_mask_tex : filter_linear, repeat_disable;
+uniform vec4 hero_cliff_mask_bounds = vec4(0.0, -750.0, 780.0, 650.0);
+uniform float hero_cliff_active = 0.0;
 uniform sampler2D outer_dem_tex : filter_linear, repeat_disable;
 uniform sampler2D outer_mask_tex : filter_linear_mipmap, repeat_disable;
 uniform sampler2D delta_height_tex : filter_linear, repeat_disable;
@@ -457,6 +460,17 @@ float sample_world_height_plus_disp(vec2 world_xz, vec2 cam_xz, float has_delta)
 		+ sample_vertex_disp(world_xz, cam_xz, has_delta);
 }
 
+float sample_hero_cliff_mask(vec2 world_xz) {
+	if (hero_cliff_active <= 0.5 || is_sion <= 0.5) {
+		return 0.0;
+	}
+	vec2 rel = (world_xz - hero_cliff_mask_bounds.xy) / max(hero_cliff_mask_bounds.zw, vec2(1.0));
+	if (rel.x <= 0.0 || rel.x >= 1.0 || rel.y <= 0.0 || rel.y >= 1.0) {
+		return 0.0;
+	}
+	return textureLod(hero_cliff_mask_tex, rel, 0.0).r;
+}
+
 // Normal-aligned stratified Valais limestone displacement for steep inner crags (Valere & Tourbillon).
 // Strictly gated to exposed rock (cls.r) with a 4.5m cutout safety collar so zero displaced stone
 // ever clips into castle masonry, bastion walls, ramps, or streets.
@@ -464,6 +478,24 @@ vec3 sample_cliff_disp_vec(vec2 world_xz, vec2 cam_xz, float has_delta, out floa
 	out_ledge_grad_y = 0.0;
 	if (is_sion <= 0.5) {
 		return vec3(0.0);
+	}
+	if (hero_cliff_active > 0.5) {
+		vec2 rel_h = (world_xz - hero_cliff_mask_bounds.xy) / max(hero_cliff_mask_bounds.zw, vec2(1.0));
+		if (rel_h.x > 0.0 && rel_h.x < 1.0 && rel_h.y > 0.0 && rel_h.y < 1.0) {
+			float hero_mask = textureLod(hero_cliff_mask_tex, rel_h, 0.0).r;
+			if (hero_mask <= 0.001) {
+				return vec3(0.0);
+			}
+			float half_arena_h = map_size * 0.5;
+			float max_idx_h = dem_grid_res - 1.0;
+			vec2 dem_uv_h = ((clamp(world_xz, vec2(-half_arena_h), vec2(half_arena_h)) + half_arena_h) / map_size * max_idx_h + 0.5) / dem_grid_res;
+			float dem_step_h = (1.0 / map_size * max_idx_h) / dem_grid_res;
+			float bC_h = textureLod(base_dem_tex, dem_uv_h, 0.0).r * dem_scale_span;
+			float bR_h = textureLod(base_dem_tex, dem_uv_h + vec2(dem_step_h, 0.0), 0.0).r * dem_scale_span;
+			float bU_h = textureLod(base_dem_tex, dem_uv_h + vec2(0.0, dem_step_h), 0.0).r * dem_scale_span;
+			vec3 n_dem_h = normalize(vec3(bC_h - bR_h, 0.5, bC_h - bU_h));
+			return -n_dem_h * (0.75 * hero_mask);
+		}
 	}
 	float cam_dist_xz = length(world_xz - cam_xz);
 	if (cam_dist_xz >= 340.0) {
@@ -1062,6 +1094,15 @@ void fragment() {
 	float dist2 = dot(cam_d, cam_d);
 	float cam_dist = sqrt(dist2);
 	vec3 view_dir = cam_d / max(1e-4, cam_dist);
+
+	// Strictly inside the Valere/Tourbillon hero cliff mask, discard coarse CDLOD fragments so
+	// 1m-4m terrain chords never poke through the 0.5m tessellated cliffs, while keeping the
+	// 0..1.1m outer collar tucked behind borderFade for zero perimeter seams.
+	if (hero_cliff_active > 0.5 && is_sion > 0.5 && border_dist <= 0.001 && cam_dist < 1950.0) {
+		if (sample_hero_cliff_mask(wp.xz) > 0.04) {
+			discard;
+		}
+	}
 
 	vec2 baked_uv = has_delta > 0.5 ? to_baked_uv_world(wp.xz) : vec2(0.5);
 	vec4 mat = has_delta > 0.5 ? textureLod(delta_height_tex, baked_uv, 0.0) : vec4(0.0, 0.88, 0.0, 0.0);

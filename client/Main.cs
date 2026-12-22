@@ -211,6 +211,8 @@ public partial class Main : Node3D
     private readonly List<double> _tourCpuMs = new();
     private int? _tourQuitCode;
     private bool HasTourRun => _tourPoses.Count > 0;
+    private SionHeroCliffMesh? _heroCliffMesh;
+    private string? _heroCliffLoadedDir;
     private int _perfWaitConnectFrames;
     private int _perfPhysicsTicks;
     private long _perfLastFrameTick;
@@ -832,8 +834,12 @@ public partial class Main : Node3D
         _mainMenu.SetDefaults(_callsign, _directoryUrl, _mapKind, DefaultNetPort, _squadSize);
         _serverBrowser.Configure(_directoryUrl, _callsign, _lastEndpoint);
 
-        if ((_perfTargetFrames > 0 && ArenaSession.PerfEnabled) || _tourPerfEnabled)
+        if ((_perfTargetFrames > 0 && ArenaSession.PerfEnabled) || _tourPerfEnabled || HasTourRun)
         {
+            if (_atmosphere.HeroCliffEffect is not null)
+            {
+                _atmosphere.HeroCliffEffect.ProfilingEnabled = true;
+            }
             if (_atmosphere.VolumetricEffect is not null)
             {
                 _atmosphere.VolumetricEffect.ProfilingEnabled = true;
@@ -1683,12 +1689,14 @@ public partial class Main : Node3D
             _sionWater.Sync(state, _camera.GlobalPosition);
             _foliage.Sync(state, _camera.GlobalPosition);
             _props.Sync(state, _camera.GlobalPosition);
+            SyncHeroCliffEffect(state.SionMap);
             _groundCover.Sync(_terrain, state.SionMap, _atmosphere, _camera.GlobalPosition, _elapsedSeconds);
         }
         else
         {
             _sionOccluders.Unload();
             _sionWater.HideWater();
+            SyncHeroCliffEffect(null);
             _groundCover.Sync(_terrain, null, _atmosphere, _camera.GlobalPosition, _elapsedSeconds);
         }
     }
@@ -1847,11 +1855,12 @@ public partial class Main : Node3D
             double prims = Performance.GetMonitor(Performance.Monitor.RenderTotalPrimitivesInFrame);
             double objs = Performance.GetMonitor(Performance.Monitor.RenderTotalObjectsInFrame);
             var volFx = _atmosphere.VolumetricEffect;
+            var hcFx = _atmosphere.HeroCliffEffect;
             var gcFx = _atmosphere.GroundCoverEffect;
             var csFx = _atmosphere.ContactShadowsEffect;
             GD.Print(string.Format(
                 CultureInfo.InvariantCulture,
-                "TOUR_PERF id={0} q={1} pitch={2:F1} frameMs={3:F2} vpGpuMs={4:F2} vpCpuMs={5:F2} dc={6:F0} prims={7:F0} objs={8:F0} lod1={9} lod2={10} kit={11} culled={12} volTot={13:F3} clouds={14:F3} godrays={15:F3} volMarch={16:F3} volComp={17:F3} gcTot={18:F3} csMs={19:F3} cloudSize={20}x{21}",
+                "TOUR_PERF id={0} q={1} pitch={2:F1} frameMs={3:F2} vpGpuMs={4:F2} vpCpuMs={5:F2} dc={6:F0} prims={7:F0} objs={8:F0} lod1={9} lod2={10} kit={11} culled={12} volTot={13:F3} clouds={14:F3} godrays={15:F3} volMarch={16:F3} volComp={17:F3} hcMs={18:F3} gcTot={19:F3} csMs={20:F3} cloudSize={21}x{22}",
                 pose.Id,
                 _graphicsSettings.TerrainQuality,
                 pose.PitchDeg,
@@ -1870,6 +1879,7 @@ public partial class Main : Node3D
                 volFx?.LastGodrayGpuMs ?? 0.0,
                 volFx?.LastMarchGpuMs ?? 0.0,
                 volFx?.LastCompGpuMs ?? 0.0,
+                hcFx?.LastDrawGpuMs ?? 0.0,
                 gcFx?.LastTotalGpuMs ?? 0.0,
                 csFx?.LastGpuMs ?? 0.0,
                 volFx?.LastCloudSize.X ?? 0,
@@ -2275,7 +2285,75 @@ public partial class Main : Node3D
         }
         _foliage.SyncBackdrop(_menuSionData, _camera.GlobalPosition);
         _props.SyncBackdrop(_menuSionData, _camera.GlobalPosition);
+        SyncHeroCliffEffect(_menuSionData);
         _groundCover.Sync(_terrain, _menuSionData, _atmosphere, _camera.GlobalPosition, _elapsedSeconds);
+    }
+
+    private void SyncHeroCliffEffect(SionMapData? sionMap)
+    {
+        var hcFx = _atmosphere?.HeroCliffEffect;
+        if (hcFx is null)
+        {
+            _terrain?.SetHeroCliffActive(false);
+            return;
+        }
+
+        if (sionMap is null || _mapKind != ArenaMapKind.Sion)
+        {
+            hcFx.SetActive(false);
+            _terrain?.SetHeroCliffActive(false);
+            return;
+        }
+
+        if (!string.Equals(_heroCliffLoadedDir, sionMap.DirectoryPath, StringComparison.OrdinalIgnoreCase))
+        {
+            _heroCliffLoadedDir = sionMap.DirectoryPath;
+            string rclfPath = System.IO.Path.Combine(sionMap.DirectoryPath, "valere_tourbillon_cliffs.rclf");
+            _heroCliffMesh = SionHeroCliffMesh.TryLoad(rclfPath, out SionHeroCliffMesh? loaded) ? loaded : null;
+            if (_heroCliffMesh is null)
+            {
+                GD.PrintErr($"HeroCliffTessCompositorEffect: could not load '{rclfPath}', keeping TerrainRenderer fallback.");
+            }
+        }
+
+        if (_heroCliffMesh is null)
+        {
+            hcFx.SetActive(false);
+            _terrain?.SetHeroCliffActive(false);
+            return;
+        }
+
+        AtmosphereLutBaker.BakedAtmosphere? baked = _atmosphere.CurrentBaked;
+        WeatherState weather = _atmosphere.CurrentVisualWeather;
+        Vector4 weatherSurface = new(
+            weather.SurfaceWetness,
+            weather.SnowCover,
+            weather.GetSnowLineWorldY(),
+            _elapsedSeconds);
+
+        hcFx.SetQualityTier((int)_graphicsSettings.TerrainQuality);
+        hcFx.UpdateSnapshot(snap =>
+        {
+            snap.Active = true;
+            snap.IsSion = true;
+            snap.ElapsedTime = _elapsedSeconds;
+            snap.QualityTier = (int)_graphicsSettings.TerrainQuality;
+            snap.CliffMesh = _heroCliffMesh;
+            snap.PbrAssets = _terrain.PbrAssets;
+            snap.SkyViewTex = baked?.SkyViewTexture;
+            snap.SurfaceTex = _terrain.SionSurfaceTex;
+            snap.BaseMaskTex = _terrain.SionMaskTex;
+            snap.SunDir = _atmosphere.LiveSunDirection;
+            snap.SunEnergy = _atmosphere.LiveSunEnergy;
+            snap.SunColor = _atmosphere.LiveSunColor;
+            snap.HorizonElevRad = baked?.HorizonElevationRad ?? -0.0124f;
+            snap.SkyExposure = _atmosphere.LiveSkyExposure;
+            snap.NightFactor = _atmosphere.NightFactor;
+            snap.WeatherSurface = weatherSurface;
+            snap.MapSizeMeters = _terrain.MapSizeMeters;
+        });
+
+        _terrain.SetHeroCliffActive(hcFx.IsActiveThisFrame);
     }
 
     private void EnsureMenuSionBackdrop()
@@ -3285,6 +3363,7 @@ public partial class Main : Node3D
             _foliage.Sync(state, _camera.GlobalPosition);
             _props.Sync(state, _camera.GlobalPosition);
             _sionWater.Sync(state, _camera.GlobalPosition);
+            SyncHeroCliffEffect(state.SionMap);
             _groundCover.Sync(_terrain, state.SionMap, _atmosphere, _camera.GlobalPosition, _elapsedSeconds);
         }
         else
@@ -3300,6 +3379,7 @@ public partial class Main : Node3D
             {
                 _arena.Sync(_session, _elapsedSeconds, 0f, 1f);
             }
+            SyncHeroCliffEffect(null);
             _groundCover.Sync(_terrain, null, _atmosphere, _camera.GlobalPosition, _elapsedSeconds);
         }
 
@@ -4058,6 +4138,7 @@ public partial class Main : Node3D
             _sionWater.Sync(state, _camera.GlobalPosition);
             _foliage.Sync(state, _camera.GlobalPosition);
             _props.Sync(state, _camera.GlobalPosition);
+            SyncHeroCliffEffect(state.SionMap);
             _groundCover.Sync(_terrain, state.SionMap, _atmosphere, _camera.GlobalPosition, _elapsedSeconds);
         }
         _hud.Sync(_session, alpha);
@@ -4850,6 +4931,7 @@ public partial class Main : Node3D
                     _sionWater.Sync(_session.ViewState, _camera.GlobalPosition);
                     _foliage.Sync(_session.ViewState, _camera.GlobalPosition);
                     _props.Sync(_session.ViewState, _camera.GlobalPosition);
+                    SyncHeroCliffEffect(_session.ViewState.SionMap);
                     _groundCover.Sync(_terrain, _session.ViewState.SionMap, _atmosphere, _camera.GlobalPosition, _elapsedSeconds);
                 }
                 else
@@ -4857,6 +4939,7 @@ public partial class Main : Node3D
                     _sionOccluders.Unload();
                     _fortressBreach.ClearVisuals();
                     _sionWater.HideWater();
+                    SyncHeroCliffEffect(null);
                     _groundCover.Sync(_terrain, null, _atmosphere, _camera.GlobalPosition, _elapsedSeconds);
                 }
                 _lobbyScreen.Sync(_session);
@@ -4919,6 +5002,7 @@ public partial class Main : Node3D
                 _sionWater.Sync(_session.ViewState, _camera.GlobalPosition);
                 _foliage.Sync(_session.ViewState, _camera.GlobalPosition);
                 _props.Sync(_session.ViewState, _camera.GlobalPosition);
+                SyncHeroCliffEffect(_session.ViewState.SionMap);
                 _groundCover.Sync(_terrain, _session.ViewState.SionMap, _atmosphere, _camera.GlobalPosition, _elapsedSeconds);
             }
             else
@@ -4926,6 +5010,7 @@ public partial class Main : Node3D
                 _sionOccluders.Unload();
                 _fortressBreach.ClearVisuals();
                 _sionWater.HideWater();
+                SyncHeroCliffEffect(null);
                 _groundCover.Sync(_terrain, null, _atmosphere, _camera.GlobalPosition, _elapsedSeconds);
             }
             long th0 = Stopwatch.GetTimestamp();
@@ -5035,6 +5120,7 @@ public partial class Main : Node3D
                 _sionWater.Sync(_session.ViewState, _camera.GlobalPosition);
                 _foliage.Sync(_session.ViewState, _camera.GlobalPosition);
                 _props.Sync(_session.ViewState, _camera.GlobalPosition);
+                SyncHeroCliffEffect(_session.ViewState.SionMap);
                 _groundCover.Sync(_terrain, _session.ViewState.SionMap, _atmosphere, _camera.GlobalPosition, _elapsedSeconds);
             }
             else
@@ -5042,6 +5128,7 @@ public partial class Main : Node3D
                 _sionOccluders.Unload();
                 _fortressBreach.ClearVisuals();
                 _sionWater.HideWater();
+                SyncHeroCliffEffect(null);
                 _groundCover.Sync(_terrain, null, _atmosphere, _camera.GlobalPosition, _elapsedSeconds);
             }
             if (!_showcaseConfigured)
@@ -5339,6 +5426,10 @@ public partial class Main : Node3D
         int ticks = Math.Max(1, _perfPhysicsTicks);
         GD.Print($"StepBreakdownMs/tick: ring={ArenaSession.PerfRingMs / ticks:F2} nav={ArenaSession.PerfNavMs / ticks:F2} ai={ArenaSession.PerfAiMs / ticks:F2} drive={ArenaSession.PerfDriveMs / ticks:F2} world={ArenaSession.PerfWorldMs / ticks:F2} sync={ArenaSession.PerfBodySyncMs / ticks:F2} detect={ArenaSession.PerfDetectMs / ticks:F2} weapons={ArenaSession.PerfWeaponsMs / ticks:F2} drones={ArenaSession.PerfDronesMs / ticks:F2}");
         GD.Print($"CombatProbes: syncDamageHeatMsTotal={VehicleVisualInstance.PerfDamageHeatMs:F2} matDups={VehicleVisualInstance.PerfMaterialDupCount} bakeTileMsTotal={TerrainRenderer.PerfBakeTileMs:F2} bakeTileCalls={TerrainRenderer.PerfBakeTileCalls} debrisActive={_arena.Debris.ActiveCount} gpuSparksEmitted={_arena.GpuSparks.TotalEmittedCount} volEmitters={_arena.Volumetrics.ActiveEmitterCount} volImpulses={_arena.Volumetrics.ActiveImpulseCount} flashLightsPeak={_arena.Particles.PeakFlashLightCount} tracers={_session?.ViewState.Tracers.Count ?? 0}");
+        if (_atmosphere.HeroCliffEffect is { } hcFx)
+        {
+            GD.Print($"Cut75bHeroCliffGpuMs: draw={hcFx.LastDrawGpuMs:F3} active={hcFx.IsActiveThisFrame}");
+        }
         if (_atmosphere.GroundCoverEffect is { } gcFx)
         {
             GD.Print($"Cut13f3bGroundCoverGpuMs: total={gcFx.LastTotalGpuMs:F3} cull={gcFx.LastCullGpuMs:F3} draw={gcFx.LastDrawGpuMs:F3} active={gcFx.GroundCoverActive}");
