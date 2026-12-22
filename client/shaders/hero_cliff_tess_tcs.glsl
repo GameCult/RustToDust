@@ -71,19 +71,10 @@ void main() {
         }
 
         if (!culled) {
+            // Rely on frustum culling + post-TES hardware PolygonCullMode.Back so grazing
+            // displaced faces never tear open pre-TES vertical slits.
             vec3 faceRaw = cross(p1 - p0, p2 - p0);
-            float faceLen2 = dot(faceRaw, faceRaw);
-            if (faceLen2 > 1e-12) {
-                vec3 faceN = faceRaw * inversesqrt(faceLen2);
-                vec3 toCam = u_frame.camPosTime.xyz - center;
-                float camLen2 = dot(toCam, toCam);
-                if (camLen2 > 1e-8) {
-                    float invCam = inversesqrt(camLen2);
-                    if (dot(faceN, toCam * invCam) < -0.35) {
-                        culled = true;
-                    }
-                }
-            } else {
+            if (dot(faceRaw, faceRaw) <= 1e-12) {
                 culled = true;
             }
         }
