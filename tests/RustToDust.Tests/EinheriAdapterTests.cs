@@ -533,5 +533,139 @@ namespace RustToDust.Tests
             session.Step();
             AssertFinitePose(session.State.Contenders[0]);
         }
+
+        [Fact]
+        public void LootNearest_EnforcesFilterWithPreferredHandle_AndNeverDowngradesOrPingPongsOnChassis()
+        {
+            using var session = new ArenaSession(
+                seed: 7107,
+                ArenaMapKind.Desert,
+                slot0Human: false,
+                skipInitialDrop: true,
+                recordStepEvents: false,
+                enableCameraDrones: false);
+
+            var self = session.State.Contenders[0];
+            IsolateOthers(session, keepA: 0);
+            ClearGroundDrops(session);
+
+            // Put contender 0 in a Ferret chassis
+            session.SetContenderPose(0, 0f, 80f, yaw: 0f);
+            session.State.SpawnChassisDrop(0f, 80f, Catalog.Ferret, isContested: true);
+            Assert.True(session.State.TrySwapNearbyChassis(0));
+            Assert.Equal(Catalog.Ferret.Id, self.Grid.Spec.Id);
+
+            // Clear the discarded Jackal drop, then spawn:
+            // 1) A dead/wrecked Jackal chassis drop right next to self (2m away)
+            // 2) A wrecked Ferret chassis drop right next to self (2.5m away)
+            // 3) A weapon module drop 25m away
+            ClearGroundDrops(session);
+            var deadJackal = session.State.SpawnChassisDrop(2f, 80f, Catalog.Jackal, isContested: false, isSalvagedWreck: true);
+            var deadFerret = session.State.SpawnChassisDrop(-2.5f, 80f, Catalog.Ferret, isContested: false, isSalvagedWreck: true);
+            var autocannon = session.State.SpawnModuleDrop(0f, 105f, Catalog.Autocannon);
+
+            using var adapter = new RustToDustEinheriAdapter(session, 0);
+
+            // A. preferredHandle pointing to a Jackal chassis drop must NOT bypass EinheriLootFilter.Weapon
+            var weaponLootWithWrongHandle = TacticalIntent.LootNearest(
+                EinheriLootFilter.Weapon,
+                preferredHandle: RustToDustEinheriAdapter.DropHandleBase + (uint)deadJackal.Id);
+            EinheriExecutionFeedback fbWeapon = adapter.Execute(in weaponLootWithWrongHandle);
+            Assert.NotEqual(EinheriIntentStatus.Blocked, fbWeapon.Status);
+            Assert.False(self.HoldChassisSwapCmd);
+            // Must steer toward the weapon drop at Z=105 rather than staying on top of Jackal at Z=80
+            Assert.True(self.ThrottleCmd > 0f);
+
+            // B. LootNearest(Any) or LootNearest(ChassisOrHull) targeting dead Jackal or same-tier Ferret must NEVER hold ChassisSwap or downgrade
+            var anyLootWithJackalHandle = TacticalIntent.LootNearest(
+                EinheriLootFilter.Any,
+                preferredHandle: RustToDustEinheriAdapter.DropHandleBase + (uint)deadJackal.Id);
+            for (int t = 0; t < 30; t++)
+            {
+                adapter.Execute(in anyLootWithJackalHandle);
+                Assert.False(self.HoldChassisSwapCmd);
+                session.Step();
+            }
+            Assert.Equal(Catalog.Ferret.Id, self.Grid.Spec.Id);
+
+            var chassisOnlyWithFerretWreck = TacticalIntent.LootNearest(
+                EinheriLootFilter.ChassisOrHull,
+                preferredHandle: RustToDustEinheriAdapter.DropHandleBase + (uint)deadFerret.Id);
+            for (int t = 0; t < 30; t++)
+            {
+                EinheriExecutionFeedback fbChassis = adapter.Execute(in chassisOnlyWithFerretWreck);
+                Assert.False(self.HoldChassisSwapCmd);
+                Assert.Equal(EinheriIntentStatus.Blocked, fbChassis.Status);
+                session.Step();
+            }
+            Assert.Equal(Catalog.Ferret.Id, self.Grid.Spec.Id);
+            Assert.False(autocannon.PickedUp);
+        }
+
+        [Fact]
+        public void RetreatAndRepair_DoesNotHoldStationaryUnderEnemyLosOrRecentHits_AndTriggersMobileRepairPatch()
+        {
+            using var session = new ArenaSession(
+                seed: 7108,
+                ArenaMapKind.Desert,
+                slot0Human: false,
+                skipInitialDrop: true,
+                recordStepEvents: false,
+                enableCameraDrones: false);
+
+            var self = session.State.Contenders[0];
+            IsolateOthers(session, keepA: 0, keepB: 1);
+            ClearGroundDrops(session);
+
+            // Place self at (0, 80) and visible enemy at (120, 80) with clear LOS within <= 260m
+            session.SetContenderPose(0, 0f, 80f, yaw: -MathF.PI * 0.5f);
+            session.SetContenderPose(1, 120f, 80f, yaw: -MathF.PI * 0.5f);
+            session.SetBotBrain(1, new PassiveBotBrain());
+
+            // Damage self below 0.75 health_ratio and give 1 Nanokit + 0 RepairPatches first
+            self.Grid.ApplyReplicatedCoreHp(self.Grid.MaxCoreHp * 0.55f);
+            self.StoredNanokits = 1;
+            self.StoredRepairPatches = 0;
+
+            using var adapter = new RustToDustEinheriAdapter(session, 0);
+            var retreatIntent = TacticalIntent.RetreatAndRepair(new Vector3(-120f, self.Y, 80f));
+
+            // Under enemy LOS within 260m: must NOT brake/hold stationary for Nanokit
+            adapter.Execute(in retreatIntent);
+            Assert.False(self.BrakeCmd);
+            Assert.NotEqual(FieldRepairKind.InstantCoreKit, self.RepairChannelKind);
+            Assert.True(MathF.Abs(self.ThrottleCmd) > 0.1f);
+
+            // Now give a mobile Field Repair Patch and verify it triggers while moving under fire!
+            self.StoredRepairPatches = 1;
+            adapter.Execute(in retreatIntent);
+            Assert.False(self.BrakeCmd);
+            Assert.Equal(FieldRepairKind.SlowPatch, self.RepairChannelKind);
+            Assert.True(MathF.Abs(self.ThrottleCmd) > 0.1f);
+
+            // Clear patch channel/HoT and test recent-hit suppression even when enemy is > 260m away
+            self.RepairChannelKind = FieldRepairKind.None;
+            self.RepairChannelElapsedSec = 0f;
+            self.StoredRepairPatches = 0;
+            self.ActiveHoTKind = FieldRepairKind.None;
+            self.ActiveHoTRemainingSec = 0f;
+            session.SetContenderPose(1, 450f, 80f, yaw: -MathF.PI * 0.5f);
+            self.IncomingDamage.Record(
+                timestamp: session.State.Time,
+                sourceKind: DamageSourceKind.Contender,
+                sourceEntityId: 1,
+                sourceName: "Foe",
+                sourceChassisId: "jackal",
+                sourceChassisName: "Jackal",
+                weaponId: "autocannon",
+                weaponName: "Autocannon",
+                armorDamage: 0f,
+                coreDamage: 15f,
+                distanceMeters: 120f);
+
+            adapter.Execute(in retreatIntent);
+            Assert.False(self.BrakeCmd);
+            Assert.NotEqual(FieldRepairKind.InstantCoreKit, self.RepairChannelKind);
+        }
     }
 }

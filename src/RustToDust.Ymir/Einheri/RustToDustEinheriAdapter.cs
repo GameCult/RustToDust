@@ -700,7 +700,7 @@ namespace RustToDust.Ymir.Einheri
 
                 case TacticalIntentKind.LootNearest:
                 {
-                    if (TryResolveMatchingDrop(in obs, intent.TargetHandle, intent.LootFilter, out BotVisibleDrop drop, out float dropDist))
+                    if (TryResolveMatchingDrop(in obs, intent.TargetHandle, intent.LootFilter, _loadoutPref, out BotVisibleDrop drop, out float dropDist))
                     {
                         goalX = drop.X;
                         goalZ = drop.Z;
@@ -710,8 +710,11 @@ namespace RustToDust.Ymir.Einheri
                         {
                             if (drop.Chassis is not null)
                             {
-                                holdChassisSwap = true;
-                                preferredSwapDropId = drop.DropId;
+                                if (IsValidChassisUpgrade(in obs, in drop, _loadoutPref))
+                                {
+                                    holdChassisSwap = true;
+                                    preferredSwapDropId = drop.DropId;
+                                }
                             }
                             else if (drop.Module is not null)
                             {
@@ -751,7 +754,7 @@ namespace RustToDust.Ymir.Einheri
 
                 case TacticalIntentKind.RetreatAndRepair:
                 {
-                    if (TryResolveMatchingDrop(in obs, intent.TargetHandle, EinheriLootFilter.Repair, out BotVisibleDrop repairDrop, out float repairDist))
+                    if (TryResolveMatchingDrop(in obs, intent.TargetHandle, EinheriLootFilter.Repair, _loadoutPref, out BotVisibleDrop repairDrop, out float repairDist))
                     {
                         goalX = repairDrop.X;
                         goalZ = repairDrop.Z;
@@ -893,7 +896,7 @@ namespace RustToDust.Ymir.Einheri
                     else if (isDropAff &&
                              intent.TargetHandle >= DropHandleBase &&
                              intent.TargetHandle < PodHandleBase &&
-                             TryResolveMatchingDrop(in obs, intent.TargetHandle, EinheriLootFilter.Any, out BotVisibleDrop objDrop, out float objDist) &&
+                             TryResolveMatchingDrop(in obs, intent.TargetHandle, EinheriLootFilter.Any, _loadoutPref, out BotVisibleDrop objDrop, out float objDist) &&
                              (aff != (AffordanceHandle)RustToDustAffordances.Repair || objDrop.RepairKind != FieldRepairKind.None))
                     {
                         goalX = objDrop.X;
@@ -903,7 +906,7 @@ namespace RustToDust.Ymir.Einheri
                         if (objDist <= 7.0f)
                         {
                             interactPickup = objDrop.Module is not null;
-                            holdChassisSwap = objDrop.Chassis is not null;
+                            holdChassisSwap = objDrop.Chassis is not null && IsValidChassisUpgrade(in obs, in objDrop, _loadoutPref);
                             preferredSwapDropId = objDrop.DropId;
                             completedNow = objDrop.RepairKind == FieldRepairKind.None || objDist <= 3.5f;
                         }
@@ -1029,12 +1032,18 @@ namespace RustToDust.Ymir.Einheri
                 _gunnery.StepIdle(in obs, lookAimX, lookAimZ, steerOut.Steer, out aimX, out aimY, out aimZ);
             }
 
+            bool takingRecentHits = _session.State.Contenders[_slotId].IncomingDamage.TryGetLatestTimestamp(out float lastHitTime) &&
+                                    (obs.Match.MatchTime - lastHitTime) <= 2.5f;
             bool useRepairPatch = false;
             bool useNanokit = false;
             bool holdForRepair = false;
             if (intent.Kind == TacticalIntentKind.RetreatAndRepair)
             {
-                (holdForRepair, useRepairPatch, useNanokit) = BotLoadoutHelpers.EvaluateStoredRepairIntent(in obs, emergencyThreat);
+                (holdForRepair, useRepairPatch, useNanokit) = BotLoadoutHelpers.EvaluateStoredRepairIntent(in obs, emergencyThreat, takingRecentHits);
+            }
+            else
+            {
+                (_, useRepairPatch, _) = BotLoadoutHelpers.EvaluateStoredRepairIntent(in obs, emergencyThreat: true, takingRecentHits: true);
             }
 
             float throttleOut = holdForRepair ? 0f : steerOut.Throttle;
@@ -1621,10 +1630,28 @@ namespace RustToDust.Ymir.Einheri
             return false;
         }
 
+        private static bool IsValidChassisUpgrade(in BotObservation obs, in BotVisibleDrop drop, LoadoutPreference pref)
+        {
+            if (drop.Chassis is null)
+            {
+                return false;
+            }
+            int currentTier = Catalog.GetChassisUpgradeScore(obs.Self.Chassis);
+            int dropTier = drop.ChassisUpgradeScore > 0
+                ? drop.ChassisUpgradeScore
+                : Catalog.GetChassisUpgradeScore(drop.Chassis);
+            if (dropTier <= currentTier)
+            {
+                return false;
+            }
+            return BotLoadoutHelpers.EvaluateDropUtility(in obs, in drop, 1.15f, pref) > 0f;
+        }
+
         private static bool TryResolveMatchingDrop(
             in BotObservation obs,
             ulong preferredHandle,
             EinheriLootFilter filter,
+            LoadoutPreference pref,
             out BotVisibleDrop bestDrop,
             out float bestDist)
         {
@@ -1636,9 +1663,12 @@ namespace RustToDust.Ymir.Einheri
                 int targetDropId = (int)(preferredHandle - DropHandleBase);
                 for (int i = 0; i < obs.VisibleDrops.Length; i++)
                 {
-                    if (obs.VisibleDrops[i].DropId == targetDropId)
+                    ref readonly BotVisibleDrop d = ref obs.VisibleDrops[i];
+                    if (d.DropId == targetDropId &&
+                        MatchesLootFilter(in d, filter) &&
+                        (d.Chassis is null || IsValidChassisUpgrade(in obs, in d, pref)))
                     {
-                        bestDrop = obs.VisibleDrops[i];
+                        bestDrop = d;
                         bestDist = HorizontalDist(obs.Self.Position.X, obs.Self.Position.Z, bestDrop.X, bestDrop.Z);
                         return true;
                     }
@@ -1650,6 +1680,10 @@ namespace RustToDust.Ymir.Einheri
             {
                 ref readonly BotVisibleDrop d = ref obs.VisibleDrops[i];
                 if (!MatchesLootFilter(in d, filter))
+                {
+                    continue;
+                }
+                if (d.Chassis is not null && !IsValidChassisUpgrade(in obs, in d, pref))
                 {
                     continue;
                 }

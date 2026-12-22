@@ -109,6 +109,18 @@ namespace RustToDust.Core
             Array.Clear(_entries);
         }
 
+        public bool TryGetLatestTimestamp(out float timestamp)
+        {
+            if (_count <= 0)
+            {
+                timestamp = float.NegativeInfinity;
+                return false;
+            }
+            int idx = (_head - 1 + Capacity) % Capacity;
+            timestamp = _entries[idx].Timestamp;
+            return true;
+        }
+
         public void Record(
             float timestamp,
             DamageSourceKind sourceKind,

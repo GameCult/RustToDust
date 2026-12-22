@@ -269,37 +269,45 @@ namespace RustToDust.ArenaBots.Common
 
         public static (bool HoldStationary, bool TriggerRepairPatch, bool TriggerNanokit) EvaluateStoredRepairIntent(
             in BotObservation obs,
-            bool emergencyThreat)
+            bool emergencyThreat,
+            bool takingRecentHits = false)
         {
-            if (obs.Self.InDropPod || emergencyThreat)
+            if (obs.Self.InDropPod)
             {
                 return (false, false, false);
             }
 
             bool isChannelingNano = obs.Self.RepairChannelKind == FieldRepairKind.InstantCoreKit;
             bool isChannelingPatch = obs.Self.RepairChannelKind == FieldRepairKind.SlowPatch;
-            bool damaged = obs.Self.CoreHp < obs.Self.MaxCoreHp - 0.5f || obs.Self.TotalArmorRatio < 0.995f;
             if (isChannelingPatch)
-            {
-                return (false, false, false);
-            }
-            if (!isChannelingNano && (!damaged || (obs.Self.StoredNanokits == 0 && obs.Self.StoredRepairPatches == 0)))
             {
                 return (false, false, false);
             }
 
             float coreRatio = obs.Self.MaxCoreHp > 0f ? obs.Self.CoreHp / obs.Self.MaxCoreHp : 1f;
             float armorRatio = obs.Self.TotalArmorRatio;
-            bool isCritical = coreRatio < 0.55f || armorRatio < 0.40f;
             bool hasActiveNano = obs.Self.ActiveHoTKind == FieldRepairKind.InstantCoreKit && obs.Self.ActiveHoTRemainingSec > 0f;
             bool hasActiveHoT = obs.Self.ActiveHoTRemainingSec > 0f;
 
-            // Quick Patch is mobile-friendly (0.5s, never cancels on move or damage): pop it under fire if damaged and no HoT active.
-            if (!isChannelingNano && !hasActiveHoT && obs.Self.StoredRepairPatches > 0 && (coreRatio < 0.85f || armorRatio < 0.80f))
+            // Quick Patch is mobile-friendly (0.5s, never cancels on move or damage):
+            // pop it under fire or while evading whenever health_ratio < 0.75 (or armor < 0.80) and no HoT is active.
+            if (!isChannelingNano && !hasActiveHoT && obs.Self.StoredRepairPatches > 0 && (coreRatio < 0.75f || armorRatio < 0.80f))
             {
                 return (false, true, false);
             }
 
+            if (emergencyThreat || takingRecentHits)
+            {
+                return (false, false, false);
+            }
+
+            bool damaged = obs.Self.CoreHp < obs.Self.MaxCoreHp - 0.5f || obs.Self.TotalArmorRatio < 0.995f;
+            if (!isChannelingNano && (!damaged || obs.Self.StoredNanokits == 0))
+            {
+                return (false, false, false);
+            }
+
+            bool isCritical = coreRatio < 0.55f || armorRatio < 0.40f;
             if (!isChannelingNano)
             {
                 bool wantsNano = !hasActiveNano && obs.Self.StoredNanokits > 0 && (coreRatio < 0.85f || armorRatio < 0.80f);
@@ -309,8 +317,14 @@ namespace RustToDust.ArenaBots.Common
                 }
             }
 
+            float eyeX = obs.Self.Position.X;
+            float eyeY = obs.Self.Chassis is not null
+                ? MatchRules.GetObserverEyeY(obs.Self.Position.Y, obs.Self.Chassis)
+                : obs.Self.Position.Y + 1.5f;
+            float eyeZ = obs.Self.Position.Z;
             float threatDist = isChannelingNano ? 20f : (isCritical ? 28f : 55f);
             float threatDistSq = threatDist * threatDist;
+            const float losThreatDistSq = 260f * 260f;
             for (int i = 0; i < obs.VisibleContenders.Length; i++)
             {
                 ref readonly var foe = ref obs.VisibleContenders[i];
@@ -320,7 +334,36 @@ namespace RustToDust.ArenaBots.Common
                 }
                 float dx = foe.Position.X - obs.Self.Position.X;
                 float dz = foe.Position.Z - obs.Self.Position.Z;
-                if (dx * dx + dz * dz <= threatDistSq)
+                float dSq = dx * dx + dz * dz;
+                if (dSq <= threatDistSq)
+                {
+                    return (false, false, false);
+                }
+                if (dSq <= losThreatDistSq &&
+                    obs.World is not null &&
+                    obs.World.HasLineOfSight(eyeX, eyeY, eyeZ, foe.AimPosition.X, foe.AimPosition.Y, foe.AimPosition.Z))
+                {
+                    return (false, false, false);
+                }
+            }
+
+            for (int i = 0; i < obs.VisibleSpectators.Length; i++)
+            {
+                ref readonly var sp = ref obs.VisibleSpectators[i];
+                if (sp.Stance == SpectatorStance.Neutral)
+                {
+                    continue;
+                }
+                float dx = sp.Position.X - obs.Self.Position.X;
+                float dz = sp.Position.Z - obs.Self.Position.Z;
+                float dSq = dx * dx + dz * dz;
+                if (dSq <= threatDistSq)
+                {
+                    return (false, false, false);
+                }
+                if (dSq <= losThreatDistSq &&
+                    obs.World is not null &&
+                    obs.World.HasLineOfSight(eyeX, eyeY, eyeZ, sp.AimPosition.X, sp.AimPosition.Y, sp.AimPosition.Z))
                 {
                     return (false, false, false);
                 }
