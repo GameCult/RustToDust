@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Text.Json;
+using GameCult.Einherjar;
 using RustToDust.ArenaBench;
 using RustToDust.ArenaBots;
 using RustToDust.ArenaBots.Brains.BehaviorTree;
@@ -94,18 +96,18 @@ namespace RustToDust.Tests
         {
             var ops = new GoapOperator[]
             {
-                new(GoapActionKind.EscapeRing, GoapFact.None, GoapFact.InsideSafeRing, GoapFact.InsideSafeRing, GoapFact.None, 0.7f),
-                new(GoapActionKind.VentInCover, GoapFact.InsideSafeRing, GoapFact.ThermalReady, GoapFact.ThermalReady, GoapFact.None, 1.2f),
-                new(GoapActionKind.AcquireChassis, GoapFact.InsideSafeRing | GoapFact.HasChassisDropVisible, GoapFact.HasUpgradeChassis, GoapFact.HasUpgradeChassis, GoapFact.None, 1.0f),
-                new(GoapActionKind.FlankTarget, GoapFact.InsideSafeRing | GoapFact.HasVisibleEnemy, GoapFact.HasFlankPosition, GoapFact.HasFlankPosition, GoapFact.None, 1.1f),
-                new(GoapActionKind.Assault, GoapFact.InsideSafeRing | GoapFact.ThermalReady | GoapFact.HasVisibleEnemy | GoapFact.HasFlankPosition, GoapFact.None, GoapFact.EnemyNeutralized, GoapFact.None, 1.0f)
+                new((byte)GoapActionKind.EscapeRing, (uint)GoapFact.None, (uint)GoapFact.InsideSafeRing, (uint)GoapFact.InsideSafeRing, (uint)GoapFact.None, 0.7f),
+                new((byte)GoapActionKind.VentInCover, (uint)GoapFact.InsideSafeRing, (uint)GoapFact.ThermalReady, (uint)GoapFact.ThermalReady, (uint)GoapFact.None, 1.2f),
+                new((byte)GoapActionKind.AcquireChassis, (uint)(GoapFact.InsideSafeRing | GoapFact.HasChassisDropVisible), (uint)GoapFact.HasUpgradeChassis, (uint)GoapFact.HasUpgradeChassis, (uint)GoapFact.None, 1.0f),
+                new((byte)GoapActionKind.FlankTarget, (uint)(GoapFact.InsideSafeRing | GoapFact.HasVisibleEnemy), (uint)GoapFact.HasFlankPosition, (uint)GoapFact.HasFlankPosition, (uint)GoapFact.None, 1.1f),
+                new((byte)GoapActionKind.Assault, (uint)(GoapFact.InsideSafeRing | GoapFact.ThermalReady | GoapFact.HasVisibleEnemy | GoapFact.HasFlankPosition), (uint)GoapFact.None, (uint)GoapFact.EnemyNeutralized, (uint)GoapFact.None, 1.0f)
             };
 
             GoapFact start = GoapFact.HasVisibleEnemy | GoapFact.HasChassisDropVisible;
             GoapFact goal = GoapFact.InsideSafeRing | GoapFact.ThermalReady | GoapFact.HasFlankPosition | GoapFact.EnemyNeutralized;
 
             Span<GoapActionKind> plan = stackalloc GoapActionKind[8];
-            int len = GoapPlanner.Plan(start, goal, ops, maxHorizon: 5, plan);
+            int len = GoapPlanner.Plan((uint)start, (uint)goal, ops, maxHorizon: 5, MemoryMarshal.Cast<GoapActionKind, byte>(plan));
 
             Assert.Equal(4, len);
             Assert.Equal(GoapActionKind.EscapeRing, plan[0]);

@@ -78,7 +78,8 @@ namespace RustToDust.ArenaBench.Submission
             "System.Text.Json",
             "System.Text.RegularExpressions",
             "RustToDust.Core",
-            "RustToDust.ArenaBots"
+            "RustToDust.ArenaBots",
+            "GameCult.Einherjar"
         };
 
         /// <summary>
@@ -106,7 +107,8 @@ namespace RustToDust.ArenaBench.Submission
             "RustToDust.Core.Bots",
             "RustToDust.ArenaBots",
             "RustToDust.ArenaBots.Common",
-            "RustToDust.ArenaBots.Contracts"
+            "RustToDust.ArenaBots.Contracts",
+            "GameCult.Einherjar"
         };
 
         /// <summary>

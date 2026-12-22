@@ -3,6 +3,8 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Numerics;
+using System.Runtime.InteropServices;
+using GameCult.Einherjar;
 using RustToDust.ArenaBench;
 using RustToDust.ArenaBench.Submission;
 using RustToDust.ArenaBots;
@@ -1119,35 +1121,35 @@ namespace RustToDust.Tests
             var ops = new GoapOperator[]
             {
                 new(
-                    GoapActionKind.AcquireChassis,
-                    RequiredTrue: GoapFact.None,
-                    RequiredFalse: GoapFact.HasUpgradeChassis,
-                    AddFacts: GoapFact.HasUpgradeChassis,
-                    RemoveFacts: GoapFact.None,
-                    Cost: 0.4f),
+                    (byte)GoapActionKind.AcquireChassis,
+                    requiredTrue: (uint)GoapFact.None,
+                    requiredFalse: (uint)GoapFact.HasUpgradeChassis,
+                    addFacts: (uint)GoapFact.HasUpgradeChassis,
+                    removeFacts: (uint)GoapFact.None,
+                    cost: 0.4f),
                 new(
-                    GoapActionKind.Assault,
-                    RequiredTrue: GoapFact.HasUpgradeChassis,
-                    RequiredFalse: GoapFact.None,
-                    AddFacts: GoapFact.EnemyNeutralized,
-                    RemoveFacts: GoapFact.None,
-                    Cost: 0.4f),
+                    (byte)GoapActionKind.Assault,
+                    requiredTrue: (uint)GoapFact.HasUpgradeChassis,
+                    requiredFalse: (uint)GoapFact.None,
+                    addFacts: (uint)GoapFact.EnemyNeutralized,
+                    removeFacts: (uint)GoapFact.None,
+                    cost: 0.4f),
                 new(
-                    GoapActionKind.HoldZone,
-                    RequiredTrue: GoapFact.None,
-                    RequiredFalse: GoapFact.None,
-                    AddFacts: GoapFact.HasUpgradeChassis | GoapFact.EnemyNeutralized,
-                    RemoveFacts: GoapFact.None,
-                    Cost: 1.2f)
+                    (byte)GoapActionKind.HoldZone,
+                    requiredTrue: (uint)GoapFact.None,
+                    requiredFalse: (uint)GoapFact.None,
+                    addFacts: (uint)(GoapFact.HasUpgradeChassis | GoapFact.EnemyNeutralized),
+                    removeFacts: (uint)GoapFact.None,
+                    cost: 1.2f)
             };
 
             Span<GoapActionKind> plan = stackalloc GoapActionKind[8];
             int len = GoapPlanner.Plan(
-                startState: GoapFact.None,
-                goalRequiredTrue: GoapFact.HasUpgradeChassis | GoapFact.EnemyNeutralized,
+                startState: (uint)GoapFact.None,
+                goalRequiredTrue: (uint)(GoapFact.HasUpgradeChassis | GoapFact.EnemyNeutralized),
                 ops,
                 maxHorizon: 4,
-                plan);
+                MemoryMarshal.Cast<GoapActionKind, byte>(plan));
 
             Assert.Equal(2, len);
             Assert.Equal(GoapActionKind.AcquireChassis, plan[0]);
@@ -1204,19 +1206,19 @@ namespace RustToDust.Tests
             // then cheaper path (1.5 + 0.5 = 2.0) relaxes S2 and must update bestPartialIndex!
             var diamondOps = new GoapOperator[]
             {
-                new(GoapActionKind.AcquireChassis, GoapFact.None, GoapFact.HasUpgradeChassis, GoapFact.HasUpgradeChassis, GoapFact.None, 0.5f),
-                new(GoapActionKind.FlankTarget, GoapFact.HasUpgradeChassis, GoapFact.HasFlankPosition, GoapFact.HasFlankPosition, GoapFact.HasUpgradeChassis, 3.5f),
-                new(GoapActionKind.AcquireModule, GoapFact.None, GoapFact.HasTargetWeapons, GoapFact.HasTargetWeapons, GoapFact.None, 1.5f),
-                new(GoapActionKind.PeekForLos, GoapFact.HasTargetWeapons, GoapFact.HasFlankPosition, GoapFact.HasFlankPosition, GoapFact.HasTargetWeapons, 0.5f)
+                new((byte)GoapActionKind.AcquireChassis, (uint)GoapFact.None, (uint)GoapFact.HasUpgradeChassis, (uint)GoapFact.HasUpgradeChassis, (uint)GoapFact.None, 0.5f),
+                new((byte)GoapActionKind.FlankTarget, (uint)GoapFact.HasUpgradeChassis, (uint)GoapFact.HasFlankPosition, (uint)GoapFact.HasFlankPosition, (uint)GoapFact.HasUpgradeChassis, 3.5f),
+                new((byte)GoapActionKind.AcquireModule, (uint)GoapFact.None, (uint)GoapFact.HasTargetWeapons, (uint)GoapFact.HasTargetWeapons, (uint)GoapFact.None, 1.5f),
+                new((byte)GoapActionKind.PeekForLos, (uint)GoapFact.HasTargetWeapons, (uint)GoapFact.HasFlankPosition, (uint)GoapFact.HasFlankPosition, (uint)GoapFact.HasTargetWeapons, 0.5f)
             };
 
             Span<GoapActionKind> partialPlan = stackalloc GoapActionKind[8];
             int partialLen = GoapPlanner.Plan(
-                startState: GoapFact.None,
-                goalRequiredTrue: GoapFact.HasFlankPosition | GoapFact.EnemyNeutralized, // unreachable goal -> partial fallback
+                startState: (uint)GoapFact.None,
+                goalRequiredTrue: (uint)(GoapFact.HasFlankPosition | GoapFact.EnemyNeutralized), // unreachable goal -> partial fallback
                 diamondOps,
                 maxHorizon: 2,
-                partialPlan);
+                MemoryMarshal.Cast<GoapActionKind, byte>(partialPlan));
 
             Assert.Equal(2, partialLen);
             Assert.Equal(GoapActionKind.AcquireModule, partialPlan[0]);
@@ -1226,21 +1228,21 @@ namespace RustToDust.Tests
             // depth-aware dedup must keep the Depth=2 path alive so Depth=3 goal Assault succeeds within maxHorizon=3!
             var depthOps = new GoapOperator[]
             {
-                new(GoapActionKind.AcquireChassis, GoapFact.None, GoapFact.HasUpgradeChassis, GoapFact.HasUpgradeChassis, GoapFact.None, 0.1f),
-                new(GoapActionKind.AcquireModule, GoapFact.HasUpgradeChassis, GoapFact.HasTargetWeapons, GoapFact.HasTargetWeapons, GoapFact.None, 0.1f),
-                new(GoapActionKind.FlankTarget, GoapFact.HasTargetWeapons, GoapFact.HasFlankPosition, GoapFact.HasFlankPosition, GoapFact.HasUpgradeChassis | GoapFact.HasTargetWeapons, 0.1f),
-                new(GoapActionKind.SearchContact, GoapFact.None, GoapFact.HasContactLead, GoapFact.HasContactLead, GoapFact.None, 1.0f),
-                new(GoapActionKind.PeekForLos, GoapFact.HasContactLead, GoapFact.HasFlankPosition, GoapFact.HasFlankPosition, GoapFact.HasContactLead, 1.0f),
-                new(GoapActionKind.Assault, GoapFact.HasFlankPosition, GoapFact.None, GoapFact.EnemyNeutralized, GoapFact.None, 1.0f)
+                new((byte)GoapActionKind.AcquireChassis, (uint)GoapFact.None, (uint)GoapFact.HasUpgradeChassis, (uint)GoapFact.HasUpgradeChassis, (uint)GoapFact.None, 0.1f),
+                new((byte)GoapActionKind.AcquireModule, (uint)GoapFact.HasUpgradeChassis, (uint)GoapFact.HasTargetWeapons, (uint)GoapFact.HasTargetWeapons, (uint)GoapFact.None, 0.1f),
+                new((byte)GoapActionKind.FlankTarget, (uint)GoapFact.HasTargetWeapons, (uint)GoapFact.HasFlankPosition, (uint)GoapFact.HasFlankPosition, (uint)(GoapFact.HasUpgradeChassis | GoapFact.HasTargetWeapons), 0.1f),
+                new((byte)GoapActionKind.SearchContact, (uint)GoapFact.None, (uint)GoapFact.HasContactLead, (uint)GoapFact.HasContactLead, (uint)GoapFact.None, 1.0f),
+                new((byte)GoapActionKind.PeekForLos, (uint)GoapFact.HasContactLead, (uint)GoapFact.HasFlankPosition, (uint)GoapFact.HasFlankPosition, (uint)GoapFact.HasContactLead, 1.0f),
+                new((byte)GoapActionKind.Assault, (uint)GoapFact.HasFlankPosition, (uint)GoapFact.None, (uint)GoapFact.EnemyNeutralized, (uint)GoapFact.None, 1.0f)
             };
 
             Span<GoapActionKind> goalPlan = stackalloc GoapActionKind[8];
             int goalLen = GoapPlanner.Plan(
-                startState: GoapFact.None,
-                goalRequiredTrue: GoapFact.EnemyNeutralized,
+                startState: (uint)GoapFact.None,
+                goalRequiredTrue: (uint)GoapFact.EnemyNeutralized,
                 depthOps,
                 maxHorizon: 3,
-                goalPlan);
+                MemoryMarshal.Cast<GoapActionKind, byte>(goalPlan));
 
             Assert.Equal(3, goalLen);
             Assert.Equal(GoapActionKind.SearchContact, goalPlan[0]);

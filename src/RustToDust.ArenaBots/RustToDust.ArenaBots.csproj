@@ -8,6 +8,8 @@
 
   <ItemGroup>
     <ProjectReference Include="..\RustToDust.Core\RustToDust.Core.csproj" />
+    <ProjectReference Include="$(CultLibRoot)/src/GameCult.Einherjar/GameCult.Einherjar.csproj" Condition="'$(UsePackagedCultLib)' != 'true'" />
+    <PackageReference Include="GameCult.Einherjar" Version="$(RtdVendorPackageVersion)" Condition="'$(UsePackagedCultLib)' == 'true'" />
   </ItemGroup>
 
 </Project>

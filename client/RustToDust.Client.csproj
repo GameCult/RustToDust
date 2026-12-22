@@ -15,6 +15,8 @@
     <ProjectReference Include="..\src\RustToDust.Net\RustToDust.Net.csproj" />
     <ProjectReference Include="$(YmirRoot)/src/Ymir.Box3D/Ymir.Box3D.csproj" AdditionalProperties="YmirNativeConfiguration=$(YmirNativeConfiguration)" Condition="'$(UsePackagedYmir)' != 'true'" />
     <PackageReference Include="GameCult.Ymir.Box3D" Version="$(RtdVendorPackageVersion)" Condition="'$(UsePackagedYmir)' == 'true'" />
+    <ProjectReference Include="$(CultLibRoot)/src/GameCult.Hamr/GameCult.Hamr.csproj" Condition="'$(UsePackagedCultLib)' != 'true'" />
+    <PackageReference Include="GameCult.Hamr" Version="$(RtdVendorPackageVersion)" Condition="'$(UsePackagedCultLib)' == 'true'" />
   </ItemGroup>
   <ItemGroup>
     <EmbeddedResource Include="**\*.glsl" Exclude="obj\**;bin\**;.godot\**" LogicalName="%(RecursiveDir)%(Filename)%(Extension)" />

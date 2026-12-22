@@ -68,6 +68,8 @@ $projectsToPack = @(
     (Join-Path $ResolvedCultLib "src\GameCult.Caching.MessagePack\GameCult.Caching.MessagePack.csproj"),
     (Join-Path $ResolvedCultLib "src\GameCult.Networking\GameCult.Networking.csproj"),
     (Join-Path $ResolvedCultLib "src\GameCult.Networking.Quic\GameCult.Networking.Quic.csproj"),
+    (Join-Path $ResolvedCultLib "src\GameCult.Einherjar\GameCult.Einherjar.csproj"),
+    (Join-Path $ResolvedCultLib "src\GameCult.Hamr\GameCult.Hamr.csproj"),
     (Join-Path $ResolvedYmir "src\Ymir.Box3D\Ymir.Box3D.csproj"),
     (Join-Path $ResolvedThing "packages\GameCult.Thing.Contract\GameCult.Thing.Contract.csproj")
 )
