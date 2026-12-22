@@ -178,6 +178,138 @@ class TestSionPlanarStreetsCut43c(unittest.TestCase):
         self.assertGreater(soffit_tris, 0, "Expected downward-facing bridge soffit triangles across water span")
         self.assertGreater(ballast_skirt_tris, 0, "Expected ground-level rail ballast shoulder skirt triangles")
 
+    @staticmethod
+    def _measure_horiz_overlap_m2(tiles: dict) -> tuple[float, int]:
+        from shapely.strtree import STRtree
+
+        polys = []
+        for tb in tiles.values():
+            for tri, surf, feat in zip(tb.r_tris, tb.r_surf, tb.r_feat):
+                if (feat & bsp.FEAT_OUTER_SKIRT) != 0 or surf == bsp.SURF_GRANITE_CURB:
+                    continue
+                cr = np.cross(tri[1] - tri[0], tri[2] - tri[0])
+                nlen = float(np.linalg.norm(cr))
+                if nlen <= 1e-6 or float(cr[1]) / nlen < 0.30:
+                    continue
+                p = Polygon([(tri[0][0], tri[0][2]), (tri[1][0], tri[1][2]), (tri[2][0], tri[2][2])])
+                if p.is_valid and p.area > 1e-4:
+                    polys.append(p)
+        if not polys:
+            return 0.0, 0
+        tree = STRtree(polys)
+        overlap_a = 0.0
+        pairs = 0
+        for i, pi in enumerate(polys):
+            for j in tree.query(pi):
+                j = int(j)
+                if j <= i:
+                    continue
+                pj = polys[j]
+                if pi.intersects(pj):
+                    a = float(pi.intersection(pj).area)
+                    if a > 1e-4:
+                        overlap_a += a
+                        pairs += 1
+        return overlap_a, pairs
+
+    def test_stairs_subtracted_from_decks_zero_xz_overlap(self) -> None:
+        field = _make_flat_field(10.0)
+        ot_edges = [
+            _make_edge(0, [(-20.0, 0.0), (20.0, 0.0)], obj=9, old_town=True, road_surf=bsp.SURF_OLD_TOWN_PAVES),
+        ]
+        plaza = [(Polygon([(-10.0, -10.0), (10.0, -10.0), (10.0, 10.0), (-10.0, 10.0)]), bsp.SURF_PLAZA_PAVES)]
+        stairs = [LineString([(0.0, -8.0), (0.0, 8.0)])]
+        res = bsp.build_planar_streets(
+            field, ot_edges, [], stairs, plaza, [], [], [], [], None, emit_collision=False,
+        )
+        self.assertEqual(res["n_stairs"], 1)
+        ov_a, ov_p = self._measure_horiz_overlap_m2(res["tiles"])
+        self.assertLess(ov_a, 0.01, f"Expected 0 stair-vs-deck overlap, got {ov_a:.4f} m^2 ({ov_p} pairs)")
+
+    def test_parallel_ground_rail_dissolved_and_crossing_disjoint(self) -> None:
+        field = _make_flat_field(10.0)
+        # 3 parallel tracks 3.6 m apart (< 2 * 2.35 m ballast width!) crossing an asphalt road + plaza
+        rails = [
+            np.array([[-40.0, -3.6], [40.0, -3.6]], dtype=np.float64),
+            np.array([[-40.0, 0.0], [40.0, 0.0]], dtype=np.float64),
+            np.array([[-40.0, 3.6], [40.0, 3.6]], dtype=np.float64),
+        ]
+        edges = [_make_edge(0, [(0.0, -30.0), (0.0, 30.0)], obj=8, old_town=False, road_surf=bsp.SURF_ASPHALT)]
+        plaza = [(Polygon([(12.0, -10.0), (28.0, -10.0), (28.0, 10.0), (12.0, 10.0)]), bsp.SURF_PLAZA_PAVES)]
+        res = bsp.build_planar_streets(
+            field, edges, [], [], plaza, [], [], [], rails, None, emit_collision=True,
+        )
+        ov_a, ov_p = self._measure_horiz_overlap_m2(res["tiles"])
+        self.assertLess(ov_a, 0.01, f"Expected 0 rail-vs-rail / rail-vs-deck overlap, got {ov_a:.4f} m^2 ({ov_p} pairs)")
+        surfs = {s for tb in res["tiles"].values() for s in tb.r_surf}
+        self.assertIn(bsp.SURF_RAIL_BALLAST, surfs)
+        self.assertIn(bsp.SURF_STEEL_RAIL_TIMBER, surfs)
+        self.assertIn(bsp.SURF_ASPHALT, surfs)
+        self.assertIn(bsp.SURF_PLAZA_PAVES, surfs)
+
+    def test_setback_cdt_voronoi_no_overlap_and_surface_inheritance(self) -> None:
+        import tempfile
+        import bake_sion_retaining_walls as bsrw
+
+        # Synthetic domain strictly OUTSIDE legacy OLD_TOWN box (e.g. X in [200..260], Z in [200..260])
+        hm = np.full((bsp.C2_GRID_RES, bsp.C2_GRID_RES), 10.0, dtype=np.float32)
+        h_urban = hm.copy()
+        deck_cov = np.zeros((bsp.C2_GRID_RES, bsp.C2_GRID_RES), dtype=bool)
+        deck_y = np.full((bsp.C2_GRID_RES, bsp.C2_GRID_RES), np.nan, dtype=np.float32)
+        deck_surf = np.full((bsp.C2_GRID_RES, bsp.C2_GRID_RES), 255, dtype=np.uint8)
+        bldg_mask = np.zeros((bsp.C2_GRID_RES, bsp.C2_GRID_RES), dtype=bool)
+
+        def _wx_to_ix(x: float) -> int:
+            return int((x + bsp.HALF_EXTENT_M) / bsp.C2_CELL_M)
+
+        # Diagonal Old Town cobble road on west [204..210], Plaza on east [226..234], Sidewalk on north [242..248]
+        for x0, x1, surf in ((204.0, 210.0, bsp.SURF_OLD_TOWN_PAVES), (226.0, 234.0, bsp.SURF_PLAZA_PAVES), (242.0, 248.0, bsp.SURF_SIDEWALK_GRANITE)):
+            ix0, ix1 = _wx_to_ix(x0), _wx_to_ix(x1)
+            iz0, iz1 = _wx_to_ix(204.0), _wx_to_ix(236.0)
+            deck_cov[iz0:iz1, ix0:ix1] = True
+            deck_y[iz0:iz1, ix0:ix1] = 10.0
+            deck_surf[iz0:iz1, ix0:ix1] = surf
+
+        # Small building on the south edge to close morphological envelope
+        bldg_mask[_wx_to_ix(230.0):_wx_to_ix(236.0), _wx_to_ix(212.0):_wx_to_ix(224.0)] = True
+        paved_excl = (
+            Polygon([(204.0, 204.0), (210.0, 204.0), (210.0, 236.0), (204.0, 236.0)])
+            .union(Polygon([(226.0, 204.0), (234.0, 204.0), (234.0, 236.0), (226.0, 236.0)]))
+            .union(Polygon([(242.0, 204.0), (248.0, 204.0), (248.0, 236.0), (242.0, 236.0)]))
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            per_tile, apron_mask, _stats = bsrw._build_urban_setback_aprons(
+                Path(tmp), hm, h_urban, deck_cov, deck_y, deck_surf, bldg_mask,
+                paved_excl_poly=paved_excl,
+            )
+        self.assertGreater(len(per_tile), 0)
+        self.assertTrue(np.any(apron_mask))
+        # Verify emitted setback tris inherit OLD_TOWN_PAVES, PLAZA_PAVES, and SIDEWALK_GRANITE via Voronoi
+        # and have 0 self-overlap
+        from shapely.strtree import STRtree
+
+        emitted_surfs = set()
+        polys = []
+        for b in per_tile.values():
+            for tri, s, hw in zip(b["r_tris"], b["r_surf"], b["r_hw"]):
+                if hw != bsrw.SETBACK_APRON_HW_DM:
+                    continue
+                emitted_surfs.add(int(s))
+                p = Polygon([(tri[0][0], tri[0][2]), (tri[1][0], tri[1][2]), (tri[2][0], tri[2][2])])
+                if p.is_valid and p.area > 1e-4:
+                    polys.append(p)
+        self.assertIn(bsp.SURF_OLD_TOWN_PAVES, emitted_surfs)
+        self.assertIn(bsp.SURF_PLAZA_PAVES, emitted_surfs)
+        self.assertIn(bsp.SURF_SIDEWALK_GRANITE, emitted_surfs)
+        tree = STRtree(polys)
+        ov_a = 0.0
+        for i, pi in enumerate(polys):
+            for j in tree.query(pi):
+                j = int(j)
+                if j > i and pi.intersects(polys[j]):
+                    ov_a += float(pi.intersection(polys[j]).area)
+        self.assertLess(ov_a, 0.01, f"Expected 0 self-overlap among setback CDT tris, got {ov_a:.4f} m^2")
+
 
 if __name__ == "__main__":
     unittest.main()

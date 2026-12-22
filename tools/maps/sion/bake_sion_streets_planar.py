@@ -1071,20 +1071,38 @@ def _emit_curbs_on_boundary(
 # ---------------------------------------------------------------------------
 # Stepped kun==900 stone stairs (real treads/risers + smooth collision ramp)
 # ---------------------------------------------------------------------------
-def _emit_stone_stairs(
-    tiles: dict[tuple[int, int], TileStreetBuilder],
-    lidar_field: LidarGroundField,
+def _prepare_stone_stairs(
     stair_lines: list[LineString],
     bldg_tree: STRtree | None,
     bldg_fps: list[Polygon],
-    emit_collision: bool = True,
-) -> tuple[int, list[Polygon]]:
-    """Emit real stepped Valais granite stairs for kun==900 lines with smooth collision ramp."""
-    stair_count = 0
-    stair_polys: list[Polygon] = []
+) -> list[tuple[LineString, float, Polygon]]:
+    """Compute building-clamped half-widths and 2D footprint polygons for kun==900 stairs."""
+    specs: list[tuple[LineString, float, Polygon]] = []
     for ls in stair_lines:
         if ls.length < 1.2:
             continue
+        half_w = 1.05
+        mid = ls.interpolate(0.5, normalized=True)
+        if bldg_tree is not None:
+            bhits = bldg_tree.query(ls.buffer(2.5))
+            if len(bhits) > 0:
+                min_d = min(bldg_fps[int(bi)].distance(mid) for bi in bhits)
+                half_w = max(0.65, min(1.05, min_d - 0.03))
+        spoly = ls.buffer(half_w, cap_style=2, join_style=2)
+        if not spoly.is_empty and spoly.area >= 0.05:
+            specs.append((ls, half_w, spoly))
+    return specs
+
+
+def _emit_stone_stairs(
+    tiles: dict[tuple[int, int], TileStreetBuilder],
+    lidar_field: LidarGroundField,
+    stair_specs: list[tuple[LineString, float, Polygon]],
+    emit_collision: bool = True,
+) -> int:
+    """Emit real stepped Valais granite stairs for kun==900 lines with smooth collision ramp."""
+    stair_count = 0
+    for ls, half_w, _spoly in stair_specs:
         coords = np.asarray(ls.coords, dtype=np.float64)
         p0 = coords[0]
         p1 = coords[-1]
@@ -1094,16 +1112,6 @@ def _emit_stone_stairs(
         pts = _densify_ring(coords, max_step=1.8)
         if len(pts) < 2:
             continue
-        total_len = float(ls.length)
-        half_w = 1.05
-        # Clamp stair width cleanly against adjacent buildings
-        mid = ls.interpolate(0.5, normalized=True)
-        if bldg_tree is not None:
-            bhits = bldg_tree.query(ls.buffer(2.5))
-            if len(bhits) > 0:
-                min_d = min(bldg_fps[int(bi)].distance(mid) for bi in bhits)
-                half_w = max(0.65, min(1.05, min_d - 0.03))
-        stair_polys.append(ls.buffer(half_w, cap_style=2, join_style=2))
 
         if y1 < y0:
             pts = list(reversed(pts))
@@ -1158,13 +1166,26 @@ def _emit_stone_stairs(
             # Stone tread
             tb.add_quad_up(atl, atr, btr, btl, sa, sb, -half_w, half_w,
                            SURF_SIDEWALK_GRANITE, 0, hw_dm, ao_a=232, ao_b=228, add_collision=False)
+            # Solid granite cheek walls on left/right sides of staircase (prevents open gaps along terraced stairs)
+            y_cheek_bot = min(y0, lidar_field.sample_scalar(float(0.5 * (pa[0] + pb[0])), float(0.5 * (pa[1] + pb[1])))) - 0.65
+            y_cheek_bot = min(y_cheek_bot, y_bot - 0.35)
+            abl = np.array([pa[0] - nra[0] * half_w, y_cheek_bot, pa[1] - nra[1] * half_w])
+            abr = np.array([pa[0] + nra[0] * half_w, y_cheek_bot, pa[1] + nra[1] * half_w])
+            bbl_c = np.array([pb[0] - nrb[0] * half_w, y_cheek_bot, pb[1] - nrb[1] * half_w])
+            bbr_c = np.array([pb[0] + nrb[0] * half_w, y_cheek_bot, pb[1] + nrb[1] * half_w])
+            n_l_out = np.array([-0.5 * (nra[0] + nrb[0]), 0.10, -0.5 * (nra[1] + nrb[1])])
+            n_r_out = np.array([0.5 * (nra[0] + nrb[0]), 0.10, 0.5 * (nra[1] + nrb[1])])
+            tb.add_quad_oriented(abl, bbl_c, btl, atl, sa, sb, 0.0, max(0.2, y_top - y_cheek_bot),
+                                 n_l_out, SURF_GRANITE_CURB, 0, hw_dm, ao0=180, ao1=225, add_collision=False)
+            tb.add_quad_oriented(bbr_c, abr, atr, btr, sb, sa, 0.0, max(0.2, y_top - y_cheek_bot),
+                                 n_r_out, SURF_GRANITE_CURB, 0, hw_dm, ao0=180, ao1=225, add_collision=False)
             # Smooth stone collision ramp matching step envelope
             if emit_collision:
                 bbl = np.array([pb[0] - nrb[0] * half_w, y_top, pb[1] - nrb[1] * half_w])
                 bbr = np.array([pb[0] + nrb[0] * half_w, y_top, pb[1] + nrb[1] * half_w])
                 tb.add_col_quad_up(al, ar, bbr, bbl)
         stair_count += 1
-    return stair_count, stair_polys
+    return stair_count
 
 
 # ---------------------------------------------------------------------------
@@ -1281,13 +1302,22 @@ def _place_alley_mouth_bollards(
 # ---------------------------------------------------------------------------
 # SBB Rail beds & Stade de Tourbillon Pitch (fitted to Class 2 LiDAR!)
 # ---------------------------------------------------------------------------
-def _emit_rail_beds(
-    tiles: dict[tuple[int, int], TileStreetBuilder],
+RAIL_BALLAST_HW_M = 2.35
+RAIL_TIMBER_HW_M = 1.15
+RAIL_SHOULDER_HW_M = RAIL_BALLAST_HW_M + 0.35
+
+
+def _prepare_rail_corridors(
     lidar_field: LidarGroundField,
     rail_lines: list[np.ndarray],
     water_mask: np.ndarray | None,
     hm_05m: np.ndarray | None = None,
-) -> None:
+) -> tuple[list[dict], list[dict]]:
+    """
+    Partition SBB rail tracks into:
+      - `ground_runs`: non-bridge runs for dissolved planar CDT ballast + non-overlapping timber
+      - `bridge_tracks`: elevated/water-span tracks keeping full cut-67b girder/soffit ribbons
+    """
     def _sample_min_ground(px: np.ndarray, pz: np.ndarray) -> np.ndarray:
         g = lidar_field.sample(px, pz)
         if hm_05m is not None:
@@ -1306,13 +1336,11 @@ def _emit_rail_beds(
             g = np.minimum(g, h_bi)
         return g
 
-    w_bal, w_trk = 2.35, 1.15
-    w_shoulder = w_bal + 0.35
-    girder_depth = 1.35
+    ground_runs: list[dict] = []
+    bridge_tracks: list[dict] = []
     for rpts in rail_lines:
         if len(rpts) < 2:
             continue
-        ls = LineString(rpts)
         pts = np.asarray(_densify_ring(rpts, max_step=5.0), dtype=np.float64)
         n = len(pts)
         if n < 2:
@@ -1328,7 +1356,6 @@ def _emit_rail_beds(
         wf = np.zeros(n, dtype=bool)
         is_bridge_pt = np.zeros(n, dtype=bool)
 
-        # Bridge chord lift across Rhône / water channels
         if water_mask is not None:
             w_res = water_mask.shape[0]
             ix_w = np.clip(np.round((pts[:, 0] + HALF_EXTENT_M) / ARENA_SIZE_M * (w_res - 1)).astype(np.int32), 0, w_res - 1)
@@ -1352,19 +1379,257 @@ def _emit_rail_beds(
                     i = j + 1
 
         is_bridge_pt |= (y_base > y_ground + 0.30)
+        is_bridge_seg = np.array([bool(is_bridge_pt[i] or is_bridge_pt[i + 1]) for i in range(n - 1)], dtype=bool)
 
-        # Ballast at exact Class 2 / bridge chord, rail crown +0.025 m
+        if np.any(is_bridge_seg):
+            bridge_tracks.append({
+                "pts": pts,
+                "nr": nr,
+                "s_cum": s_cum,
+                "y_ground": y_ground,
+                "y_base": y_base,
+                "wf": wf,
+                "is_bridge_seg": is_bridge_seg,
+            })
+
+        # Collect contiguous ground-level runs for unified planar CDT triangulation
+        i = 0
+        while i < n - 1:
+            if is_bridge_seg[i]:
+                i += 1
+                continue
+            j = i
+            while j + 1 < n - 1 and not is_bridge_seg[j + 1]:
+                j += 1
+            sub_pts = pts[i : j + 2]
+            sub_s = s_cum[i : j + 2]
+            ls_run = LineString(sub_pts)
+            if ls_run.length >= 0.5:
+                trk_poly = ls_run.buffer(RAIL_TIMBER_HW_M, cap_style=2, join_style=2).buffer(0)
+                bal_poly = ls_run.buffer(RAIL_BALLAST_HW_M, cap_style=2, join_style=2).buffer(0)
+                segs = []
+                seg_lines = []
+                for k in range(len(sub_pts) - 1):
+                    p0, p1 = sub_pts[k], sub_pts[k + 1]
+                    d = p1 - p0
+                    L = float(np.hypot(d[0], d[1]))
+                    if L < 0.05:
+                        continue
+                    t = d / L
+                    n_r = np.array([-t[1], t[0]], dtype=np.float64)
+                    segs.append((p0, p1, t, n_r, L, float(sub_s[k])))
+                    seg_lines.append(LineString([p0, p1]))
+                if segs and not trk_poly.is_empty:
+                    ground_runs.append({
+                        "pts": sub_pts,
+                        "s_cum": sub_s,
+                        "trk_poly": trk_poly,
+                        "bal_poly": bal_poly,
+                        "segs": segs,
+                        "seg_tree": STRtree(seg_lines),
+                    })
+            i = j + 1
+
+    return ground_runs, bridge_tracks
+
+
+def _emit_rail_beds_planar(
+    tiles: dict[tuple[int, int], TileStreetBuilder],
+    lidar_field: LidarGroundField,
+    ground_runs: list[dict],
+    bridge_tracks: list[dict],
+    poly_rail_timber_ground,
+    poly_rail_ballast_ground,
+    paved_nonrail_union,
+    y_rail_fn,
+    hm_05m: np.ndarray | None = None,
+    emit_collision: bool = True,
+) -> tuple[int, int, int]:
+    """
+    Emit:
+      1. Non-overlapping ground-level rail timber tracks (clipped sequentially via 2D CDT, preserving local sleeper/rail UV).
+      2. Unified dissolved ground-level rail ballast (0 parallel-track overlap, 0 deck z-fighting).
+      3. Exposed outer ballast shoulder skirts (`FEAT_OUTER_SKIRT`) along outer embankment edges.
+      4. Full cut-67b elevated/water bridge rail ribbons, girder sides, downward soffits, and abutment caps.
+    """
+    def _sample_min_ground(px: np.ndarray, pz: np.ndarray) -> np.ndarray:
+        g = lidar_field.sample(px, pz)
+        if hm_05m is not None:
+            h_res = hm_05m.shape[0]
+            fx = np.clip((px + HALF_EXTENT_M) / ARENA_SIZE_M * (h_res - 1), 0.0, float(h_res - 1.001))
+            fz = np.clip((pz + HALF_EXTENT_M) / ARENA_SIZE_M * (h_res - 1), 0.0, float(h_res - 1.001))
+            ix0 = fx.astype(np.int32)
+            iz0 = fz.astype(np.int32)
+            tx = fx - ix0
+            tz = fz - iz0
+            h00 = hm_05m[iz0, ix0].astype(np.float64)
+            h10 = hm_05m[iz0, ix0 + 1].astype(np.float64)
+            h01 = hm_05m[iz0 + 1, ix0].astype(np.float64)
+            h11 = hm_05m[iz0 + 1, ix0 + 1].astype(np.float64)
+            h_bi = (1.0 - tx) * (1.0 - tz) * h00 + tx * (1.0 - tz) * h10 + (1.0 - tx) * tz * h01 + tx * tz * h11
+            g = np.minimum(g, h_bi)
+        return g
+
+    # 1. Ground-level SURF_STEEL_RAIL_TIMBER (non-overlapping across turnouts/parallel tracks)
+    n_trk_tris = 0
+    emitted_timber: list = []
+    if not poly_rail_timber_ground.is_empty:
+        for run in ground_runs:
+            cand = run["trk_poly"].intersection(poly_rail_timber_ground)
+            if cand.is_empty or cand.area < 0.05:
+                continue
+            if emitted_timber:
+                et_tree = STRtree(emitted_timber)
+                hits = et_tree.query(cand)
+                if len(hits) > 0:
+                    cand = cand.difference(unary_union([emitted_timber[int(h)] for h in hits]))
+            if cand.is_empty or cand.area < 0.05:
+                continue
+            emitted_timber.append(cand)
+            segs = run["segs"]
+            seg_tree = run["seg_tree"]
+            for p in _iter_polys(cand):
+                if p.area < 0.05:
+                    continue
+                x0, z0, x1, z1 = p.bounds
+                tx0 = max(0, min(TILE_GRID - 1, int(math.floor((x0 + HALF_EXTENT_M) / TILE_SIZE_M))))
+                tx1 = max(0, min(TILE_GRID - 1, int(math.floor((x1 + HALF_EXTENT_M) / TILE_SIZE_M))))
+                tz0 = max(0, min(TILE_GRID - 1, int(math.floor((z0 + HALF_EXTENT_M) / TILE_SIZE_M))))
+                tz1 = max(0, min(TILE_GRID - 1, int(math.floor((z1 + HALF_EXTENT_M) / TILE_SIZE_M))))
+                for tz in range(tz0, tz1 + 1):
+                    for tx in range(tx0, tx1 + 1):
+                        tb_minx = -HALF_EXTENT_M + tx * TILE_SIZE_M
+                        tb_minz = -HALF_EXTENT_M + tz * TILE_SIZE_M
+                        clipped = p.intersection(shp_box(tb_minx, tb_minz, tb_minx + TILE_SIZE_M, tb_minz + TILE_SIZE_M))
+                        tb = tiles[(tx, tz)]
+                        for cp in _iter_polys(clipped):
+                            if cp.area < 0.05:
+                                continue
+                            for a2, b2, c2 in _triangulate_poly_planar(cp, max_edge=3.0, steiner_step=3.5):
+                                mx = (a2[0] + b2[0] + c2[0]) / 3.0
+                                mz = (a2[1] + b2[1] + c2[1]) / 3.0
+                                sh = seg_tree.query(shp_box(mx - 4.0, mz - 4.0, mx + 4.0, mz + 4.0))
+                                best_seg = None
+                                best_d = 1e9
+                                p_m = np.array([mx, mz], dtype=np.float64)
+                                for si in sh:
+                                    s_rec = segs[int(si)]
+                                    proj_c = max(0.0, min(s_rec[4], float(np.dot(p_m - s_rec[0], s_rec[2]))))
+                                    cl = s_rec[0] + s_rec[2] * proj_c
+                                    dd = float(np.hypot(mx - cl[0], mz - cl[1]))
+                                    if dd < best_d:
+                                        best_d = dd
+                                        best_seg = s_rec
+                                if best_seg is not None:
+                                    sp0, _sp1, st, snr, _slen, ss0 = best_seg
+                                    def _ruv(px: float, pz: float) -> tuple[float, float]:
+                                        rel = np.array([px, pz], dtype=np.float64) - sp0
+                                        return (ss0 + float(np.dot(rel, st))) % 3000.0, float(np.dot(rel, snr))
+                                    ua, va = _ruv(a2[0], a2[1])
+                                    ub, vb = _ruv(b2[0], b2[1])
+                                    uc, vc = _ruv(c2[0], c2[1])
+                                else:
+                                    ua, va = float(a2[0]) % 3000.0, 0.0
+                                    ub, vb = float(b2[0]) % 3000.0, 0.0
+                                    uc, vc = float(c2[0]) % 3000.0, 0.0
+                                ya = float(y_rail_fn(a2[0], a2[1]))
+                                yb = float(y_rail_fn(b2[0], b2[1]))
+                                yc = float(y_rail_fn(c2[0], c2[1]))
+                                tb.add_tri_up(
+                                    np.array([a2[0], ya, a2[1]], dtype=np.float64),
+                                    np.array([b2[0], yb, b2[1]], dtype=np.float64),
+                                    np.array([c2[0], yc, c2[1]], dtype=np.float64),
+                                    ua, ub, uc, va, vb, vc,
+                                    SURF_STEEL_RAIL_TIMBER, 0, 24, (235, 235, 235), emit_collision,
+                                )
+                                n_trk_tris += 1
+
+    # 2. Unified dissolved SURF_RAIL_BALLAST
+    n_bal_tris = _emit_planar_layer_tiles(
+        tiles, lidar_field, poly_rail_ballast_ground, SURF_RAIL_BALLAST,
+        max_edge=3.5, steiner_step=4.0, y_fn=y_rail_fn,
+        ao_val=220, hw_dm_default=24, emit_collision=emit_collision,
+    )
+
+    # 3. Ground-level outer exposed ballast shoulder skirts (FEAT_OUTER_SKIRT)
+    n_skirts = 0
+    rail_ground_u = unary_union([g for g in (poly_rail_ballast_ground, poly_rail_timber_ground) if not g.is_empty])
+    if not rail_ground_u.is_empty:
+        exposed_b = rail_ground_u.boundary
+        if paved_nonrail_union is not None and not paved_nonrail_union.is_empty:
+            paved_near_rail = paved_nonrail_union.intersection(rail_ground_u.buffer(1.0))
+            if not paved_near_rail.is_empty:
+                exposed_b = exposed_b.difference(paved_near_rail.buffer(0.08))
+        rg_prep = prep(rail_ground_u)
+        sh_off = RAIL_SHOULDER_HW_M - RAIL_BALLAST_HW_M
+        for ls in _iter_lines(linemerge(_iter_lines(exposed_b))):
+            if ls.length < 0.6:
+                continue
+            pts_b = _densify_ring(np.asarray(ls.coords, dtype=np.float64), max_step=5.0)
+            if len(pts_b) < 2:
+                continue
+            s_acc = 0.0
+            for k in range(len(pts_b) - 1):
+                ax, az = pts_b[k]
+                bx, bz = pts_b[k + 1]
+                L = math.hypot(bx - ax, bz - az)
+                if L < 0.3:
+                    continue
+                tx_v, tz_v = (bx - ax) / L, (bz - az) / L
+                nx_v, nz_v = -tz_v, tx_v
+                mx, mz = 0.5 * (ax + bx), 0.5 * (az + bz)
+                if rg_prep.contains(Point(mx + nx_v * 0.20, mz + nz_v * 0.20)):
+                    nx_v, nz_v = -nx_v, -nz_v
+                tb = _tile_for_xz(tiles, mx, mz)
+                if tb is None:
+                    s_acc += L
+                    continue
+                ya = float(y_rail_fn(ax, az))
+                yb = float(y_rail_fn(bx, bz))
+                sx_a, sz_a = ax + nx_v * sh_off, az + nz_v * sh_off
+                sx_b, sz_b = bx + nx_v * sh_off, bz + nz_v * sh_off
+                ga = float(_sample_min_ground(np.array([sx_a]), np.array([sz_a]))[0])
+                gb = float(_sample_min_ground(np.array([sx_b]), np.array([sz_b]))[0])
+                y_toe_a = min(ya - 0.45, ga - 0.45)
+                y_toe_b = min(yb - 0.45, gb - 0.45)
+                ba = np.array([ax, ya, az], dtype=np.float64)
+                bb = np.array([bx, yb, bz], dtype=np.float64)
+                sa = np.array([sx_a, y_toe_a, sz_a], dtype=np.float64)
+                sb = np.array([sx_b, y_toe_b, sz_b], dtype=np.float64)
+                out_dir = np.array([nx_v, 0.35, nz_v], dtype=np.float64)
+                tb.add_quad_oriented(
+                    ba, bb, sb, sa, s_acc % 3000.0, (s_acc + L) % 3000.0, 0.0, 0.5,
+                    out_dir, SURF_RAIL_BALLAST, FEAT_OUTER_SKIRT, 24, 200, 170, add_collision=False,
+                )
+                n_skirts += 1
+                s_acc += L
+
+    # 4. Elevated / water bridge rail spans (preserve cut-67b girder sides + downward soffit + abutments)
+    w_bal, w_trk = RAIL_BALLAST_HW_M, RAIL_TIMBER_HW_M
+    w_shoulder = RAIL_SHOULDER_HW_M
+    girder_depth = 1.35
+    for tr in bridge_tracks:
+        pts = tr["pts"]
+        nr = tr["nr"]
+        s_cum = tr["s_cum"]
+        y_ground = tr["y_ground"]
+        y_base = tr["y_base"]
+        wf = tr["wf"]
+        is_bridge_seg = tr["is_bridge_seg"]
+        n = len(pts)
+
         y_bal = y_base
         y_trk = y_base + 0.025
         g_l = _sample_min_ground(pts[:, 0] - nr[:, 0] * w_shoulder, pts[:, 1] - nr[:, 1] * w_shoulder)
         g_r = _sample_min_ground(pts[:, 0] + nr[:, 0] * w_shoulder, pts[:, 1] + nr[:, 1] * w_shoulder)
-        y_toe_l = np.minimum(y_bal - 0.45, np.minimum(y_ground, g_l) - 0.45)
-        y_toe_r = np.minimum(y_bal - 0.45, np.minimum(y_ground, g_r) - 0.45)
         y_girder_l = np.where(wf, y_bal - girder_depth, np.minimum(y_bal - girder_depth, g_l - 0.85))
         y_girder_r = np.where(wf, y_bal - girder_depth, np.minimum(y_bal - girder_depth, g_r - 0.85))
 
         prev_was_bridge = False
         for i in range(n - 1):
+            if not is_bridge_seg[i]:
+                prev_was_bridge = False
+                continue
             mx = 0.5 * float(pts[i, 0] + pts[i + 1, 0])
             mz = 0.5 * float(pts[i, 1] + pts[i + 1, 1])
             tb = _tile_for_xz(tiles, mx, mz)
@@ -1389,42 +1654,34 @@ def _emit_rail_beds(
             tb.add_quad_up(tl0, tr0, tr1, tl1, u0, u1, -w_trk, w_trk, SURF_STEEL_RAIL_TIMBER, 0, 24, 235, 235, add_collision=False)
             tb.add_quad_up(bl0, tl0, tl1, bl1, u0, u1, -w_bal, -w_trk, SURF_RAIL_BALLAST, 0, 24, 212, 228, add_collision=False)
             tb.add_quad_up(tr0, br0, br1, tr1, u0, u1, w_trk, w_bal, SURF_RAIL_BALLAST, 0, 24, 228, 212, add_collision=False)
-            tb.add_col_quad_up(bl0, br0, br1, bl1)
+            if emit_collision:
+                tb.add_col_quad_up(bl0, br0, br1, bl1)
 
-            is_bridge_seg = bool(is_bridge_pt[i] or is_bridge_pt[i + 1])
-            if is_bridge_seg:
-                gl0 = _p(p0, nr0, -w_bal, float(y_girder_l[i]))
-                gr0 = _p(p0, nr0, w_bal, float(y_girder_r[i]))
-                gl1 = _p(p1, nr1, -w_bal, float(y_girder_l[i + 1]))
-                gr1 = _p(p1, nr1, w_bal, float(y_girder_r[i + 1]))
-                dir_l = np.array([-nr_mid[0], 0.0, -nr_mid[1]], dtype=np.float64)
-                dir_r = np.array([nr_mid[0], 0.0, nr_mid[1]], dtype=np.float64)
-                dir_dn = np.array([0.0, -1.0, 0.0], dtype=np.float64)
-                tb.add_quad_oriented(bl0, bl1, gl1, gl0, u0, u1, 0.0, girder_depth, dir_l, SURF_GRANITE_CURB, FEAT_OUTER_SKIRT, 254, 205, 165, add_collision=False)
-                tb.add_quad_oriented(br1, br0, gr0, gr1, u1, u0, 0.0, girder_depth, dir_r, SURF_GRANITE_CURB, FEAT_OUTER_SKIRT, 254, 205, 165, add_collision=False)
-                tb.add_quad_oriented(gl0, gr0, gr1, gl1, u0, u1, -w_bal, w_bal, dir_dn, SURF_GRANITE_CURB, FEAT_OUTER_SKIRT, 254, 155, 155, add_collision=False)
-                t_dir = p1 - p0
-                t_len = max(1e-6, float(np.hypot(t_dir[0], t_dir[1])))
-                t_dir = t_dir / t_len
-                if not prev_was_bridge:
-                    ab_l = _p(p0, nr0, -w_bal, min(float(y_girder_l[i]), float(y_ground[i]) - 1.0))
-                    ab_r = _p(p0, nr0, w_bal, min(float(y_girder_r[i]), float(y_ground[i]) - 1.0))
-                    tb.add_quad_oriented(bl0, br0, ab_r, ab_l, -w_bal, w_bal, 0.0, girder_depth, np.array([-t_dir[0], 0.0, -t_dir[1]]), SURF_GRANITE_CURB, FEAT_OUTER_SKIRT, 254, 195, 155, add_collision=False)
-                next_is_bridge = (i + 1 < n - 1) and bool(is_bridge_pt[i + 1] or is_bridge_pt[i + 2])
-                if not next_is_bridge:
-                    ab_l = _p(p1, nr1, -w_bal, min(float(y_girder_l[i + 1]), float(y_ground[i + 1]) - 1.0))
-                    ab_r = _p(p1, nr1, w_bal, min(float(y_girder_r[i + 1]), float(y_ground[i + 1]) - 1.0))
-                    tb.add_quad_oriented(br1, bl1, ab_l, ab_r, -w_bal, w_bal, 0.0, girder_depth, np.array([t_dir[0], 0.0, t_dir[1]]), SURF_GRANITE_CURB, FEAT_OUTER_SKIRT, 254, 195, 155, add_collision=False)
-            else:
-                sl0 = _p(p0, nr0, -w_shoulder, float(y_toe_l[i]))
-                sr0 = _p(p0, nr0, w_shoulder, float(y_toe_r[i]))
-                sl1 = _p(p1, nr1, -w_shoulder, float(y_toe_l[i + 1]))
-                sr1 = _p(p1, nr1, w_shoulder, float(y_toe_r[i + 1]))
-                dir_l = np.array([-nr_mid[0], 0.35, -nr_mid[1]], dtype=np.float64)
-                dir_r = np.array([nr_mid[0], 0.35, nr_mid[1]], dtype=np.float64)
-                tb.add_quad_oriented(bl0, bl1, sl1, sl0, u0, u1, 0.0, 0.5, dir_l, SURF_RAIL_BALLAST, FEAT_OUTER_SKIRT, 24, 200, 170, add_collision=False)
-                tb.add_quad_oriented(br1, br0, sr0, sr1, u1, u0, 0.0, 0.5, dir_r, SURF_RAIL_BALLAST, FEAT_OUTER_SKIRT, 24, 200, 170, add_collision=False)
-            prev_was_bridge = is_bridge_seg
+            gl0 = _p(p0, nr0, -w_bal, float(y_girder_l[i]))
+            gr0 = _p(p0, nr0, w_bal, float(y_girder_r[i]))
+            gl1 = _p(p1, nr1, -w_bal, float(y_girder_l[i + 1]))
+            gr1 = _p(p1, nr1, w_bal, float(y_girder_r[i + 1]))
+            dir_l = np.array([-nr_mid[0], 0.0, -nr_mid[1]], dtype=np.float64)
+            dir_r = np.array([nr_mid[0], 0.0, nr_mid[1]], dtype=np.float64)
+            dir_dn = np.array([0.0, -1.0, 0.0], dtype=np.float64)
+            tb.add_quad_oriented(bl0, bl1, gl1, gl0, u0, u1, 0.0, girder_depth, dir_l, SURF_GRANITE_CURB, FEAT_OUTER_SKIRT, 254, 205, 165, add_collision=False)
+            tb.add_quad_oriented(br1, br0, gr0, gr1, u1, u0, 0.0, girder_depth, dir_r, SURF_GRANITE_CURB, FEAT_OUTER_SKIRT, 254, 205, 165, add_collision=False)
+            tb.add_quad_oriented(gl0, gr0, gr1, gl1, u0, u1, -w_bal, w_bal, dir_dn, SURF_GRANITE_CURB, FEAT_OUTER_SKIRT, 254, 155, 155, add_collision=False)
+            t_dir = p1 - p0
+            t_len = max(1e-6, float(np.hypot(t_dir[0], t_dir[1])))
+            t_dir = t_dir / t_len
+            if not prev_was_bridge:
+                ab_l = _p(p0, nr0, -w_bal, min(float(y_girder_l[i]), float(y_ground[i]) - 1.0))
+                ab_r = _p(p0, nr0, w_bal, min(float(y_girder_r[i]), float(y_ground[i]) - 1.0))
+                tb.add_quad_oriented(bl0, br0, ab_r, ab_l, -w_bal, w_bal, 0.0, girder_depth, np.array([-t_dir[0], 0.0, -t_dir[1]]), SURF_GRANITE_CURB, FEAT_OUTER_SKIRT, 254, 195, 155, add_collision=False)
+            next_is_bridge = (i + 1 < n - 1) and bool(is_bridge_seg[i + 1])
+            if not next_is_bridge:
+                ab_l = _p(p1, nr1, -w_bal, min(float(y_girder_l[i + 1]), float(y_ground[i + 1]) - 1.0))
+                ab_r = _p(p1, nr1, w_bal, min(float(y_girder_r[i + 1]), float(y_ground[i + 1]) - 1.0))
+                tb.add_quad_oriented(br1, bl1, ab_l, ab_r, -w_bal, w_bal, 0.0, girder_depth, np.array([t_dir[0], 0.0, t_dir[1]]), SURF_GRANITE_CURB, FEAT_OUTER_SKIRT, 254, 195, 155, add_collision=False)
+            prev_was_bridge = True
+
+    return n_trk_tris, n_bal_tris, n_skirts
 
 
 def _emit_stade_pitch(
@@ -1554,6 +1811,14 @@ def build_planar_streets(
     bldg_cw_clip = bldg_union.buffer(0.02) if not bldg_union.is_empty else Polygon() # 0 building-penetrating carriageways
     water_union = unary_union([p.buffer(0) for p in water_excl_polys]) if water_excl_polys else Polygon()
 
+    # Precompute stair footprints & ground-level rail corridors BEFORE partitioning decks so
+    # stairs and ground-level rail beds NEVER overlap/z-fight with planar street/plaza/sidewalk decks.
+    stair_specs = _prepare_stone_stairs(stair_lines, bldg_tree, bldg_fps)
+    poly_stairs = unary_union([sp for _, _, sp in stair_specs]).buffer(0) if stair_specs else Polygon()
+    ground_runs, bridge_tracks = _prepare_rail_corridors(
+        lidar_field, rail_lines, water_mask_2048, hm_05m=hm_05m
+    )
+
     # Detect roundabout central islands from kreisel==2 loop polygons
     rb_lines = [LineString(e["coords"]) for e in urban_edges if int(e["kreisel"]) == 2]
     island_polys: list[Polygon] = []
@@ -1573,7 +1838,12 @@ def build_planar_streets(
 
     # Strict carriageway asphalt polygon (clipped cleanly against building footprints + water + islands)
     cw_bufs = [LineString(e["coords"]).buffer(float(e["hw"]), cap_style=2, join_style=1, quad_segs=4) for e in asphalt_edges]
+    cw_bridge_bufs = [
+        LineString(e["coords"]).buffer(float(e["hw"]), cap_style=2, join_style=1, quad_segs=4)
+        for e in asphalt_edges if 200 <= int(e.get("kun", 100)) <= 600 and int(e.get("stufe", 0)) > 0
+    ]
     poly_cw = unary_union(cw_bufs).buffer(0) if cw_bufs else Polygon()
+    poly_cw_bridge = unary_union(cw_bridge_bufs).buffer(0) if cw_bridge_bufs else Polygon()
     if not poly_cw.is_empty:
         if not poly_island.is_empty:
             poly_cw = poly_cw.difference(poly_island)
@@ -1581,6 +1851,25 @@ def build_planar_streets(
             poly_cw = poly_cw.difference(bldg_cw_clip)
         if not water_union.is_empty:
             poly_cw = poly_cw.difference(water_union)
+
+    # Dissolved ground-level rail timber & ballast corridors (keep elevated road bridges poly_cw_bridge intact)
+    poly_rail_timber_ground = unary_union([r["trk_poly"] for r in ground_runs]).buffer(0) if ground_runs else Polygon()
+    for occ in (poly_cw_bridge, bldg_cw_clip, water_union, poly_stairs):
+        if not poly_rail_timber_ground.is_empty and not occ.is_empty:
+            poly_rail_timber_ground = poly_rail_timber_ground.difference(occ)
+
+    poly_rail_ballast_ground = unary_union([r["bal_poly"] for r in ground_runs]).buffer(0) if ground_runs else Polygon()
+    for occ in (poly_rail_timber_ground, poly_cw, poly_island, bldg_tuck, water_union, poly_stairs):
+        if not poly_rail_ballast_ground.is_empty and not occ.is_empty:
+            poly_rail_ballast_ground = poly_rail_ballast_ground.difference(occ)
+
+    # Grade-level road-rail crossings: subtract ground timber strip from level carriageways (NOT from road bridges),
+    # and keep poly_cw_full_for_y for smooth crossing seam elevation matching.
+    poly_cw_for_y = poly_cw
+    if not poly_cw.is_empty and not poly_rail_timber_ground.is_empty:
+        poly_cw = poly_cw.difference(poly_rail_timber_ground)
+    if not poly_cw.is_empty and not poly_stairs.is_empty:
+        poly_cw = poly_cw.difference(poly_stairs)
 
     # Junction nodes (degree >= 3 endpoints for crosswalk gating)
     end_counts: dict[tuple[int, int], int] = {}
@@ -1609,16 +1898,12 @@ def build_planar_streets(
     ot_core_bufs = [LineString(e["coords"]).buffer(float(e["hw"]) + 0.6, cap_style=1, join_style=1, quad_segs=3) for e in ot_edges]
     ot_core_bufs.extend([rec["line"].buffer(float(rec["hw"]) + 0.5, cap_style=1, join_style=1, quad_segs=3) for rec in alley_lines if rec["old_town"]])
     poly_ot = unary_union(ot_bufs).buffer(0) if ot_bufs else Polygon()
+    poly_rail_ground_all = unary_union([g for g in (poly_rail_timber_ground, poly_rail_ballast_ground) if not g.is_empty])
     # Subtract non-paved open cliff gaps only outside tight road corridors by clamping wide infill
     if not poly_ot.is_empty:
-        if not poly_cw.is_empty:
-            poly_ot = poly_ot.difference(poly_cw)
-        if not poly_island.is_empty:
-            poly_ot = poly_ot.difference(poly_island)
-        if not bldg_tuck.is_empty:
-            poly_ot = poly_ot.difference(bldg_tuck)
-        if not water_union.is_empty:
-            poly_ot = poly_ot.difference(water_union)
+        for occ in (poly_cw, poly_island, poly_stairs, poly_rail_ground_all, bldg_tuck, water_union):
+            if not occ.is_empty:
+                poly_ot = poly_ot.difference(occ)
 
     # Civic Plazas + obj in (12, 4) + non-Old-Town urban alleys
     plaza_bufs = [pp for pp, psurf in civic_plaza_polys if psurf == SURF_PLAZA_PAVES]
@@ -1626,7 +1911,7 @@ def build_planar_streets(
     plaza_bufs.extend(ur_alley_bufs)
     poly_plaza = unary_union(plaza_bufs).buffer(0) if plaza_bufs else Polygon()
     if not poly_plaza.is_empty:
-        for occ in (poly_cw, poly_island, poly_ot, bldg_tuck, water_union):
+        for occ in (poly_cw, poly_island, poly_ot, poly_stairs, poly_rail_ground_all, bldg_tuck, water_union):
             if not occ.is_empty:
                 poly_plaza = poly_plaza.difference(occ)
 
@@ -1638,14 +1923,15 @@ def build_planar_streets(
     cw_plus_curb = poly_cw.buffer(CURB_TOTAL_W_M, join_style=1, quad_segs=4) if not poly_cw.is_empty else Polygon()
     poly_sw = unary_union(sw_bufs).buffer(0) if sw_bufs else Polygon()
     if not poly_sw.is_empty:
-        for occ in (cw_plus_curb, poly_island, poly_ot, poly_plaza, bldg_tuck, water_union):
+        for occ in (cw_plus_curb, poly_island, poly_ot, poly_plaza, poly_stairs, poly_rail_ground_all, bldg_tuck, water_union):
             if not occ.is_empty:
                 poly_sw = poly_sw.difference(occ)
 
     # Roundabout islands inset by 0.19 m inward granite curb
     poly_island_in = poly_island.buffer(-CURB_TOTAL_W_M, join_style=1, quad_segs=4) if not poly_island.is_empty else Polygon()
-    if not poly_island_in.is_empty and not bldg_tuck.is_empty:
-        poly_island_in = poly_island_in.difference(bldg_tuck)
+    for occ in (poly_stairs, poly_rail_ground_all, bldg_tuck):
+        if not poly_island_in.is_empty and not occ.is_empty:
+            poly_island_in = poly_island_in.difference(occ)
 
     # Build asphalt segment index for exact markings & 3.5 cm physical crown
     seg_metas, _, seg_tree = _build_road_seg_index(asphalt_edges)
@@ -1758,8 +2044,8 @@ def build_planar_streets(
             s_acc += L
             n_rb_curbs += 1
 
-    # Stepped kun==900 stone stairs
-    n_stairs, stair_polys = _emit_stone_stairs(tiles, lidar_field, stair_lines, bldg_tree, bldg_fps, emit_collision=emit_collision)
+    # Stepped kun==900 stone stairs (footprints already subtracted from planar decks)
+    n_stairs = _emit_stone_stairs(tiles, lidar_field, stair_specs, emit_collision=emit_collision)
 
     # Fork 1 = A: Granite bollards at < 3.2 m Old Town alley & narrow lane mouths (obj 11, 15, 16)
     bollard_cands = list(alley_lines)
@@ -1772,13 +2058,51 @@ def build_planar_streets(
         tiles, lidar_field, bollard_cands, bldg_fps, bldg_tree, wide_road_lines, wide_road_tree, emit_collision=emit_collision
     )
 
+    # Smooth grade-level road-rail crossing elevation: matches _y_asphalt at poly_cw boundary (0.000 m seam gap)
+    cw_near_rail_polys: list[Polygon] = []
+    if not poly_cw_for_y.is_empty and not poly_rail_ground_all.is_empty:
+        cw_near_rail_polys = _iter_polys(poly_cw_for_y.intersection(poly_rail_ground_all.buffer(2.5)))
+    cw_near_rail_tree = STRtree(cw_near_rail_polys) if cw_near_rail_polys else None
+
+    def _y_rail_ground(x: float, z: float) -> float:
+        yb = lidar_field.sample_scalar(x, z)
+        if cw_near_rail_tree is None:
+            return yb
+        hits = cw_near_rail_tree.query(shp_box(x - 1.5, z - 1.5, x + 1.5, z + 1.5))
+        if len(hits) == 0:
+            return yb
+        pt = Point(x, z)
+        d_min = 1.5
+        for hi in hits:
+            d = float(cw_near_rail_polys[int(hi)].distance(pt))
+            if d < d_min:
+                d_min = d
+                if d_min <= 0.0:
+                    return _y_asphalt(x, z)
+        if d_min < 1.5:
+            w = 1.0 - (d_min / 1.5)
+            return yb * (1.0 - w) + _y_asphalt(x, z) * w
+        return yb
+
     # SBB rail beds & Stade de Tourbillon Pitch (Class 2 LiDAR fitted)
-    _emit_rail_beds(tiles, lidar_field, rail_lines, water_mask_2048, hm_05m=hm_05m)
+    paved_nonrail_union = unary_union([g for g in (poly_cw, poly_ot, poly_plaza, poly_sw, poly_island, poly_stairs, bldg_tuck) if not g.is_empty])
+    n_rail_trk, n_rail_bal, n_rail_skirts = _emit_rail_beds_planar(
+        tiles, lidar_field, ground_runs, bridge_tracks,
+        poly_rail_timber_ground, poly_rail_ballast_ground,
+        paved_nonrail_union, _y_rail_ground, hm_05m=hm_05m, emit_collision=emit_collision,
+    )
     pitch_y = _emit_stade_pitch(tiles, lidar_field, stade_pitch)
 
-    paved_union = unary_union([g for g in (poly_cw, poly_ot, poly_plaza, poly_sw, poly_island, *stair_polys) if not g.is_empty])
+    poly_curbs = cw_plus_curb.intersection(raised_for_curb.buffer(CURB_TOTAL_W_M + 0.08)) if (not cw_plus_curb.is_empty and not raised_for_curb.is_empty) else Polygon()
+    paved_union = unary_union([
+        g for g in (
+            poly_cw, poly_ot, poly_plaza, poly_sw, poly_island,
+            poly_curbs, poly_stairs, poly_rail_ballast_ground, poly_rail_timber_ground,
+        ) if not g.is_empty
+    ])
     print(
-        f"[Planar] tris: asphalt={n_cw:,} ot={n_ot:,} plaza={n_plz:,} sw={n_sw:,} island={n_isl:,} | "
+        f"[Planar] tris: asphalt={n_cw:,} ot={n_ot:,} plaza={n_plz:,} sw={n_sw:,} island={n_isl:,} "
+        f"railTrk={n_rail_trk:,} railBal={n_rail_bal:,} (skirts={n_rail_skirts:,}) | "
         f"curbSegs={n_curb_segs:,}+{n_rb_curbs:,} | stairs={n_stairs} | bollards={n_bollards} | "
         f"stadeY={pitch_y:.3f}m | elapsed={time.perf_counter() - t0:.2f}s"
     )
@@ -1789,8 +2113,12 @@ def build_planar_streets(
         "poly_plaza": poly_plaza,
         "poly_sw": poly_sw,
         "poly_island": poly_island,
+        "poly_stairs": poly_stairs,
+        "poly_rail_ballast": poly_rail_ballast_ground,
+        "poly_rail_timber": poly_rail_timber_ground,
         "paved_union": paved_union,
         "bldg_union": bldg_union,
+        "water_union": water_union,
         "n_alleys_ot": sum(1 for a in alley_lines if a["old_town"]),
         "n_alleys_total": len(alley_lines),
         "n_stairs": n_stairs,
@@ -2120,12 +2448,18 @@ def main() -> None:
     # Conservative 1 px (0.5 m) erosion so Cut 3 cutout never leaks sky around curb/plinth edges
     eroded_cutout = ndimage.binary_erosion(union_mask, iterations=1)
     mask_out.parent.mkdir(parents=True, exist_ok=True)
+    paved_wkb = np.frombuffer(res["paved_union"].wkb, dtype=np.uint8) if not res["paved_union"].is_empty else np.zeros(0, dtype=np.uint8)
+    bldg_wkb = np.frombuffer(res["bldg_union"].wkb, dtype=np.uint8) if not res["bldg_union"].is_empty else np.zeros(0, dtype=np.uint8)
+    water_wkb = np.frombuffer(res["water_union"].wkb, dtype=np.uint8) if not res["water_union"].is_empty else np.zeros(0, dtype=np.uint8)
     np.savez_compressed(
         mask_out,
         deck_mask=deck_mask,
         bldg_mask=bldg_mask,
         urban_cutout_eroded=eroded_cutout,
         h_urban_05m=lidar_field.smooth.astype(np.float32),
+        paved_excl_wkb=paved_wkb,
+        bldg_tlm_wkb=bldg_wkb,
+        water_excl_wkb=water_wkb,
     )
     print(
         f"[Cut3 Mask] Saved {mask_out} ({mask_out.stat().st_size / 1048576:.2f} MiB) | "
