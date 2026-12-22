@@ -9,11 +9,11 @@ uniform vec4 leaf_tint_linear = vec4(1.0);
 uniform sampler2D albedo_texture : source_color, filter_linear_mipmap, repeat_disable;
 uniform float leaf_albedo_gain : hint_range(0.5, 2.0) = 1.0;
 uniform float alpha_scissor_threshold : hint_range(0.0, 1.0) = 0.42;
-uniform vec3 backlight = vec3(0.42, 0.48, 0.18);
-uniform float backlight_strength : hint_range(0.0, 1.0) = 0.75;
-uniform float ao_light_affect : hint_range(0.0, 1.0) = 0.38;
-uniform vec3 inst_tint_cool = vec3(0.86, 0.96, 0.90);
-uniform vec3 inst_tint_warm = vec3(1.12, 1.02, 0.76);
+uniform vec3 backlight = vec3(0.24, 0.30, 0.08);
+uniform float backlight_strength : hint_range(0.0, 1.0) = 0.45;
+uniform float ao_light_affect : hint_range(0.0, 1.0) = 0.52;
+uniform vec3 inst_tint_cool = vec3(0.85, 0.96, 0.88);
+uniform vec3 inst_tint_warm = vec3(1.04, 0.99, 0.76);
 uniform vec3 ambient_wind_dir = vec3(0.85, 0.04, -0.52);
 uniform float ambient_wind_speed = 1.6;
 uniform float gust_scale = 0.045;
@@ -78,10 +78,10 @@ void fragment() {
 
 	float outer_crown = clamp(COLOR.r, 0.28, 1.0);
 	float h = clamp(v_norm_h, 0.0, 1.0);
-	float crown_ao = mix(0.62, 1.06, outer_crown * 0.65 + h * 0.35);
+	float crown_ao = mix(0.46, 0.96, outer_crown * 0.65 + h * 0.35);
 	// Per-species linear instance scatter (replaces universal olive tint across all 10 species)
 	vec3 inst_var = mix(inst_tint_cool, inst_tint_warm, fract(v_inst_phase * 7.31));
-	float dapple = 1.0 + v_gust * 0.07 * outer_crown;
+	float dapple = 1.0 + v_gust * 0.05 * outer_crown;
 	vec3 leaf_col = leaf_tint_linear.rgb * tex.rgb * leaf_albedo_gain * crown_ao * inst_var * dapple;
 	ALBEDO = max(leaf_col, vec3(0.0));
 	float cam_dist = length(INV_VIEW_MATRIX[3].xyz - v_world_pos);
@@ -90,10 +90,10 @@ void fragment() {
 	ALPHA_SCISSOR_THRESHOLD = alpha_scissor_threshold;
 	vec3 n = FRONT_FACING ? NORMAL : -NORMAL;
 	NORMAL = normalize(n + vec3(v_gust * 0.06, 0.0, -v_gust * 0.04) * outer_crown);
-	AO = mix(0.55, 1.0, outer_crown);
+	AO = mix(0.38, 1.0, outer_crown);
 	AO_LIGHT_AFFECT = ao_light_affect;
 	// Analytical wrap-transmission BACKLIGHT (evaluated in Forward+ light loop; zero screen-space SSS pass).
-	BACKLIGHT = ALBEDO * backlight * (backlight_strength * 2.2) * mix(0.65, 1.35, outer_crown) * mix(0.70, 1.15, h);
-	ROUGHNESS = mix(0.56, 0.76, 1.0 - outer_crown);
-	SPECULAR = 0.24;
+	BACKLIGHT = ALBEDO * backlight * (backlight_strength * 0.85) * mix(0.45, 1.0, outer_crown) * mix(0.65, 1.05, h);
+	ROUGHNESS = mix(0.78, 0.90, 1.0 - outer_crown);
+	SPECULAR = 0.14;
 }

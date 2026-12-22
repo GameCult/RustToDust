@@ -98,23 +98,23 @@ public partial class FoliageRenderer : Node3D
 
     private static float GetBacklightStrength(TerrainQuality quality) => quality switch
     {
-        TerrainQuality.Ultra => 1.0f,
-        TerrainQuality.High => 0.75f,
-        _ => 0.45f,
+        TerrainQuality.Ultra => 0.55f,
+        TerrainQuality.High => 0.45f,
+        _ => 0.30f,
     };
 
     private static (Vector3 Cool, Vector3 Warm) GetSpeciesInstanceTints(int speciesId) => speciesId switch
     {
         // Conifers (Scots pine, Norway spruce, Giant sequoia): deep blue-green <-> sunlit olive
-        0 or 5 or 7 => (new Vector3(0.84f, 0.94f, 0.96f), new Vector3(1.10f, 1.04f, 0.84f)),
+        0 or 5 or 7 => (new Vector3(0.84f, 0.94f, 0.94f), new Vector3(1.02f, 1.00f, 0.84f)),
         // Lebanon cedar: glaucous blue-sage <-> warm sage
-        8 => (new Vector3(0.82f, 0.94f, 1.08f), new Vector3(1.06f, 1.02f, 0.94f)),
+        8 => (new Vector3(0.82f, 0.93f, 1.04f), new Vector3(0.98f, 0.99f, 0.90f)),
         // Silver birch: fresh lime <-> warm golden late-summer
-        4 => (new Vector3(0.94f, 1.02f, 0.86f), new Vector3(1.18f, 1.06f, 0.72f)),
+        4 => (new Vector3(0.90f, 0.98f, 0.84f), new Vector3(1.06f, 1.00f, 0.72f)),
         // Downy oak: cool olive <-> warm Mediterranean gold-olive
-        1 => (new Vector3(0.88f, 0.96f, 0.86f), new Vector3(1.14f, 1.00f, 0.74f)),
-        // London plane, poplar, orchard: sunlit emerald <-> warm late-summer chartreuse
-        _ => (new Vector3(0.86f, 0.98f, 0.90f), new Vector3(1.14f, 1.04f, 0.76f)),
+        1 => (new Vector3(0.86f, 0.94f, 0.84f), new Vector3(1.04f, 0.98f, 0.74f)),
+        // London plane, poplar, orchard: sunlit emerald <-> warm late-summer olive
+        _ => (new Vector3(0.85f, 0.96f, 0.88f), new Vector3(1.04f, 0.99f, 0.76f)),
     };
 
     public void ApplyGraphicsSettings(GraphicsSettings settings)
@@ -553,8 +553,8 @@ public partial class FoliageRenderer : Node3D
             bool isConifer = speciesId is 0 or 5 or 7 or 8;
             // Pass as Vector3/Vector4 (NOT Color) so Godot does NOT apply implicit sRGB->linear gamma conversion!
             Vector3 backlightCol = isConifer
-                ? new Vector3(0.24f, 0.36f, 0.16f)
-                : new Vector3(0.42f, 0.48f, 0.16f);
+                ? new Vector3(0.14f, 0.24f, 0.08f)
+                : new Vector3(0.24f, 0.30f, 0.08f);
 
             var (instCool, instWarm) = GetSpeciesInstanceTints(speciesId);
             float backlightStrength = GetBacklightStrength(_terrainQuality);
