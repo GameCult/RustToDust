@@ -53,6 +53,12 @@ float hash21(vec2 p) {
     return fract((p3.x + p3.y) * p3.z);
 }
 
+vec2 hash22(vec2 p) {
+    vec3 p3 = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973));
+    p3 += dot(p3, p3.yzx + 33.33);
+    return fract((p3.xx + p3.yz) * p3.zy);
+}
+
 float valueNoise(vec2 p) {
     vec2 i = floor(p);
     vec2 f = fract(p);
@@ -163,6 +169,84 @@ vec3 applyArcTangentNormal(vec3 N, vec3 T, vec3 B, vec2 nRg, float strength) {
     return (len2 > 1e-12) ? (perturbed * inversesqrt(len2)) : N;
 }
 
+// IQ-style 2-tap Voronoi stochastic sampler at isotropic 1:1 UV scale (identical factor in U and V)
+// with per-cell random offset & rotation to eliminate periodic grid/stripe repetition at mid/far distances.
+void sampleCliffStochasticIso(
+    vec2 teUv,
+    vec2 duvDx,
+    vec2 duvDy,
+    float isoScale,
+    float surfScale,
+    vec2 worldWarp,
+    float seedOffset,
+    out vec3 outAlb,
+    out vec2 outNrg,
+    out vec4 outOrmh
+) {
+    float s = isoScale / surfScale;
+    vec2 uv = teUv * s + worldWarp;
+    vec2 ddx = duvDx * s;
+    vec2 ddy = duvDy * s;
+
+    vec2 iUv = floor(uv);
+    vec2 fUv = fract(uv);
+
+    vec2 bestCell0 = iUv;
+    vec2 bestCell1 = iUv;
+    float d0 = 8.0;
+    float d1 = 8.0;
+
+    for (int dy = -1; dy <= 1; ++dy) {
+        for (int dx = -1; dx <= 1; ++dx) {
+            vec2 g = vec2(float(dx), float(dy));
+            vec2 cell = iUv + g;
+            vec2 h = hash22(cell + vec2(seedOffset));
+            vec2 diff = g + (0.20 + 0.60 * h) - fUv;
+            float d = dot(diff, diff);
+            if (d < d0) {
+                d1 = d0;
+                bestCell1 = bestCell0;
+                d0 = d;
+                bestCell0 = cell;
+            } else if (d < d1) {
+                d1 = d;
+                bestCell1 = cell;
+            }
+        }
+    }
+
+    float wDiff = sqrt(max(0.0, d1)) - sqrt(max(0.0, d0));
+    float b = smoothstep(0.0, 0.28, wDiff);
+
+    vec2 rnd0 = hash22(bestCell0 + vec2(seedOffset * 1.7 + 3.1));
+    vec2 rnd1 = hash22(bestCell1 + vec2(seedOffset * 1.7 + 3.1));
+    float ang0 = (rnd0.x - 0.5) * 0.70;
+    float ang1 = (rnd1.x - 0.5) * 0.70;
+    float c0 = cos(ang0), s0 = sin(ang0);
+    float c1 = cos(ang1), s1 = sin(ang1);
+
+    vec2 uv0 = vec2(c0 * uv.x - s0 * uv.y, s0 * uv.x + c0 * uv.y) + rnd0 * 3.7;
+    vec2 uv1 = vec2(c1 * uv.x - s1 * uv.y, s1 * uv.x + c1 * uv.y) + rnd1 * 3.7;
+    vec2 ddx0 = vec2(c0 * ddx.x - s0 * ddx.y, s0 * ddx.x + c0 * ddx.y);
+    vec2 ddy0 = vec2(c0 * ddy.x - s0 * ddy.y, s0 * ddy.x + c0 * ddy.y);
+    vec2 ddx1 = vec2(c1 * ddx.x - s1 * ddx.y, s1 * ddx.x + c1 * ddx.y);
+    vec2 ddy1 = vec2(c1 * ddy.x - s1 * ddy.y, s1 * ddy.x + c1 * ddy.y);
+
+    vec3 alb0 = textureGrad(u_pbrAlbedoArr, vec3(uv0, 0.0), ddx0, ddy0).rgb;
+    vec3 alb1 = textureGrad(u_pbrAlbedoArr, vec3(uv1, 0.0), ddx1, ddy1).rgb;
+    vec2 nrg0 = textureGrad(u_pbrNormalArr, vec3(uv0, 0.0), ddx0, ddy0).xy * 2.0 - 1.0;
+    vec2 nrg1 = textureGrad(u_pbrNormalArr, vec3(uv1, 0.0), ddx1, ddy1).xy * 2.0 - 1.0;
+    nrg0 = vec2(c0 * nrg0.x + s0 * nrg0.y, -s0 * nrg0.x + c0 * nrg0.y);
+    nrg1 = vec2(c1 * nrg1.x + s1 * nrg1.y, -s1 * nrg1.x + c1 * nrg1.y);
+    vec4 ormh0 = textureGrad(u_pbrOrmhArr, vec3(uv0, 0.0), ddx0, ddy0);
+    vec4 ormh1 = textureGrad(u_pbrOrmhArr, vec3(uv1, 0.0), ddx1, ddy1);
+
+    float blendW = 0.5 + 0.5 * b;
+    outAlb = mix(alb1, alb0, blendW);
+    outNrg = mix(nrg1, nrg0, blendW) * 0.5 + 0.5;
+    outOrmh = mix(ormh1, ormh0, blendW);
+}
+
 void main() {
     // Unconditional derivatives before any control-flow branch for clean mipmap filtering
     vec2 duvDx = dFdx(te_uv);
@@ -190,36 +274,51 @@ void main() {
     float scale2 = max(0.5, u_frame.layerWorldScales.z);
     float scale6 = max(0.5, u_frame.layerWorldScales.w);
 
-    // Seam-free 3D world-space geological block, fracture & weathering breakup across 6..45m rock masses
-    float geoMacro = valueNoise(te_worldPos.xz * 0.038 + vec2(te_worldPos.y * 0.032, 4.7));
-    float geoBlock = valueNoise(vec2(te_worldPos.x * 0.085 - te_worldPos.z * 0.075, te_worldPos.y * 0.065) + vec2(17.1, 6.3));
-    float geoCrack = valueNoise(vec2(te_worldPos.x + te_worldPos.z, te_worldPos.y * 1.15) * 0.19 + vec2(11.3, 2.9));
+    // Isotropic 3D world-space geological variation & gentle 2D domain warp (+-0.18 UV in both U and V)
+    float geoMacro = valueNoise(te_worldPos.xz * 0.032 + vec2(te_worldPos.y * 0.032, 4.7));
+    float geoBlock = valueNoise(vec2(te_worldPos.x * 0.075 - te_worldPos.z * 0.075, te_worldPos.y * 0.075) + vec2(17.1, 6.3));
+    float geoCrack = valueNoise(vec2(te_worldPos.x + te_worldPos.z, te_worldPos.y) * 0.16 + vec2(11.3, 2.9));
     float geoVar = geoMacro * 0.45 + geoBlock * 0.35 + geoCrack * 0.20;
+    vec2 worldWarp = vec2(geoMacro - 0.5, geoBlock - 0.5) * 0.36;
 
-    // Close-up (< 40m): crisp 1x arc-length UV (4.2m) with subtle bedding-dip warp.
-    // Mid/Far (40..180m): blend a 0.24x V-scale + domain-warped macro sample of 00_valais_cliff
-    // (preserving exact integer-periodic u across the +X seam via worldPos-only offset) to eliminate V-axis zebra stripes.
-    vec2 uv0 = vec2(te_uv.x / scale0, (te_uv.y + (geoMacro - 0.5) * 3.8) / scale0);
-    vec3 alb0 = textureGrad(u_pbrAlbedoArr, vec3(uv0, 0.0), duvDx / scale0, duvDy / scale0).rgb;
-    vec2 nrg0 = textureGrad(u_pbrNormalArr, vec3(uv0, 0.0), duvDx / scale0, duvDy / scale0).xy;
-    vec4 ormh0 = textureGrad(u_pbrOrmhArr, vec3(uv0, 0.0), duvDx / scale0, duvDy / scale0);
+    // 3-level isotropic LOD cascade on 00_valais_cliff (1:1 aspect ratio in U and V):
+    //   Close (1.0x):    < 45m  (crisp rock fractures & strata)
+    //   Mid   (0.3333x): 30..160m (stochastic 2-tap Voronoi)
+    //   Macro (0.125x):  100..500m (stochastic 2-tap Voronoi massif rock formations)
+    float tMid = smoothstep(30.0, 110.0, camDist);
+    float tMac = smoothstep(100.0, 280.0, camDist);
+    float wClose = 1.0 - tMid;
+    float wMid = tMid * (1.0 - tMac);
+    float wMac = tMac;
 
-    float macDistW = smoothstep(38.0, 175.0, camDist);
-    if (macDistW > 0.005) {
-        vec2 uvMac = vec2(
-            (te_uv.x / scale0) + (geoBlock - 0.5) * 0.90 + 0.37,
-            (te_uv.y + (geoMacro - 0.5) * 9.5 + (geoBlock - 0.5) * 5.0) * (0.24 / scale0) + 0.71
-        );
-        vec2 ddxMac = vec2(duvDx.x / scale0, duvDx.y * (0.24 / scale0));
-        vec2 ddyMac = vec2(duvDy.x / scale0, duvDy.y * (0.24 / scale0));
-        vec3 albMac = textureGrad(u_pbrAlbedoArr, vec3(uvMac, 0.0), ddxMac, ddyMac).rgb;
-        vec2 nrgMac = textureGrad(u_pbrNormalArr, vec3(uvMac, 0.0), ddxMac, ddyMac).xy;
-        vec4 ormhMac = textureGrad(u_pbrOrmhArr, vec3(uvMac, 0.0), ddxMac, ddyMac);
-        alb0 = mix(alb0, albMac, macDistW * 0.78);
-        nrg0 = mix(nrg0, nrgMac, macDistW * 0.65);
-        ormh0 = mix(ormh0, ormhMac, macDistW * 0.72);
+    vec3 alb0 = vec3(0.0);
+    vec2 nrg0 = vec2(0.0);
+    vec4 ormh0 = vec4(0.0);
+
+    if (wClose > 0.005) {
+        vec2 uvC = (te_uv / scale0) + worldWarp * 0.45;
+        vec3 cAlb = textureGrad(u_pbrAlbedoArr, vec3(uvC, 0.0), duvDx / scale0, duvDy / scale0).rgb;
+        vec2 cNrg = textureGrad(u_pbrNormalArr, vec3(uvC, 0.0), duvDx / scale0, duvDy / scale0).xy;
+        vec4 cOrmh = textureGrad(u_pbrOrmhArr, vec3(uvC, 0.0), duvDx / scale0, duvDy / scale0);
+        alb0 += cAlb * wClose;
+        nrg0 += cNrg * wClose;
+        ormh0 += cOrmh * wClose;
     }
-    alb0 *= mix(0.76, 1.22, geoVar);
+    if (wMid > 0.005) {
+        vec3 mAlb; vec2 mNrg; vec4 mOrmh;
+        sampleCliffStochasticIso(te_uv, duvDx, duvDy, 0.3333, scale0, worldWarp, 13.7, mAlb, mNrg, mOrmh);
+        alb0 += mAlb * wMid;
+        nrg0 += mNrg * wMid;
+        ormh0 += mOrmh * wMid;
+    }
+    if (wMac > 0.005) {
+        vec3 kAlb; vec2 kNrg; vec4 kOrmh;
+        sampleCliffStochasticIso(te_uv, duvDx, duvDy, 0.125, scale0, worldWarp, 41.3, kAlb, kNrg, kOrmh);
+        alb0 += kAlb * wMac;
+        nrg0 += kNrg * wMac;
+        ormh0 += kOrmh * wMac;
+    }
+    alb0 *= mix(0.84, 1.16, geoVar);
 
     float nyClamped = clamp(N.y, 0.0, 1.0);
     float wTurfRaw = clamp(te_mask.r * smoothstep(0.28, 0.72, nyClamped) * 1.15 + cls.g * smoothstep(0.45, 0.80, nyClamped) * 0.45, 0.0, 1.0);
@@ -290,15 +389,13 @@ void main() {
     float directPbrW = clamp(mix(0.68, 0.94, sideW) * hb.x + 0.50 * hb.y + 0.75 * hb.z, 0.0, 0.95) * borderKeep * farOrthoBlend;
     vec3 albedo = mix(clamp(surfLin * detailRatio, 0.0, 1.0), pbrAlb, directPbrW);
 
-    // Geological Valais limestone block weathering: warm limestone outcrops vs cool slate fractures + mossy ledges
+    // Subtle isotropic Valais limestone weathering: warm limestone vs cool slate + mossy ledges
     if (hb.x > 0.12) {
-        vec3 warmLimestone = vec3(1.08, 1.03, 0.94);
-        vec3 coolSlate = vec3(0.74, 0.80, 0.88);
-        float blockTone = clamp(geoBlock * 0.65 + strataH * 0.35, 0.0, 1.0);
+        vec3 warmLimestone = vec3(1.06, 1.02, 0.95);
+        vec3 coolSlate = vec3(0.80, 0.84, 0.90);
+        float blockTone = clamp(geoBlock * 0.65 + geoMacro * 0.35, 0.0, 1.0);
         vec3 rockTint = mix(coolSlate, warmLimestone, smoothstep(0.24, 0.78, blockTone));
-        // Subtle dark vertical rainwater stain streaks along cliff chimneys
-        float stain = smoothstep(0.62, 0.90, valueNoise(vec2(te_worldPos.x * 0.25 + te_worldPos.z * 0.22, te_worldPos.y * 0.03)));
-        albedo *= mix(vec3(1.0), rockTint, hb.x * (0.38 + 0.32 * sideW)) * (1.0 - stain * 0.18 * sideW);
+        albedo *= mix(vec3(1.0), rockTint, hb.x * (0.34 + 0.28 * sideW));
 
         float ledgeUp = smoothstep(0.45, 0.78, finalN.y) * smoothstep(0.35, 0.78, geoVar);
         float mossPatch = smoothstep(0.35, 0.75, valueNoise(te_worldPos.xz * 0.24 + vec2(9.1, 4.3)));
@@ -307,7 +404,7 @@ void main() {
         albedo = mix(albedo, alpineMoss, mossW);
     }
 
-    float rough = clamp(pbrOrmh.g + (geoVar - 0.5) * 0.22, 0.14, 0.98);
+    float rough = clamp(pbrOrmh.g + (geoVar - 0.5) * 0.16, 0.14, 0.98);
     float spec = clamp(pbrOrmh.b, 0.05, 0.95);
     float pbrAo = clamp(pbrOrmh.r, 0.24, 1.0);
     float pbrH = pbrOrmh.a;
