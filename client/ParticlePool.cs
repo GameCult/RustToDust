@@ -802,7 +802,21 @@ public partial class ParticlePool : Node3D
         var wClass = (WeaponVisualClass)shot.WeaponClass;
         bool isRecoilless = string.Equals(shot.WeaponId, "recoilless", StringComparison.Ordinal);
         bool isLance = string.Equals(shot.WeaponId, "gilded_lance", StringComparison.Ordinal);
+        bool isVuvuzela = string.Equals(shot.WeaponId, "vuvuzela", StringComparison.Ordinal);
         Vector3 aimDir = (end - start).LengthSquared() > 1e-4f ? (end - start).Normalized() : Vector3.Forward;
+
+        if (isVuvuzela)
+        {
+            // Stream of cacophonous discord: dissonant chromatic amber/magenta/cyan wave particles
+            _gpuSparks?.EmitSparkBurst(start, aimDir, 18, new Color(4.6f, 0.75f, 3.8f, 0.96f), 22f, 0.042f);
+            _gpuSparks?.EmitSparkBurst(start + aimDir * 0.6f, aimDir, 14, new Color(0.55f, 3.9f, 4.4f, 0.96f), 19f, 0.038f);
+            _gpuSparks?.EmitEmberBurst(start + aimDir * 1.2f, 10, new Color(4.8f, 3.2f, 0.45f, 0.94f), 9.5f, 0.048f);
+            if (!hasCam || start.DistanceSquaredTo(camPos) <= 55f * 55f)
+            {
+                SpawnFlashLight(start, new Color(1.0f, 0.45f, 0.85f), 2.8f, 11f, 0.11f, priority: 4);
+            }
+            return;
+        }
 
         switch (wClass)
         {

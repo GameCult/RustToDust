@@ -109,7 +109,41 @@ public partial class ArenaAudioSystem : Node3D
     private float _weatherRainBasePitch = 1f;
     private bool _wasLocalScrambling;
 
+    private struct VuvuzelaMelodyState
+    {
+        public int NoteIndex;
+        public float NextNoteAt;
+        public float ResetAt;
+    }
+
+    // Swiss Psalm (Cantique suisse / Schweizerpsalm, Alberik Zwyssig 1841, public domain) in Bb major
+    // played across the Bb3 (233.08 Hz) -> C5 (523.25 Hz) vuvuzela / alphorn register while firing.
+    private static readonly (float PitchScale, float BeatSec)[] SwissPsalmMelody =
+    {
+        (233.08f / 233.08f, 0.24f), // Bb3 (horn call)
+        (349.23f / 233.08f, 0.26f), // F4
+        (466.16f / 233.08f, 0.30f), // Bb4
+        (466.16f / 233.08f, 0.34f), // Bb4
+        (440.00f / 233.08f, 0.24f), // A4
+        (466.16f / 233.08f, 0.28f), // Bb4
+        (523.25f / 233.08f, 0.30f), // C5
+        (466.16f / 233.08f, 0.38f), // Bb4
+        (440.00f / 233.08f, 0.26f), // A4
+        (392.00f / 233.08f, 0.26f), // G4
+        (349.23f / 233.08f, 0.38f), // F4
+        (293.66f / 233.08f, 0.26f), // D4
+        (311.13f / 233.08f, 0.26f), // Eb4
+        (349.23f / 233.08f, 0.32f), // F4
+        (392.00f / 233.08f, 0.26f), // G4
+        (349.23f / 233.08f, 0.24f), // F4
+        (311.13f / 233.08f, 0.26f), // Eb4
+        (293.66f / 233.08f, 0.26f), // D4
+        (261.63f / 233.08f, 0.28f), // C4
+        (233.08f / 233.08f, 0.44f), // Bb3
+    };
+
     private readonly Dictionary<(bool IsSpectator, int ShooterId, string WeaponId), float> _shotDedupeExpiry = new();
+    private readonly Dictionary<(bool IsSpectator, int ShooterId), VuvuzelaMelodyState> _vuvuzelaMelodyStates = new();
     private readonly Dictionary<(byte TargetKind, int TargetId), float> _impactDedupeExpiry = new();
     private readonly Dictionary<(byte Kind, int ShooterId, byte NodeIdx), float> _ordnanceDedupeExpiry = new();
     private readonly Dictionary<int, string> _lastContenderChassis = new();
@@ -364,6 +398,7 @@ public partial class ArenaAudioSystem : Node3D
         IsWeatherRainActive = false;
 
         _shotDedupeExpiry.Clear();
+        _vuvuzelaMelodyStates.Clear();
         _impactDedupeExpiry.Clear();
         _ordnanceDedupeExpiry.Clear();
         _lastContenderChassis.Clear();
@@ -825,6 +860,19 @@ public partial class ArenaAudioSystem : Node3D
                 case DroneDestroyedEvent dde:
                     HandleDroneDestroyed(state, dde, localId, listenerPos);
                     break;
+
+                case StadiumGoalEvent sg:
+                    PlayUi("stadium_goal_horn", volumeDb: -0.5f, pitchScale: 1f);
+                    PlayOneShot3D(
+                        "stadium_goal_horn",
+                        new Vector3(sg.GoalX, sg.GoalY, sg.GoalZ),
+                        listenerPos,
+                        PriorityLocalAction,
+                        volumeDb: 0.0f,
+                        pitchScale: 1.0f,
+                        isLocalSource: true,
+                        sourceEntityId: -1);
+                    break;
             }
         }
 
@@ -904,6 +952,26 @@ public partial class ArenaAudioSystem : Node3D
             : (distSq <= 90f * 90f ? PriorityNearCombat : PriorityDistantCombat);
         float volDb = isLocal ? -1.5f : -3.5f;
         float pitch = NextPitchJitter(0.95f, 1.05f);
+        if (string.Equals(shot.WeaponId, "vuvuzela", StringComparison.OrdinalIgnoreCase))
+        {
+            var melKey = (shot.IsSpectatorShooter, shot.ShooterId);
+            if (!_vuvuzelaMelodyStates.TryGetValue(melKey, out var mel) || _audioTime >= mel.ResetAt)
+            {
+                mel = new VuvuzelaMelodyState { NoteIndex = 0, NextNoteAt = _audioTime, ResetAt = _audioTime + 1.0f };
+            }
+
+            if (_audioTime < mel.NextNoteAt)
+            {
+                return;
+            }
+
+            var note = SwissPsalmMelody[mel.NoteIndex % SwissPsalmMelody.Length];
+            pitch = note.PitchScale * NextPitchJitter(0.995f, 1.005f);
+            mel.NoteIndex = (mel.NoteIndex + 1) % SwissPsalmMelody.Length;
+            mel.NextNoteAt = _audioTime + note.BeatSec;
+            mel.ResetAt = _audioTime + note.BeatSec + 0.90f;
+            _vuvuzelaMelodyStates[melKey] = mel;
+        }
 
         PlayOneShot3D(clipKey, pos, listenerPos, priority, volDb, pitch, isLocal, shot.ShooterId);
     }
@@ -1724,6 +1792,7 @@ public partial class ArenaAudioSystem : Node3D
             "recoilless" => (v & 1) == 0 ? "cannon_heavy_01" : "cannon_heavy_02",
             "touring_plasma" => (v & 1) == 0 ? "plasma_ppc_01" : "plasma_ppc_02",
             "gilded_lance" => "lance_beam_01",
+            "vuvuzela" => "vuvuzela_blast",
             "rocket_pod" or "missile_pod" or "srm" or "mrm" => (v & 1) == 0 ? "rocket_salvo_01" : "rocket_salvo_02",
             "laser_heavy" or "heavy_laser" => "laser_heavy_01",
             "gauss" or "gauss_rifle" => "gauss_rail_01",

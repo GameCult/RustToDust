@@ -302,6 +302,13 @@ public sealed class VehicleAssetCache : IDisposable
             return cached;
         }
 
+        if (string.Equals(gearId, "vuvuzela", StringComparison.OrdinalIgnoreCase))
+        {
+            var vuvu = CreateProceduralVuvuzelaTemplate();
+            _gear[gearId] = vuvu;
+            return vuvu;
+        }
+
         string glbPath = Path.Combine(_gearDir, $"{gearId}.glb");
         if (!File.Exists(glbPath))
         {
@@ -2441,6 +2448,146 @@ public sealed class VehicleAssetCache : IDisposable
             return fallback;
         }
         return new Vector3(arr[0].GetSingle(), arr[1].GetSingle(), arr[2].GetSingle());
+    }
+
+    private static GearTemplate CreateProceduralVuvuzelaTemplate()
+    {
+        // Flared Valais red / white / stadium gold plastic Vuvuzela horn along +Z
+        // seated above MinY = 0 on a compact gunmetal mounting cradle.
+        var verts = new List<Vector3>(512);
+        var norms = new List<Vector3>(512);
+        var cols = new List<Color>(512);
+        var uvs = new List<Vector2>(512);
+        var uv2s = new List<Vector2>(512);
+        var indices = new List<int>(1536);
+
+        static Vector3 SrgbToLin(Color c) => new(c.SrgbToLinear().R, c.SrgbToLinear().G, c.SrgbToLinear().B);
+
+        Vector3 colRed = SrgbToLin(Color.FromHtml("#e21b22"));
+        Vector3 colWhite = SrgbToLin(Color.FromHtml("#f4f3ee"));
+        Vector3 colGold = SrgbToLin(Color.FromHtml("#ffd438"));
+        Vector3 colSteel = SrgbToLin(Color.FromHtml("#262b30"));
+        Vector3 colBellGlow = SrgbToLin(Color.FromHtml("#ffaa22"));
+
+        const float centerY = 0.24f;
+        const int segs = 20;
+
+        // Profile rings: (z, radius, color, band, roughness)
+        (float Z, float R, Vector3 Col, int Band, float Rough)[] profile =
+        {
+            (-0.36f, 0.042f, colGold,  0, 0.24f), // Mouthpiece rim
+            (-0.32f, 0.056f, colRed,   0, 0.28f), // Mouthpiece cup
+            (-0.24f, 0.048f, colRed,   0, 0.28f), // Throat
+            ( 0.02f, 0.068f, colRed,   0, 0.28f), // Stem mid
+            ( 0.16f, 0.088f, colWhite, 0, 0.28f), // Valais white collar stripe
+            ( 0.24f, 0.098f, colWhite, 0, 0.28f),
+            ( 0.36f, 0.128f, colRed,   0, 0.28f), // Taper start
+            ( 0.52f, 0.185f, colGold,  0, 0.22f), // Flared gold bell
+            ( 0.66f, 0.255f, colGold,  0, 0.20f),
+            ( 0.72f, 0.285f, colGold,  0, 0.20f), // Bell outer lip
+            ( 0.71f, 0.250f, colBellGlow, 5, 0.18f), // Inner bell throat glow
+            ( 0.50f, 0.120f, colBellGlow, 5, 0.18f), // Inner throat depth
+        };
+
+        void EmitQuadCw(Vector3 p0, Vector3 p1, Vector3 p2, Vector3 p3, Vector3 outwardHint, Vector3 linCol, int band, float rough)
+        {
+            int bIdx = verts.Count;
+            Vector3 n = (p1 - p0).Cross(p2 - p0);
+            if (n.LengthSquared() < 1e-8f) n = outwardHint;
+            else n = n.Normalized();
+            if (n.Dot(outwardHint) < 0f) n = -n;
+
+            var c = new Color(0.88f, 0.42f, 0.50f, 0.65f);
+            var uv0 = new Vector2(linCol.X, linCol.Y);
+            var uv1 = new Vector2(linCol.Z, band * 2.0f + rough);
+
+            verts.Add(p0); norms.Add(n); cols.Add(c); uvs.Add(uv0); uv2s.Add(uv1);
+            verts.Add(p1); norms.Add(n); cols.Add(c); uvs.Add(uv0); uv2s.Add(uv1);
+            verts.Add(p2); norms.Add(n); cols.Add(c); uvs.Add(uv0); uv2s.Add(uv1);
+            verts.Add(p3); norms.Add(n); cols.Add(c); uvs.Add(uv0); uv2s.Add(uv1);
+
+            // Godot cull_back front-face is CW (cross(p1-p0, p2-p0) points inward)
+            if ((p1 - p0).Cross(p2 - p0).Dot(outwardHint) > 0f)
+            {
+                indices.Add(bIdx + 0); indices.Add(bIdx + 2); indices.Add(bIdx + 1);
+                indices.Add(bIdx + 0); indices.Add(bIdx + 3); indices.Add(bIdx + 2);
+            }
+            else
+            {
+                indices.Add(bIdx + 0); indices.Add(bIdx + 1); indices.Add(bIdx + 2);
+                indices.Add(bIdx + 0); indices.Add(bIdx + 2); indices.Add(bIdx + 3);
+            }
+        }
+
+        for (int r = 0; r < profile.Length - 1; r++)
+        {
+            var a = profile[r];
+            var b = profile[r + 1];
+            bool isInnerThroat = r >= profile.Length - 2;
+            for (int s = 0; s < segs; s++)
+            {
+                float t0 = (s / (float)segs) * MathF.Tau;
+                float t1 = ((s + 1) / (float)segs) * MathF.Tau;
+                float c0 = MathF.Cos(t0), s0 = MathF.Sin(t0);
+                float c1 = MathF.Cos(t1), s1 = MathF.Sin(t1);
+
+                Vector3 p00 = new(a.R * c0, centerY + a.R * s0, a.Z);
+                Vector3 p01 = new(a.R * c1, centerY + a.R * s1, a.Z);
+                Vector3 p11 = new(b.R * c1, centerY + b.R * s1, b.Z);
+                Vector3 p10 = new(b.R * c0, centerY + b.R * s0, b.Z);
+
+                Vector3 midR = new(MathF.Cos((t0 + t1) * 0.5f), MathF.Sin((t0 + t1) * 0.5f), 0f);
+                Vector3 outHint = isInnerThroat ? -midR : midR;
+                EmitQuadCw(p00, p01, p11, p10, outHint, b.Col, b.Band, b.Rough);
+            }
+        }
+
+        // Compact mounting cradle box at base (MinY = 0)
+        void AddBox(float x0, float y0, float z0, float x1, float y1, float z1, Vector3 col, int band, float rough)
+        {
+            Vector3 p000 = new(x0, y0, z0), p100 = new(x1, y0, z0), p110 = new(x1, y1, z0), p010 = new(x0, y1, z0);
+            Vector3 p001 = new(x0, y0, z1), p101 = new(x1, y0, z1), p111 = new(x1, y1, z1), p011 = new(x0, y1, z1);
+            EmitQuadCw(p000, p010, p110, p100, Vector3.Forward, col, band, rough); // -Z
+            EmitQuadCw(p001, p101, p111, p011, Vector3.Back, col, band, rough);    // +Z
+            EmitQuadCw(p000, p001, p011, p010, Vector3.Left, col, band, rough);    // -X
+            EmitQuadCw(p100, p110, p111, p101, Vector3.Right, col, band, rough);   // +X
+            EmitQuadCw(p010, p011, p111, p110, Vector3.Up, col, band, rough);      // +Y
+            EmitQuadCw(p000, p100, p101, p001, Vector3.Down, col, band, rough);    // -Y
+        }
+
+        AddBox(-0.085f, 0.00f, -0.18f, 0.085f, 0.19f, 0.14f, colSteel, 1, 0.42f);
+
+        var arrays = new Godot.Collections.Array();
+        arrays.Resize((int)Mesh.ArrayType.Max);
+        arrays[(int)Mesh.ArrayType.Vertex] = verts.ToArray();
+        arrays[(int)Mesh.ArrayType.Normal] = norms.ToArray();
+        arrays[(int)Mesh.ArrayType.Color] = cols.ToArray();
+        arrays[(int)Mesh.ArrayType.TexUV] = uvs.ToArray();
+        arrays[(int)Mesh.ArrayType.TexUV2] = uv2s.ToArray();
+        arrays[(int)Mesh.ArrayType.Index] = indices.ToArray();
+
+        var mesh = new ArrayMesh();
+        mesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, arrays);
+
+        var sceneRoot = new Node3D { Name = "vuvuzela" };
+        var centroids = new Dictionary<string, Vector3>(StringComparer.Ordinal)
+        {
+            ["vuvuzela_horn"] = new Vector3(0f, centerY, 0.18f)
+        };
+
+        return new GearTemplate
+        {
+            Id = "vuvuzela",
+            GlbPath = string.Empty,
+            SceneTemplate = sceneRoot,
+            BakedDropMesh = mesh,
+            SingleSurfaceMesh = mesh,
+            Size = new Vector3(0.57f, 0.525f, 1.08f),
+            MinY = 0f,
+            LocalModelForward = new Vector3(0f, 0f, 1f),
+            MuzzleTipLocal = new Vector3(0f, centerY, 0.72f),
+            PartCentroidsLocal = centroids
+        };
     }
 
     public void Dispose()
