@@ -696,7 +696,7 @@ public partial class Main : Node3D
         _hud.SoloRequested += OnSoloRequested;
         _hud.CallsignChanged += OnInteractiveCallsignChanged;
         _hud.NetworkPanelToggled += _ => SyncMouseMode();
-        _hud.PlayAgainRequested += () => _session?.RequestNewMatch(ResolveSeedForRematch(), _mapKind);
+        _hud.PlayAgainRequested += RequestRematchOrResetForHamr;
         _hud.ReconnectRequested += OnHudReconnectRequested;
         AddChild(_hud);
         _hud.BindThingUi(_thingUi);
@@ -927,8 +927,10 @@ public partial class Main : Node3D
         }
         else if (_hamrHost is not null && _hamrSession is not null && _session is not null)
         {
-            _hamrHost.SetupSession(this);
-            _hamrSession.BeginSession();
+            if (_hamrHost.SetupSession(this))
+            {
+                _hamrSession.BeginSession();
+            }
         }
     }
 
@@ -2079,6 +2081,17 @@ public partial class Main : Node3D
     }
 
     internal void ResetForHamr() => Reset(_seed, _mapKind, skipInitialDrop: true);
+
+    private void RequestRematchOrResetForHamr()
+    {
+        if (_hamrHost is not null)
+        {
+            Reset(_seed, _mapKind, skipInitialDrop: true);
+            _hamrHost.RebindAfterReset();
+            return;
+        }
+        _session?.RequestNewMatch(ResolveSeedForRematch(), _mapKind);
+    }
 
     public void Reset(int seed, ArenaMapKind? mapKind = null, bool skipInitialDrop = false, byte? squadSize = null)
     {
@@ -4505,8 +4518,7 @@ public partial class Main : Node3D
             }
             else if (GodotInputMapper.MatchesEvent(_inputBindings, InputActionId.NewMatch, @event))
             {
-                int nextSeed = ResolveSeedForRematch();
-                _session?.RequestNewMatch(nextSeed, _mapKind);
+                RequestRematchOrResetForHamr();
             }
             else if (GodotInputMapper.MatchesEvent(_inputBindings, InputActionId.CameraZoomIn, @event))
             {
@@ -5343,6 +5355,27 @@ public partial class Main : Node3D
         _camJuice.Update(dt, camHorizSpeed, local.Grid.Spec.IsVtol, local.IsInDropPod, localPodPhase);
     }
 
+    internal void DrainSimEventsForHamr()
+    {
+        if (_session is null || _hamrHost is null)
+        {
+            return;
+        }
+        _frameEvents.Clear();
+        _session.DrainSimEvents(_frameEvents);
+        if (_frameEvents.Count == 0)
+        {
+            return;
+        }
+        _hamrHost.RecordSimEvents(_frameEvents);
+        if (_hud is not null && !_showcaseConfigured)
+        {
+            var localP = _session.LocalContender;
+            float coreRatio = localP.Grid.MaxCoreHp > 0f ? localP.Grid.CoreHp / localP.Grid.MaxCoreHp : 1f;
+            _hud.ConsumeEvents(_frameEvents, _session.LocalContenderId, coreRatio, localP.MaxThermalRatio);
+        }
+    }
+
     private static readonly Color DesertDustTint = new(0.76f, 0.59f, 0.40f, 1.0f);
 
     internal Color SampleCurrentMapGroundTint(float worldX, float worldZ) =>
@@ -5836,7 +5869,7 @@ public partial class Main : Node3D
                      _session.LocalOutcome == ClientMatchOutcome.Defeat);
                 if (isSoloPostMatch)
                 {
-                    _session.RequestNewMatch(ResolveSeedForRematch(), _mapKind);
+                    RequestRematchOrResetForHamr();
                 }
                 else if (!inPod)
                 {

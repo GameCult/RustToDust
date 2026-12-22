@@ -66,18 +66,29 @@ internal sealed class RustToDustHamrHost : IHamrHost, IDisposable
         GD.Print($"[Hamr] SessionDir={_sessionDir} hull={_initialHull ?? "(default)"}");
     }
 
-    public void SetupSession(Main main)
+    public bool SetupSession(Main main)
     {
         if (main.Session is not LocalArenaSession local)
         {
             GD.PrintErr("[Hamr] Expected LocalArenaSession.");
             RequestQuit(1);
-            return;
+            return false;
         }
 
         ConfigureInitialActorPose(local);
         BindAdapter(local);
         ApplyDefaultCamera(local);
+        return true;
+    }
+
+    public void RebindAfterReset()
+    {
+        if (_main.Session is LocalArenaSession resetLocal)
+        {
+            ConfigureInitialActorPose(resetLocal);
+            BindAdapter(resetLocal);
+            ApplyDefaultCamera(resetLocal);
+        }
     }
 
     public void ReleaseAdapter()
@@ -101,12 +112,7 @@ internal sealed class RustToDustHamrHost : IHamrHost, IDisposable
             _pendingCollisions.Clear();
             AddEvent("dev_op:reset");
             _main.ResetForHamr();
-            if (_main.Session is LocalArenaSession resetLocal)
-            {
-                ConfigureInitialActorPose(resetLocal);
-                BindAdapter(resetLocal);
-                ApplyDefaultCamera(resetLocal);
-            }
+            RebindAfterReset();
         }
 
         if (_main.Session is not LocalArenaSession local)
@@ -139,29 +145,31 @@ internal sealed class RustToDustHamrHost : IHamrHost, IDisposable
             }
         }
 
-        if (op.Teleport is { Length: >= 2 } &&
-            float.IsFinite(op.Teleport[0]) &&
-            float.IsFinite(op.Teleport[^1]))
+        if (op.Teleport is { Length: 2 or 3 } tp)
         {
-            float tx = op.Teleport[0];
-            float tz = op.Teleport.Length >= 3 ? op.Teleport[2] : op.Teleport[1];
-            float? hoverAgl = null;
-            if (player.Grid.Spec.IsVtol)
+            float tx = tp[0];
+            float tz = tp.Length == 3 ? tp[2] : tp[1];
+            bool validY = tp.Length == 2 || float.IsFinite(tp[1]);
+            if (float.IsFinite(tx) && float.IsFinite(tz) && validY)
             {
-                if (op.Teleport.Length >= 3 && float.IsFinite(op.Teleport[1]))
+                float? hoverAgl = null;
+                if (player.Grid.Spec.IsVtol)
                 {
-                    float groundY = local.ViewState.Terrain.SampleHeight(tx, tz);
-                    hoverAgl = MathF.Max(0f, op.Teleport[1] - player.Grid.Spec.HalfHeight - groundY);
+                    if (tp.Length == 3)
+                    {
+                        float groundY = local.ViewState.Terrain.SampleHeight(tx, tz);
+                        hoverAgl = MathF.Max(0f, tp[1] - player.Grid.Spec.HalfHeight - groundY);
+                    }
+                    else
+                    {
+                        hoverAgl = MatchRules.VtolDefaultHoverAgl;
+                    }
                 }
-                else
-                {
-                    hoverAgl = MatchRules.VtolDefaultHoverAgl;
-                }
-            }
 
-            local.Inner.SetContenderPose(player.Id, tx, tz, player.Yaw, hoverAgl);
-            needPoseRefresh = false;
-            AddEvent($"dev_op:teleport:{tx:F1},{tz:F1}");
+                local.Inner.SetContenderPose(player.Id, tx, tz, player.Yaw, hoverAgl);
+                needPoseRefresh = false;
+                AddEvent($"dev_op:teleport:{tx:F1},{tz:F1}");
+            }
         }
         else if (needPoseRefresh)
         {
@@ -377,6 +385,7 @@ internal sealed class RustToDustHamrHost : IHamrHost, IDisposable
 
     public void DrainEvents(List<string> destination)
     {
+        _main.DrainSimEventsForHamr();
         if (_pendingEvents.Count == 0)
         {
             return;
