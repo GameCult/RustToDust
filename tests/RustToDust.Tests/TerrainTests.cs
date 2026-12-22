@@ -195,6 +195,84 @@ namespace RustToDust.Tests
         }
 
         [Fact]
+        public void StampTrack_DoesNotMutatePhysicsSampleHeightOrTileExtract()
+        {
+            // 1. Desert procedural mode: SampleHeight and structural versions must be bit-identical
+            var desert = TerrainField.Generate(42UL, Array.Empty<ArenaBoxSpec>());
+            desert.MapWorldToTile(-96f, -96f, out int dtx, out int dtz);
+            int beforeDesertStructVer = desert.StructuralVersion;
+            int beforeDesertTileStructVer = desert.StructuralTileVersions[dtx, dtz];
+            int beforeDesertTileVisVer = desert.VisualTileVersions[dtx, dtz];
+
+            var samplePoints = new (float X, float Z)[25];
+            var beforeDesertHeights = new float[25];
+            int idx = 0;
+            for (int oz = -2; oz <= 2; oz++)
+            {
+                for (int ox = -2; ox <= 2; ox++)
+                {
+                    float px = -96f + ox * 0.6f;
+                    float pz = -96f + oz * 0.6f;
+                    samplePoints[idx] = (px, pz);
+                    beforeDesertHeights[idx] = desert.SampleHeight(px, pz);
+                    idx++;
+                }
+            }
+
+            for (int k = 0; k < 16; k++)
+            {
+                desert.StampTrack(-96f + (k % 4) * 0.4f, -96f, yaw: k * 0.1f, width: 2.6f, length: 3.4f);
+            }
+
+            Assert.Equal(beforeDesertStructVer, desert.StructuralVersion);
+            Assert.Equal(beforeDesertTileStructVer, desert.StructuralTileVersions[dtx, dtz]);
+            Assert.False(desert.HasDynamicStructuralBrushes(dtx, dtz));
+            Assert.Equal(beforeDesertTileVisVer + 16, desert.VisualTileVersions[dtx, dtz]);
+            for (int i = 0; i < samplePoints.Length; i++)
+            {
+                Assert.Equal(beforeDesertHeights[i], desert.SampleHeight(samplePoints[i].X, samplePoints[i].Z));
+            }
+
+            // 2. Heightmap mode: both SampleHeight and ExtractTilePhysicsHeights must be bit-identical
+            const float sizeM = 1536f;
+            const int res = 385;
+            var heights = new float[res * res];
+            for (int iz = 0; iz < res; iz++)
+            {
+                for (int ix = 0; ix < res; ix++)
+                {
+                    heights[iz * res + ix] = MathF.Sin(ix * 0.08f) * 2.5f + MathF.Cos(iz * 0.06f) * 1.8f;
+                }
+            }
+            var hm = TerrainField.LoadHeightmap(sizeM, res, heights, minY: -20f, maxY: 20f);
+            hm.MapWorldToTile(0f, 0f, out int htx, out int htz);
+            int side = hm.PhysicsTileResolution;
+            var beforeTile = new float[side * side];
+            hm.ExtractTilePhysicsHeights(htx, htz, beforeTile, out float beforeMin, out float beforeMax);
+
+            var beforeHmSamples = new float[samplePoints.Length];
+            for (int i = 0; i < samplePoints.Length; i++)
+            {
+                beforeHmSamples[i] = hm.SampleHeight(samplePoints[i].X + 96f, samplePoints[i].Z + 96f);
+            }
+
+            for (int k = 0; k < 16; k++)
+            {
+                hm.StampTrack((k % 4) * 0.4f, 0f, yaw: k * 0.1f, width: 2.6f, length: 3.4f);
+            }
+
+            var afterTile = new float[side * side];
+            hm.ExtractTilePhysicsHeights(htx, htz, afterTile, out float afterMin, out float afterMax);
+            Assert.Equal(beforeMin, afterMin);
+            Assert.Equal(beforeMax, afterMax);
+            Assert.Equal(beforeTile, afterTile);
+            for (int i = 0; i < samplePoints.Length; i++)
+            {
+                Assert.Equal(beforeHmSamples[i], hm.SampleHeight(samplePoints[i].X + 96f, samplePoints[i].Z + 96f));
+            }
+        }
+
+        [Fact]
         public void ArenaSession_BuggyDrivesAcrossDunesWithoutNanAndTracksElevation()
         {
             using var session = new ArenaSession(seed: 42, slot0Human: true, skipInitialDrop: true);

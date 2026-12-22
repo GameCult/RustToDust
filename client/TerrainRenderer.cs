@@ -23,6 +23,7 @@ public partial class TerrainRenderer : Node3D
     public const float GutterCenterOffset = 2.5f;
     public const int MaxGpuScarTiles = TerrainField.RequiredSionGpuScarTiles;
     public const int MaxDirtyRebakesPerSync = 4;
+    public const int MaxTracksPerTile = 384;
     public const float DesertRootSizeMeters = 49_152f;
     private const int BrushStrideBytes = 48;
     private const int PushConstantBytes = 64;
@@ -2102,28 +2103,44 @@ public partial class TerrainRenderer : Node3D
         if (RenderingServer.GetRenderingDevice() is not null && !_rdFailed)
         {
             var brushes = terrain.Brushes;
-            var gpuList = new List<GpuBrush>(indices.Count);
+            var gpuList = new List<GpuBrush>(Math.Min(indices.Count, MaxTracksPerTile + 128));
+            List<int>? trackIndices = null;
             for (int i = 0; i < indices.Count; i++)
             {
-                var b = brushes[indices[i]];
+                int brushIdx = indices[i];
+                var b = brushes[brushIdx];
                 if (b.RadiusX <= 0.05f || b.RadiusZ <= 0.05f)
                 {
                     continue;
                 }
-                float invRx = 1f / MathF.Max(0.1f, b.RadiusX);
-                float invRz = 1f / MathF.Max(0.1f, b.RadiusZ);
-                float maxR = (b.Kind == TerrainBrushKind.GradedTrack || b.Kind == TerrainBrushKind.Ramp)
-                    ? MathF.Max(0.1f, b.RadiusX + b.RadiusZ)
-                    : (b.Kind == TerrainBrushKind.Track
-                        ? MathF.Max(0.1f, MathF.Sqrt(b.RadiusX * b.RadiusX + b.RadiusZ * b.RadiusZ))
-                        : MathF.Max(0.1f, MathF.Max(b.RadiusX, b.RadiusZ)));
-                float packedKind = TerrainField.PackGpuBrushKind(b.Kind, b.Metallic);
-                gpuList.Add(new GpuBrush
+                if (b.Kind == TerrainBrushKind.Track)
                 {
-                    PosRot = new Vector4(b.X, b.Z, MathF.Cos(b.RotationRad), MathF.Sin(b.RotationRad)),
-                    RadDelta = new Vector4(invRx, invRz, b.HeightDelta, maxR * maxR),
-                    MatColor = new Vector4(b.AlbedoR, b.AlbedoG, b.AlbedoB, packedKind)
-                });
+                    trackIndices ??= new List<int>(Math.Min(indices.Count, MaxTracksPerTile));
+                    trackIndices.Add(brushIdx);
+                    continue;
+                }
+                AppendGpuBrush(gpuList, in b);
+            }
+
+            if (trackIndices is { Count: > 0 })
+            {
+                if (trackIndices.Count > MaxTracksPerTile)
+                {
+                    trackIndices.Sort((a, c) => brushes[c].Id.CompareTo(brushes[a].Id));
+                    for (int i = MaxTracksPerTile - 1; i >= 0; i--)
+                    {
+                        var b = brushes[trackIndices[i]];
+                        AppendGpuBrush(gpuList, in b);
+                    }
+                }
+                else
+                {
+                    for (int i = 0; i < trackIndices.Count; i++)
+                    {
+                        var b = brushes[trackIndices[i]];
+                        AppendGpuBrush(gpuList, in b);
+                    }
+                }
             }
 
             lock (_jobLock)
@@ -2145,6 +2162,24 @@ public partial class TerrainRenderer : Node3D
             PerfBakeTileMs += (System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
             PerfBakeTileCalls++;
         }
+    }
+
+    private static void AppendGpuBrush(List<GpuBrush> gpuList, in TerrainBrush b)
+    {
+        float invRx = 1f / MathF.Max(0.1f, b.RadiusX);
+        float invRz = 1f / MathF.Max(0.1f, b.RadiusZ);
+        float maxR = (b.Kind == TerrainBrushKind.GradedTrack || b.Kind == TerrainBrushKind.Ramp)
+            ? MathF.Max(0.1f, b.RadiusX + b.RadiusZ)
+            : (b.Kind == TerrainBrushKind.Track
+                ? MathF.Max(0.1f, MathF.Sqrt(b.RadiusX * b.RadiusX + b.RadiusZ * b.RadiusZ))
+                : MathF.Max(0.1f, MathF.Max(b.RadiusX, b.RadiusZ)));
+        float packedKind = TerrainField.PackGpuBrushKind(b.Kind, b.Metallic);
+        gpuList.Add(new GpuBrush
+        {
+            PosRot = new Vector4(b.X, b.Z, MathF.Cos(b.RotationRad), MathF.Sin(b.RotationRad)),
+            RadDelta = new Vector4(invRx, invRz, b.HeightDelta, maxR * maxR),
+            MatColor = new Vector4(b.AlbedoR, b.AlbedoG, b.AlbedoB, packedKind)
+        });
     }
 
     private LruSlot AcquireLruSlot(int tileIdx, TileNode tile)
@@ -2988,21 +3023,44 @@ public partial class TerrainRenderer : Node3D
         long t0 = RustToDust.Ymir.ArenaSession.PerfEnabled ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
 
         int totalBrushes = 0;
+        int flushCount = 0;
         var brushStarts = new uint[jobs.Length];
+        var brushCounts = new uint[jobs.Length];
         for (int j = 0; j < jobs.Length; j++)
         {
             int count = jobs[j].Brushes.Length;
             if (totalBrushes + count > MaxSsboBrushes)
             {
-                count = Math.Max(0, MaxSsboBrushes - totalBrushes);
+                if (flushCount == 0)
+                {
+                    count = MaxSsboBrushes;
+                }
+                else
+                {
+                    break;
+                }
             }
             brushStarts[j] = (uint)totalBrushes;
+            brushCounts[j] = (uint)count;
             for (int b = 0; b < count; b++)
             {
                 int byteOff = (totalBrushes + b) * BrushStrideBytes;
                 MemoryMarshal.Write(_ssboStagingBytes.AsSpan(byteOff, BrushStrideBytes), in jobs[j].Brushes[b]);
             }
             totalBrushes += count;
+            flushCount++;
+        }
+
+        bool hasDeferred = flushCount < jobs.Length;
+        if (hasDeferred)
+        {
+            lock (_jobLock)
+            {
+                for (int j = flushCount; j < jobs.Length; j++)
+                {
+                    _pendingJobs.Insert(j - flushCount, jobs[j]);
+                }
+            }
         }
 
         if (totalBrushes > 0)
@@ -3010,7 +3068,7 @@ public partial class TerrainRenderer : Node3D
             rd.BufferUpdate(_brushSsboRid, 0, (uint)(totalBrushes * BrushStrideBytes), _ssboStagingBytes);
         }
 
-        for (int j = 0; j < jobs.Length; j++)
+        for (int j = 0; j < flushCount; j++)
         {
             EnsureSlotRdAllocatedOnRenderThread(rd, _lruPool[jobs[j].SlotIndex]);
         }
@@ -3018,11 +3076,10 @@ public partial class TerrainRenderer : Node3D
         uint groups = (uint)((DeltaTexSize + 7) / 8);
         long cl = rd.ComputeListBegin();
         rd.ComputeListBindComputePipeline(cl, _bakePipeRid);
-        for (int j = 0; j < jobs.Length; j++)
+        for (int j = 0; j < flushCount; j++)
         {
             var job = jobs[j];
             var slot = _lruPool[job.SlotIndex];
-            uint bCount = (uint)Math.Min(job.Brushes.Length, MaxSsboBrushes - (int)brushStarts[j]);
             var push = new TileBakePush
             {
                 TileOriginAndSpan = new Vector4(job.TileOriginX, job.TileOriginZ, job.TileSize, InnerTexelSpan),
@@ -3033,7 +3090,7 @@ public partial class TerrainRenderer : Node3D
                     ? new Vector4(_sionDemMinY, _sionDemScaleSpan, _mapSize, _sionDemGridRes)
                     : new Vector4(_desertSeedOffsetX, _desertSeedOffsetZ, _mapSize, 0f),
                 BrushStart = brushStarts[j],
-                BrushCount = bCount,
+                BrushCount = brushCounts[j],
                 TexSize = DeltaTexSize,
                 IsSion = job.IsSion ? 1u : 0u
             };
@@ -3043,7 +3100,15 @@ public partial class TerrainRenderer : Node3D
             rd.ComputeListDispatch(cl, groups, groups, 1);
         }
         rd.ComputeListEnd();
-        _hasQueuedRdFlush = false;
+        if (hasDeferred)
+        {
+            _hasQueuedRdFlush = true;
+            RenderingServer.CallOnRenderThread(Callable.From(FlushPendingGpuBakesOnRenderThread));
+        }
+        else
+        {
+            _hasQueuedRdFlush = false;
+        }
 
         if (t0 != 0)
         {

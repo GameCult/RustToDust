@@ -480,7 +480,11 @@ void main() {
             totalDh += dh;
         }
         totalDg += dg;
-        totalScorch += dScorch;
+        if (kind == 5) {
+            totalScorch = max(totalScorch, dScorch);
+        } else {
+            totalScorch += dScorch;
+        }
         if (alpha > 1e-4) {
             if (albedoWAcc < 1e-4) {
                 albedoAcc = col;
