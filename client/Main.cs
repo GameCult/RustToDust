@@ -2298,7 +2298,7 @@ public partial class Main : Node3D
             return;
         }
 
-        if (sionMap is null || _mapKind != ArenaMapKind.Sion)
+        if (sionMap is null)
         {
             hcFx.SetActive(false);
             _terrain?.SetHeroCliffActive(false);
@@ -2353,7 +2353,7 @@ public partial class Main : Node3D
             snap.MapSizeMeters = _terrain.MapSizeMeters;
         });
 
-        _terrain.SetHeroCliffActive(hcFx.IsActiveThisFrame);
+        _terrain.SetHeroCliffActive(hcFx.CanRenderThisFrame(GetViewport()));
     }
 
     private void EnsureMenuSionBackdrop()
@@ -4140,6 +4140,11 @@ public partial class Main : Node3D
             _props.Sync(state, _camera.GlobalPosition);
             SyncHeroCliffEffect(state.SionMap);
             _groundCover.Sync(_terrain, state.SionMap, _atmosphere, _camera.GlobalPosition, _elapsedSeconds);
+        }
+        else
+        {
+            SyncHeroCliffEffect(null);
+            _groundCover.Sync(_terrain, null, _atmosphere, _camera.GlobalPosition, _elapsedSeconds);
         }
         _hud.Sync(_session, alpha);
     }

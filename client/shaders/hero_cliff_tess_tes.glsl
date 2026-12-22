@@ -37,8 +37,10 @@ layout(set = 0, binding = 4) uniform sampler2DArray u_pbrOrmhArr;
 
 float evalRockHeight(vec2 uvWorld, vec2 pbrUv, float strataWarp) {
     float hRock = textureLod(u_pbrOrmhArr, vec3(pbrUv, 0.0), 0.0).a;
-    float strata = sin(uvWorld.y * 1.35 + strataWarp) * 0.5 + 0.5;
-    return mix(hRock, strata, 0.22);
+    // Irregular multi-octave bedding modulation (avoids periodic 4.2m horizontal stripes)
+    float strata = sin(uvWorld.y * 0.72 + strataWarp * 2.4) * 0.35
+                 + sin(uvWorld.y * 1.95 - strataWarp * 1.7) * 0.15 + 0.5;
+    return mix(hRock, clamp(strata, 0.0, 1.0), 0.14);
 }
 
 void main() {
@@ -99,7 +101,8 @@ void main() {
     float dispAmp = u_frame.tessDispParams.y;
     float dispMask = clamp(mask.b, 0.0, 1.0) * distFade;
 
-    float strataWarp = sin(uv.x * 0.45 + uv.y * 0.12) * 0.35 + sin(uv.x * 1.15 - uv.y * 0.25) * 0.18;
+    float strataWarp = sin(basePos.x * 0.11 + basePos.z * 0.09 + basePos.y * 0.05) * 0.65
+                     + sin(basePos.x * 0.27 - basePos.z * 0.23) * 0.35;
     float hMix = 0.5;
     vec3 displacedPos = basePos;
     vec3 finalN = N;

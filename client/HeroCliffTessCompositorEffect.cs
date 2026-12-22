@@ -179,6 +179,22 @@ public sealed partial class HeroCliffTessCompositorEffect : CompositorEffect
         _ => 8.0f
     };
 
+    public bool CanRenderThisFrame(Viewport? viewport)
+    {
+        if (!Enabled || _rdFailed || _isHeadless)
+        {
+            return false;
+        }
+        if (viewport is not null && viewport.Msaa3D != Viewport.Msaa.Disabled)
+        {
+            return false;
+        }
+        lock (_snapshotLock)
+        {
+            return _snapshot.Active && _snapshot.IsSion && _snapshot.CliffMesh is not null;
+        }
+    }
+
     public override void _RenderCallback(int effectCallbackType, RenderData renderData)
     {
         if (effectCallbackType != (int)EffectCallbackTypeEnum.PostOpaque || _rdFailed || !Enabled || _isHeadless)
@@ -309,6 +325,7 @@ public sealed partial class HeroCliffTessCompositorEffect : CompositorEffect
         Color sunLin = snap.SunColor.SrgbToLinear();
         Vector3 sunDir = snap.SunDir.LengthSquared() > 1e-6f ? snap.SunDir.Normalized() : new Vector3(0.45f, 0.55f, 0.70f).Normalized();
 
+        bool drewAny = false;
         for (uint v = 0; v < viewCount; v++)
         {
             Rid colorLayer = sceneBuffers.GetColorLayer(v, false);
@@ -344,7 +361,7 @@ public sealed partial class HeroCliffTessCompositorEffect : CompositorEffect
                 : 4800f;
 
             float projFocalY = MathF.Abs(revProj.Y.Y);
-            float focalPxDivTarget = (0.5f * projFocalY * 1080f) / targetEdgePxAt1080p;
+            float focalPxDivTarget = (0.5f * projFocalY * fullSize.Y) / targetEdgePxAt1080p;
 
             var ubo = new HeroCliffFrameUbo
             {
@@ -413,9 +430,10 @@ public sealed partial class HeroCliffTessCompositorEffect : CompositorEffect
             {
                 rd.CaptureTimestamp("Cut75b_HeroCliffEnd");
             }
+            drewAny = true;
         }
 
-        IsActiveThisFrame = true;
+        IsActiveThisFrame = drewAny;
     }
 
     private static float DistancePointToAabb(Vector3 p, Vector3 min, Vector3 max)

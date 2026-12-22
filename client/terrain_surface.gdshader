@@ -480,8 +480,9 @@ vec3 sample_cliff_disp_vec(vec2 world_xz, vec2 cam_xz, float has_delta, out floa
 		return vec3(0.0);
 	}
 	if (hero_cliff_active > 0.5) {
+		float hero_dist_fade = 1.0 - smoothstep(1850.0, 1950.0, length(world_xz - cam_xz));
 		vec2 rel_h = (world_xz - hero_cliff_mask_bounds.xy) / max(hero_cliff_mask_bounds.zw, vec2(1.0));
-		if (rel_h.x > 0.0 && rel_h.x < 1.0 && rel_h.y > 0.0 && rel_h.y < 1.0) {
+		if (hero_dist_fade > 0.001 && rel_h.x > 0.0 && rel_h.x < 1.0 && rel_h.y > 0.0 && rel_h.y < 1.0) {
 			float hero_mask = textureLod(hero_cliff_mask_tex, rel_h, 0.0).r;
 			if (hero_mask <= 0.001) {
 				return vec3(0.0);
@@ -494,7 +495,7 @@ vec3 sample_cliff_disp_vec(vec2 world_xz, vec2 cam_xz, float has_delta, out floa
 			float bR_h = textureLod(base_dem_tex, dem_uv_h + vec2(dem_step_h, 0.0), 0.0).r * dem_scale_span;
 			float bU_h = textureLod(base_dem_tex, dem_uv_h + vec2(0.0, dem_step_h), 0.0).r * dem_scale_span;
 			vec3 n_dem_h = normalize(vec3(bC_h - bR_h, 0.5, bC_h - bU_h));
-			return -n_dem_h * (0.75 * hero_mask);
+			return -n_dem_h * (0.75 * hero_mask * hero_dist_fade);
 		}
 	}
 	float cam_dist_xz = length(world_xz - cam_xz);
@@ -1098,7 +1099,7 @@ void fragment() {
 	// Strictly inside the Valere/Tourbillon hero cliff mask, discard coarse CDLOD fragments so
 	// 1m-4m terrain chords never poke through the 0.5m tessellated cliffs, while keeping the
 	// 0..1.1m outer collar tucked behind borderFade for zero perimeter seams.
-	if (hero_cliff_active > 0.5 && is_sion > 0.5 && border_dist <= 0.001 && cam_dist < 1950.0) {
+	if (hero_cliff_active > 0.5 && is_sion > 0.5 && border_dist <= 0.001 && cam_dist_xz < 1950.0) {
 		if (sample_hero_cliff_mask(wp.xz) > 0.04) {
 			discard;
 		}

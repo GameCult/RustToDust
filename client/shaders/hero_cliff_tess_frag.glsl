@@ -190,18 +190,36 @@ void main() {
     float scale2 = max(0.5, u_frame.layerWorldScales.z);
     float scale6 = max(0.5, u_frame.layerWorldScales.w);
 
-    // Seam-free world-space geological mineral & bedding-dip breakup across 8..40m rock blocks
-    float geoMacro = valueNoise(te_worldPos.xz * 0.045 + vec2(te_worldPos.y * 0.035, 4.7));
-    float geoMid = valueNoise(vec2(te_worldPos.x + te_worldPos.z, te_worldPos.y * 1.4) * 0.14 + vec2(11.3, 2.9));
-    float geoVar = geoMacro * 0.60 + geoMid * 0.40;
+    // Seam-free 3D world-space geological block, fracture & weathering breakup across 6..45m rock masses
+    float geoMacro = valueNoise(te_worldPos.xz * 0.038 + vec2(te_worldPos.y * 0.032, 4.7));
+    float geoBlock = valueNoise(vec2(te_worldPos.x * 0.085 - te_worldPos.z * 0.075, te_worldPos.y * 0.065) + vec2(17.1, 6.3));
+    float geoCrack = valueNoise(vec2(te_worldPos.x + te_worldPos.z, te_worldPos.y * 1.15) * 0.19 + vec2(11.3, 2.9));
+    float geoVar = geoMacro * 0.45 + geoBlock * 0.35 + geoCrack * 0.20;
 
-    // Clean arc-length UV sampling (zero triplanar!) with continuous world-space bedding dip warp
-    // so 4.2m rock strata undulate organically across 100m-wide massifs without wrapping-seam jumps.
-    vec2 uv0 = vec2(te_uv.x, te_uv.y + (geoMacro - 0.5) * 3.6) / scale0;
+    // Close-up (< 40m): crisp 1x arc-length UV (4.2m) with subtle bedding-dip warp.
+    // Mid/Far (40..180m): blend a 0.24x V-scale + domain-warped macro sample of 00_valais_cliff
+    // (preserving exact integer-periodic u across the +X seam via worldPos-only offset) to eliminate V-axis zebra stripes.
+    vec2 uv0 = vec2(te_uv.x / scale0, (te_uv.y + (geoMacro - 0.5) * 3.8) / scale0);
     vec3 alb0 = textureGrad(u_pbrAlbedoArr, vec3(uv0, 0.0), duvDx / scale0, duvDy / scale0).rgb;
     vec2 nrg0 = textureGrad(u_pbrNormalArr, vec3(uv0, 0.0), duvDx / scale0, duvDy / scale0).xy;
     vec4 ormh0 = textureGrad(u_pbrOrmhArr, vec3(uv0, 0.0), duvDx / scale0, duvDy / scale0);
-    alb0 *= mix(0.84, 1.16, geoVar);
+
+    float macDistW = smoothstep(38.0, 175.0, camDist);
+    if (macDistW > 0.005) {
+        vec2 uvMac = vec2(
+            (te_uv.x / scale0) + (geoBlock - 0.5) * 0.90 + 0.37,
+            (te_uv.y + (geoMacro - 0.5) * 9.5 + (geoBlock - 0.5) * 5.0) * (0.24 / scale0) + 0.71
+        );
+        vec2 ddxMac = vec2(duvDx.x / scale0, duvDx.y * (0.24 / scale0));
+        vec2 ddyMac = vec2(duvDy.x / scale0, duvDy.y * (0.24 / scale0));
+        vec3 albMac = textureGrad(u_pbrAlbedoArr, vec3(uvMac, 0.0), ddxMac, ddyMac).rgb;
+        vec2 nrgMac = textureGrad(u_pbrNormalArr, vec3(uvMac, 0.0), ddxMac, ddyMac).xy;
+        vec4 ormhMac = textureGrad(u_pbrOrmhArr, vec3(uvMac, 0.0), ddxMac, ddyMac);
+        alb0 = mix(alb0, albMac, macDistW * 0.78);
+        nrg0 = mix(nrg0, nrgMac, macDistW * 0.65);
+        ormh0 = mix(ormh0, ormhMac, macDistW * 0.72);
+    }
+    alb0 *= mix(0.76, 1.22, geoVar);
 
     float nyClamped = clamp(N.y, 0.0, 1.0);
     float wTurfRaw = clamp(te_mask.r * smoothstep(0.28, 0.72, nyClamped) * 1.15 + cls.g * smoothstep(0.45, 0.80, nyClamped) * 0.45, 0.0, 1.0);
@@ -268,24 +286,28 @@ void main() {
     vec3 detailRatio = mix(vec3(lumRatio), rgbRatio, 0.28);
 
     float borderKeep = mix(0.62, 1.0, clamp(te_mask.b, 0.0, 1.0));
-    float directPbrW = clamp(mix(0.68, 0.94, sideW) * hb.x + 0.50 * hb.y + 0.75 * hb.z, 0.0, 0.95) * borderKeep;
+    float farOrthoBlend = mix(1.0, 0.74, smoothstep(110.0, 380.0, camDist));
+    float directPbrW = clamp(mix(0.68, 0.94, sideW) * hb.x + 0.50 * hb.y + 0.75 * hb.z, 0.0, 0.95) * borderKeep * farOrthoBlend;
     vec3 albedo = mix(clamp(surfLin * detailRatio, 0.0, 1.0), pbrAlb, directPbrW);
 
-    // Geological Valais limestone warm ribs vs cool slate fractures + mossy ledges
+    // Geological Valais limestone block weathering: warm limestone outcrops vs cool slate fractures + mossy ledges
     if (hb.x > 0.12) {
-        vec3 warmLimestone = vec3(1.07, 1.02, 0.94);
-        vec3 coolSlate = vec3(0.78, 0.82, 0.88);
-        vec3 strataTint = mix(coolSlate, warmLimestone, smoothstep(0.28, 0.76, strataH));
-        albedo *= mix(vec3(1.0), strataTint, hb.x * (0.35 + 0.35 * sideW));
+        vec3 warmLimestone = vec3(1.08, 1.03, 0.94);
+        vec3 coolSlate = vec3(0.74, 0.80, 0.88);
+        float blockTone = clamp(geoBlock * 0.65 + strataH * 0.35, 0.0, 1.0);
+        vec3 rockTint = mix(coolSlate, warmLimestone, smoothstep(0.24, 0.78, blockTone));
+        // Subtle dark vertical rainwater stain streaks along cliff chimneys
+        float stain = smoothstep(0.62, 0.90, valueNoise(vec2(te_worldPos.x * 0.25 + te_worldPos.z * 0.22, te_worldPos.y * 0.03)));
+        albedo *= mix(vec3(1.0), rockTint, hb.x * (0.38 + 0.32 * sideW)) * (1.0 - stain * 0.18 * sideW);
 
-        float ledgeUp = smoothstep(0.45, 0.78, finalN.y) * smoothstep(0.42, 0.80, strataH);
+        float ledgeUp = smoothstep(0.45, 0.78, finalN.y) * smoothstep(0.35, 0.78, geoVar);
         float mossPatch = smoothstep(0.35, 0.75, valueNoise(te_worldPos.xz * 0.24 + vec2(9.1, 4.3)));
         float mossW = ledgeUp * mossPatch * hb.x * clamp(te_mask.r * 1.4, 0.0, 1.0) * 0.48;
         vec3 alpineMoss = mix(vec3(0.068, 0.095, 0.042), vec3(0.118, 0.125, 0.052), mossPatch);
         albedo = mix(albedo, alpineMoss, mossW);
     }
 
-    float rough = clamp(pbrOrmh.g, 0.12, 0.98);
+    float rough = clamp(pbrOrmh.g + (geoVar - 0.5) * 0.22, 0.14, 0.98);
     float spec = clamp(pbrOrmh.b, 0.05, 0.95);
     float pbrAo = clamp(pbrOrmh.r, 0.24, 1.0);
     float pbrH = pbrOrmh.a;
@@ -334,7 +356,8 @@ void main() {
     // Specular highlight (safe max(base, 0.0) pow() everywhere)
     vec3 specTerm = vec3(0.0);
     if (ndotl > 0.001 && sunVis > 0.01 && nightFactor < 0.90) {
-        vec3 halfV = normalize(sunDir + viewDir);
+        vec3 hv = sunDir + viewDir;
+        vec3 halfV = dot(hv, hv) > 1e-8 ? normalize(hv) : finalN;
         float ndoth = max(dot(finalN, halfV), 0.0);
         float hdotv = max(dot(halfV, viewDir), 0.0);
         float smoothTerm = clamp(1.0 - rough, 0.0, 1.0);
