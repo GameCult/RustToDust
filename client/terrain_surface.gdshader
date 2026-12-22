@@ -673,9 +673,16 @@ vec3 apply_xz_tangent_normal(vec3 wn, vec2 n_rg, float strength) {
 vec3 apply_side_tangent_normal(vec3 wn, vec2 n_rg, float strength) {
 	vec2 xy = (n_rg * 2.0 - 1.0) * strength;
 	float z = sqrt(max(0.06, 1.0 - clamp(dot(xy, xy), 0.0, 0.94)));
+	vec3 b_raw = vec3(0.0, 1.0, 0.0) - wn * wn.y;
+	float b_len2 = dot(b_raw, b_raw);
+	if (b_len2 < 1e-6) {
+		return apply_xz_tangent_normal(wn, n_rg, strength);
+	}
 	vec3 u_axis = (abs(wn.x) > abs(wn.z)) ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0);
-	vec3 t = normalize(u_axis - wn * dot(u_axis, wn));
-	vec3 b_up = normalize(vec3(0.0, 1.0, 0.0) - wn * wn.y);
+	vec3 t_raw = u_axis - wn * dot(u_axis, wn);
+	float t_len2 = dot(t_raw, t_raw);
+	vec3 t = (t_len2 > 1e-6) ? t_raw * inversesqrt(t_len2) : normalize(cross(b_raw, wn));
+	vec3 b_up = b_raw * inversesqrt(b_len2);
 	return normalize(t * xy.x + b_up * xy.y + wn * z);
 }
 
@@ -1029,6 +1036,11 @@ void fragment() {
 	vec2 wp_side_xy = vec2(wp.x, -wp.y);
 	vec2 dpx_xy = dFdx(wp_side_xy);
 	vec2 dpy_xy = dFdy(wp_side_xy);
+	vec3 geom_cross = cross(dFdx(wp), dFdy(wp));
+	float geom_len2 = dot(geom_cross, geom_cross);
+	float geom_inv_len = (geom_len2 > 1e-12) ? inversesqrt(geom_len2) : 0.0;
+	float geom_ny = (geom_len2 > 1e-12) ? abs(geom_cross.y) * geom_inv_len : 1.0;
+	vec2 geom_abs_xz = (geom_len2 > 1e-12) ? abs(geom_cross.xz) * geom_inv_len : vec2(0.0);
 	float px_m_xz = max(length(dpx_xz), length(dpy_xz));
 	float px_m_y = max(abs(dpx_zy.y), abs(dpy_zy.y));
 
@@ -1171,10 +1183,11 @@ void fragment() {
 
 			float bed_flat = smoothstep(0.84, 0.94, world_normal.y);
 			water_w = smoothstep(0.28, 0.68, cls.a) * bed_flat;
+			float urban_flat_slope = smoothstep(0.58, 0.82, min(max(0.0, world_normal.y), geom_ny));
 			float is_paver = 0.0;
 			float is_asphalt = 0.0;
-			if (cls.b >= 0.30) {
-				is_asphalt = smoothstep(0.68, 0.78, cls.b);
+			if (cls.b >= 0.30 && urban_flat_slope > 0.005) {
+				is_asphalt = smoothstep(0.68, 0.78, cls.b) * urban_flat_slope;
 				if (cls.b < 0.72 && cls.g < 0.15) {
 					is_paver = clamp(
 						smoothstep(0.28, 0.36, cls.b) *
@@ -1182,7 +1195,7 @@ void fragment() {
 						(1.0 - smoothstep(0.10, 0.18, cls.g)),
 						0.0,
 						1.0
-					);
+					) * urban_flat_slope;
 				}
 			}
 
@@ -1208,9 +1221,13 @@ void fragment() {
 				}
 			}
 
+			// True slope normal y combining smoothed vertex/LEADR normal with geometric triangle slope
+			// so vertical cliff triangles spanning flatter shelf vertices never project top-down XZ.
+			float steep_ny = min(max(0.0, inner_wn.y), geom_ny);
+
 			// Compute 4 active biome weights: x=cliff(0), y=turf(1), z=scree/rubble(2), w=urban(3/4)/shingle(5)
 			float w_rock = clamp(
-				max(cls.r, smoothstep(0.20, 0.44, 1.0 - inner_wn.y) * (1.0 - is_paver - is_asphalt)),
+				max(cls.r, smoothstep(0.20, 0.44, 1.0 - steep_ny) * (1.0 - is_paver - is_asphalt)),
 				0.0,
 				1.0
 			);
@@ -1268,18 +1285,21 @@ void fragment() {
 			}
 
 			vec2 sample_xz = wp.xz + pom_uv_offset_m;
-			bool use_zy_side = abs(inner_wn.x) > abs(inner_wn.z);
+			vec2 wall_abs_xz = mix(geom_abs_xz, abs(inner_wn.xz), smoothstep(0.05, 0.25, length(inner_wn.xz)));
+			bool use_zy_side = wall_abs_xz.x > wall_abs_xz.y;
 			vec2 side_pos = use_zy_side ? wp_side_zy : wp_side_xy;
 			vec2 dpx_s = use_zy_side ? dpx_zy : dpx_xy;
 			vec2 dpy_s = use_zy_side ? dpy_zy : dpy_xy;
 			// Biplanar steep-wall projection active on ALL tiers (including Medium) so Valere & Tourbillon crags never stretch
-			float side_w = (inner_wn.y < 0.80) ? smoothstep(0.80, 0.45, inner_wn.y) : 0.0;
+			float side_w = (steep_ny < 0.80) ? smoothstep(0.80, 0.45, steep_ny) : 0.0;
 
-			// Sample active layers: prune < 0.12; extend steep cliff rock PBR & normals out to 480-600m on all tiers
-			float pbr_max_dist = (terrain_quality_tier >= 1.5) ? 600.0 : ((w4.x > 0.22) ? 480.0 : ((terrain_quality_tier >= 0.5) ? 320.0 : 220.0));
 			vec4 active_mask = step(vec4(0.12), w4);
 			vec4 w4_pruned = w4 * active_mask;
 			w4 = w4_pruned / max(1e-5, w4_pruned.x + w4_pruned.y + w4_pruned.z + w4_pruned.w);
+			bool steep_cliff = (w4.x > 0.15 && side_w > 0.15);
+			// Sample active layers: prune < 0.12; extend steep cliff rock biplanar PBR out to 2000m on all tiers
+			// so Valere & Tourbillon crags never fall back to top-down XZ orthophoto anywhere in Sion.
+			float pbr_max_dist = steep_cliff ? 2000.0 : ((terrain_quality_tier >= 1.5) ? 600.0 : ((w4.x > 0.22) ? 480.0 : ((terrain_quality_tier >= 0.5) ? 320.0 : 220.0)));
 			float w_dom = max(max(w4.x, w4.y), max(w4.z, w4.w));
 			bool dual_eligible = (terrain_quality_tier >= 1.5) || (terrain_quality_tier >= 0.5 && cam_dist < 85.0);
 			bool detail_eligible = (terrain_quality_tier >= 1.5) || (terrain_quality_tier >= 0.5 && cam_dist < 160.0) || (cam_dist < 90.0);
@@ -1311,10 +1331,10 @@ void fragment() {
 				vec3 alb3 = pbr_layer_means[layer3]; vec3 wn3 = inner_wn; vec4 ormh3 = vec4(1.0, 0.76, 0.46, 0.5);
 
 				bool secondary_pbr = (terrain_quality_tier >= 1.5) || (cam_dist < 180.0);
-				if (w4.x > 0.12 && (secondary_pbr || w4.x >= w_dom - 1e-4)) {
+				if (w4.x > 0.12 && (secondary_pbr || w4.x >= w_dom - 1e-4 || steep_cliff)) {
 					float sc = max(0.5, pbr_layer_scales[0]);
 					bool is_primary = w4.x >= w_dom - 1e-4;
-					bool det = (terrain_quality_tier >= 1.5) || (cam_dist < 420.0) || (detail_eligible && (is_primary || w4.x >= 0.25));
+					bool det = (terrain_quality_tier >= 1.5) || (steep_cliff ? (cam_dist < 1400.0) : (cam_dist < 420.0)) || (detail_eligible && (is_primary || w4.x >= 0.25));
 					sample_pbr_layer_biplanar(0, sample_xz / sc, dpx_xz / sc, dpy_xz / sc, side_pos / sc, dpx_s / sc, dpy_s / sc, side_w, cam_dist, true, dual_eligible && is_primary, det, inner_wn, alb0, wn0, ormh0);
 					// Boost steep Valais limestone crag normal relief (1.28x)
 					if (det) {
@@ -1358,7 +1378,7 @@ void fragment() {
 				float strata_h = clamp(0.5 + 0.42 * strata_wave, 0.0, 1.0);
 				// Upward-facing ledges collect moss/turf; steep faces expose fractured Valais limestone
 				float ledge_moss_bias = smoothstep(0.45, 0.78, inner_wn.y) * 0.26 * cliff_rock_present;
-				float steep_rock_bias = smoothstep(0.68, 0.38, inner_wn.y) * 0.30 * cliff_rock_present;
+				float steep_rock_bias = smoothstep(0.68, 0.38, steep_ny) * 0.30 * cliff_rock_present;
 
 				float hb_depth = mix(0.20, 0.13, cliff_rock_present);
 				vec4 h4 = vec4(
@@ -1377,9 +1397,9 @@ void fragment() {
 				pbr_ormh = ormh0 * hb.x + ormh1 * hb.y + ormh2 * hb.z + ormh3 * hb.w;
 				vec3 pbr_wn = normalize(wn0 * hb.x + wn1 * hb.y + wn2 * hb.z + wn3 * hb.w);
 
-				// Keep steep Valere/Tourbillon cliff rock normals crisp out to 420m; fade flat turf into LEADR by 240m
+				// Keep steep Valere/Tourbillon cliff rock normals crisp out to 1400m; fade flat turf into LEADR by 240m
 				float flat_n_fade = 1.0 - smoothstep(95.0, 240.0, cam_dist);
-				float cliff_n_fade = 1.0 - smoothstep(260.0, 460.0, cam_dist);
+				float cliff_n_fade = 1.0 - smoothstep(700.0, 1400.0, cam_dist);
 				float pbr_n_fade = mix(flat_n_fade, cliff_n_fade, clamp(hb.x * (0.45 + 0.55 * side_w), 0.0, 1.0));
 				inner_wn = normalize(mix(inner_wn, pbr_wn, clamp(pbr_n_fade, 0.22, 1.0)));
 
@@ -1393,8 +1413,10 @@ void fragment() {
 				float far_ortho_keep = (layer3 == 5)
 					? mix(1.0, 0.68, smoothstep(95.0, 320.0, cam_dist))
 					: mix(1.0, 0.38, smoothstep(95.0, 360.0, cam_dist));
-				float rock_direct_boost = mix(0.72, 0.88, side_w);
-				float direct_pbr_w = clamp((hb.x * rock_direct_boost + hb.y * 0.34 + hb.z * 0.68 + hb.w * urban_direct) * far_ortho_keep, 0.0, 0.92);
+				float steep_rock_keep = clamp(hb.x * smoothstep(0.12, 0.55, side_w), 0.0, 1.0);
+				far_ortho_keep = mix(far_ortho_keep, 1.0, steep_rock_keep);
+				float rock_direct_boost = mix(0.76, 0.96, side_w);
+				float direct_pbr_w = clamp((hb.x * rock_direct_boost + hb.y * mix(0.34, 0.86, steep_rock_keep) + hb.z * mix(0.68, 0.88, steep_rock_keep) + hb.w * urban_direct) * far_ortho_keep, 0.0, mix(0.92, 0.97, steep_rock_keep));
 				// Prevent water-mask bleed in aerial orthophoto from painting steep canal retaining walls blue
 				float wall_bleed = (1.0 - bed_flat) * smoothstep(0.08, 0.35, cls.a) * hb.x;
 				direct_pbr_w = mix(direct_pbr_w, 0.94, wall_bleed);
@@ -1864,7 +1886,7 @@ void fragment() {
 			float sig_perp = mix(0.82, 0.54, dense_forest_out);
 			float dv = abs(dot(view_dir, w_ax));
 			float sggx_proj = sqrt(sig_par * sig_par * dv * dv + sig_perp * sig_perp * (1.0 - dv * dv));
-			sggx_ao = mix(0.46, 0.94, 1.0 - pow(dv, 1.25));
+			sggx_ao = mix(0.46, 0.94, 1.0 - pow(max(dv, 1e-4), 1.25));
 			float sggx_albedo_lift = mix(0.88, 1.12, 1.0 - dv);
 			alb *= mix(1.0, sggx_albedo_lift, veg_canopy_w);
 			rough = mix(rough, clamp(0.70 + 0.22 * (1.0 - sggx_proj), 0.62, 0.95), veg_canopy_w * 0.65);
