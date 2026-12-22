@@ -6,6 +6,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Threading.Tasks;
 using Godot;
+using GameCult.Hamr;
 using RustToDust.Core;
 using RustToDust.Net;
 using RustToDust.Ymir;
@@ -162,7 +163,7 @@ public partial class Main : Node3D
         (_session is LocalArenaSession &&
          (_screenMode == ClientScreenMode.PauseOverlay ||
           (_screenMode == ClientScreenMode.Settings && _settingsReturnMode == ClientScreenMode.PauseOverlay)))
-        || (_agentPlaytest?.IsSimulationPaused ?? false);
+        || (_hamrSession?.IsSimulationPaused ?? false);
     private MeshInstance3D _dropReticleMesh = null!;
     private Vector3 _baseCamPos;
     private Vector3 _baseLookDir = Vector3.Forward;
@@ -232,7 +233,8 @@ public partial class Main : Node3D
     private readonly List<double> _perfTimePhysicsProcess = new();
     private readonly List<double> _perfViewportGpuMs = new();
     private CleanFeedMirror? _cleanFeed;
-    private AgentPlaytestHarness? _agentPlaytest;
+    private RustToDustHamrHost? _hamrHost;
+    private HamrSession? _hamrSession;
     private bool _hudHiddenForCapture;
     private double _perfPendingStepMs;
     private double _perfPendingTerrainMs;
@@ -362,13 +364,14 @@ public partial class Main : Node3D
         string? cliMapTour = GetCliArg("--map-tour", allowBareFlag: true);
         string? cliGeotagPose = GetCliArg("--geotag-pose", allowBareFlag: true);
         string? cliTourOut = GetCliArg("--tour-out");
-        string? cliAgentPlaytestDir = GetCliArg("--agent-playtest");
-        if (!string.IsNullOrWhiteSpace(cliAgentPlaytestDir))
+        string? cliHamrDir = GetCliArg("--hamr") ?? GetCliArg("--agent-playtest");
+        if (!string.IsNullOrWhiteSpace(cliHamrDir))
         {
             string? cliHull = GetCliArg("--hull");
             float? spawnX = TryGetCliFloatArg("--spawn-x");
             float? spawnZ = TryGetCliFloatArg("--spawn-z");
-            _agentPlaytest = new AgentPlaytestHarness(cliAgentPlaytestDir, cliHull, spawnX, spawnZ);
+            _hamrHost = new RustToDustHamrHost(this, cliHamrDir, cliHull, spawnX, spawnZ);
+            _hamrSession = new HamrSession(_hamrHost, new HamrSessionOptions(_hamrHost.SessionDir));
         }
         _showcaseShot = (cliShowcase
             ?? cliRefPose
@@ -555,14 +558,14 @@ public partial class Main : Node3D
         }
 
         _launchPerfCombat = _perfTargetFrames > 0 && System.Environment.GetEnvironmentVariable("RTD_PERF_COMBAT") == "1" && string.IsNullOrEmpty(_showcaseShot) && !HasTourRun;
-        _launchSkipInitialDrop = InitialSkipDropOverride || _launchPerfCombat || !string.IsNullOrEmpty(_showcaseShot) || HasTourRun || _agentPlaytest is not null;
+        _launchSkipInitialDrop = InitialSkipDropOverride || _launchPerfCombat || !string.IsNullOrEmpty(_showcaseShot) || HasTourRun || _hamrSession is not null;
         _launchAutoBypassMenu = InitialMapKindOverride.HasValue
             || InitialSkipDropOverride
             || InitialSkipMenuOverride
             || _perfTargetFrames > 0
             || !string.IsNullOrEmpty(_showcaseShot)
             || HasTourRun
-            || _agentPlaytest is not null
+            || _hamrSession is not null
             || !string.IsNullOrWhiteSpace(_launchConnectTarget)
             || _launchHostTarget is not null
             || _launchCliSolo;
@@ -922,9 +925,10 @@ public partial class Main : Node3D
         {
             SetupTourRun(_session);
         }
-        else if (_agentPlaytest is not null && _session is not null)
+        else if (_hamrHost is not null && _hamrSession is not null && _session is not null)
         {
-            _agentPlaytest.SetupSession(this);
+            _hamrHost.SetupSession(this);
+            _hamrSession.BeginSession();
         }
     }
 
@@ -2064,12 +2068,17 @@ public partial class Main : Node3D
     {
         _killShotCam.Reset();
         Engine.TimeScale = 1.0;
+        _hamrHost?.Dispose();
+        _hamrHost = null;
+        _hamrSession = null;
         DisposeSessionAndDirectory();
         _cosmeticEntitlementService?.Dispose();
         _cosmeticEntitlementService = null;
         _liveWeatherProvider?.Dispose();
         _liveWeatherProvider = null;
     }
+
+    internal void ResetForHamr() => Reset(_seed, _mapKind, skipInitialDrop: true);
 
     public void Reset(int seed, ArenaMapKind? mapKind = null, bool skipInitialDrop = false, byte? squadSize = null)
     {
@@ -2189,6 +2198,8 @@ public partial class Main : Node3D
         Engine.TimeScale = 1.0;
         _audio?.SetTimeScale(1.0f);
         _hud?.SetKillCamActive(false);
+
+        _hamrHost?.ReleaseAdapter();
 
         _directoryReporter?.Dispose();
         _directoryReporter = null;
@@ -3432,7 +3443,8 @@ public partial class Main : Node3D
         || !string.IsNullOrEmpty(GetCliArg("--ref-pose"))
         || !string.IsNullOrEmpty(GetCliArg("--map-tour"))
         || GetCliArg("--geotag-pose", allowBareFlag: true) is not null
-        || _agentPlaytest is not null
+        || _hamrSession is not null
+        || !string.IsNullOrEmpty(GetCliArg("--hamr"))
         || !string.IsNullOrEmpty(GetCliArg("--agent-playtest"))
         || !string.IsNullOrEmpty(System.Environment.GetEnvironmentVariable("RTD_SHOWCASE_SHOT"))
         || !string.IsNullOrEmpty(System.Environment.GetEnvironmentVariable("RTD_REF_POSE"));
@@ -4096,7 +4108,7 @@ public partial class Main : Node3D
             ?? SearchArgs(System.Environment.GetCommandLineArgs(), flag, allowBareFlag, allowNegativeNumber, startIndex: 1);
     }
 
-    internal void ApplyPlaytestCameraState(float yawRad, float pitchRad, bool resetRig)
+    internal void ApplyHamrCameraState(float yawRad, float pitchRad, bool resetRig)
     {
         _cameraYaw = yawRad;
         _cameraPitch = pitchRad;
@@ -4112,13 +4124,13 @@ public partial class Main : Node3D
         }
     }
 
-    internal void SyncPlaytestPauseState(float pausedRenderAlpha)
+    internal void SyncHamrPauseState(float pausedRenderAlpha)
     {
         _pausedRenderAlpha = pausedRenderAlpha;
         SyncPausePresentationState();
     }
 
-    internal void FlushPlaytestWorldAndRender(float alpha)
+    internal void FlushHamrWorldAndRender(float alpha)
     {
         if (_session is null)
         {
@@ -4574,9 +4586,10 @@ public partial class Main : Node3D
 
         _elapsedSeconds += (float)delta;
         PlayerInput input;
-        if (_agentPlaytest is not null && _screenMode == ClientScreenMode.InMatch)
+        if (_hamrSession is not null && _screenMode == ClientScreenMode.InMatch)
         {
-            input = _agentPlaytest.BuildStepInput(this);
+            _hamrSession.StepSimulationTick(delta);
+            input = new PlayerInput(0f, 0f, 0f, 0f, false, false, false);
         }
         else if (_screenMode == ClientScreenMode.InMatch)
         {
@@ -4606,7 +4619,7 @@ public partial class Main : Node3D
             _session.SubmitLocalInput(in input, isPhysicsTick: true);
         }
 
-        _agentPlaytest?.OnAfterPhysicsStep(this, delta);
+        _hamrHost?.CollectAfterPhysicsStep();
     }
 
     private void BeginNonBlockingTransition(
@@ -5159,9 +5172,9 @@ public partial class Main : Node3D
             {
                 StepTourPoseAndCapture();
             }
-            else if (_agentPlaytest is not null)
+            else if (_hamrSession is not null)
             {
-                _agentPlaytest.OnProcessFrame(this, realDt);
+                _hamrSession.StepProcessFrame(realDt);
             }
         }
     }
@@ -5285,6 +5298,10 @@ public partial class Main : Node3D
         }
         _frameEvents.Clear();
         _session.DrainSimEvents(_frameEvents);
+        if (_hamrHost is not null && _frameEvents.Count > 0)
+        {
+            _hamrHost.RecordSimEvents(_frameEvents);
+        }
 
         _frameFootsteps.Clear();
         _footsteps.StepSession(_session, dt, alpha, _frameFootsteps, ResolveLiveWalkerFootWorld);
@@ -6311,6 +6328,17 @@ public partial class Main : Node3D
             camPos = new Vector3(rigPose.Position.X, rigPose.Position.Y, rigPose.Position.Z);
             lookDir = new Vector3(rigPose.LookDir.X, rigPose.LookDir.Y, rigPose.LookDir.Z);
             camRight = new Vector3(rigPose.CamRight.X, rigPose.CamRight.Y, rigPose.CamRight.Z);
+            if (_hamrHost is not null &&
+                _hamrHost.TryComputeCameraOverride(p, new Vector3(posInterp.X, posInterp.Y, posInterp.Z), out Vector3 hamrCamPos, out Vector3 hamrLookDir))
+            {
+                camPos = hamrCamPos;
+                lookDir = hamrLookDir;
+                Vector3 hamrRight = lookDir.Cross(Vector3.Up);
+                if (hamrRight.LengthSquared() > 1e-4f)
+                {
+                    camRight = hamrRight.Normalized();
+                }
+            }
         }
 
         _baseCamPos = camPos;
