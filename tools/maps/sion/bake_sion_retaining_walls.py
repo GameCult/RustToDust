@@ -294,15 +294,17 @@ def _rasterize_rcga_building_mask(
     return mask
 
 
-def _rasterize_rstr_deck_and_curbs(raw_rstr: bytes) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+def _rasterize_rstr_deck_and_curbs(raw_rstr: bytes) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """
     Rasterize rendered non-curb/non-wall/non-skirt RSTR horizontal deck triangles,
     their deck elevation grid (for smooth setback anchoring), full curb edges,
-    rail-ribbon coverage, and walkable surface class grid (for Voronoi setback class inheritance).
+    rail-ribbon coverage, walkable surface class grid (for Voronoi setback class inheritance),
+    and kun==900 stepped stair coverage.
     """
     t0 = time.perf_counter()
     deck_cov = np.zeros((C2_GRID_RES, C2_GRID_RES), dtype=bool)
     rail_cov = np.zeros((C2_GRID_RES, C2_GRID_RES), dtype=bool)
+    stair_cov = np.zeros((C2_GRID_RES, C2_GRID_RES), dtype=bool)
     deck_y = np.full((C2_GRID_RES, C2_GRID_RES), np.nan, dtype=np.float32)
     deck_surf = np.full((C2_GRID_RES, C2_GRID_RES), 255, dtype=np.uint8)
     curb_cov = np.zeros((C2_GRID_RES, C2_GRID_RES), dtype=bool)
@@ -335,6 +337,7 @@ def _rasterize_rstr_deck_and_curbs(raw_rstr: bytes) -> tuple[np.ndarray, np.ndar
             is_curb = (c0 == SURF_GRANITE_CURB) & (c3 >= 20) & (c3 != RETAINING_WALL_HW_DM) & (~is_skirt)
             is_deck = (c0 != SURF_GRANITE_CURB) & (~is_skirt)
             is_rail = (c0 == SURF_RAIL_BALLAST) | (c0 == SURF_STEEL_RAIL_TIMBER)
+            is_stair_tread = is_deck & (c0 == SURF_SIDEWALK_GRANITE) & (c3 <= 15)
             stair_pts_tile = []
 
             for ti in np.flatnonzero(is_deck):
@@ -365,6 +368,8 @@ def _rasterize_rstr_deck_and_curbs(raw_rstr: bytes) -> tuple[np.ndarray, np.ndar
                     deck_cov[z0 : z1 + 1, x0 : x1 + 1] |= ins
                     if bool(is_rail[ti]):
                         rail_cov[z0 : z1 + 1, x0 : x1 + 1] |= ins
+                    if bool(is_stair_tread[ti]):
+                        stair_cov[z0 : z1 + 1, x0 : x1 + 1] |= ins
                     surf_t = int(c0[ti])
                     if surf_t == SURF_ASPHALT:
                         seed_s = SURF_SIDEWALK_GRANITE
@@ -382,7 +387,7 @@ def _rasterize_rstr_deck_and_curbs(raw_rstr: bytes) -> tuple[np.ndarray, np.ndar
             for ti in np.flatnonzero(is_stair_riser):
                 i0, i1, i2 = int(ridx[ti, 0]), int(ridx[ti, 1]), int(ridx[ti, 2])
                 pts = ((gx[i0], gz[i0]), (gx[i1], gz[i1]), (gx[i2], gz[i2]))
-                ym = float((wy[i0] + wy[i1] + wy[i2]) / 3.0)
+                ym = float(max(wy[i0], wy[i1], wy[i2]))
                 for (px0, pz0), (px1, pz1) in ((pts[0], pts[1]), (pts[1], pts[2]), (pts[2], pts[0])):
                     dist = math.hypot(px1 - px0, pz1 - pz0)
                     steps = max(1, int(math.ceil(dist * 2.0)))
@@ -390,6 +395,7 @@ def _rasterize_rstr_deck_and_curbs(raw_rstr: bytes) -> tuple[np.ndarray, np.ndar
                     ix = np.clip(np.floor(px0 + (px1 - px0) * ts).astype(np.int32), 0, C2_GRID_RES - 1)
                     iz = np.clip(np.floor(pz0 + (pz1 - pz0) * ts).astype(np.int32), 0, C2_GRID_RES - 1)
                     deck_cov[iz, ix] = True
+                    stair_cov[iz, ix] = True
                     stair_pts_tile.append((iz, ix, ym))
             for iz_s, ix_s, ym in stair_pts_tile:
                 cur_sy = deck_y[iz_s, ix_s]
@@ -408,9 +414,9 @@ def _rasterize_rstr_deck_and_curbs(raw_rstr: bytes) -> tuple[np.ndarray, np.ndar
 
     print(
         f"[RSTR Raster] deck={deck_cov.mean() * 100:.2f}% rail={rail_cov.mean() * 100:.2f}% "
-        f"curb_edges={int(curb_cov.sum()):,} px in {time.perf_counter() - t0:.2f}s"
+        f"stairs={int(stair_cov.sum()):,} px curb_edges={int(curb_cov.sum()):,} px in {time.perf_counter() - t0:.2f}s"
     )
-    return deck_cov, deck_y, curb_cov, rail_cov, deck_surf
+    return deck_cov, deck_y, curb_cov, rail_cov, deck_surf, stair_cov
 
 
 def _mask_to_poly(mask: np.ndarray, cell_m: float, x_origin: float = -HALF_EXTENT_M, z_origin: float = -HALF_EXTENT_M):
@@ -513,6 +519,8 @@ def _build_urban_setback_aprons(
     paved_excl_poly=None,
     bldg_tlm_poly=None,
     water_excl_poly=None,
+    stair_cov: np.ndarray | None = None,
+    bridge_rail_excl_poly=None,
 ) -> tuple[dict[tuple[int, int], dict], np.ndarray, dict]:
     """
     Unified non-overlapping 2D CDT urban setback infill:
@@ -643,7 +651,12 @@ def _build_urban_setback_aprons(
     water_poly_all = unary_union(water_parts).buffer(0) if water_parts else Polygon()
     water_tiles = _slice_geom_to_tiles(water_poly_all)
 
-    bridge_rail_poly = _mask_to_poly(ndimage.binary_dilation(bridge_rail_ds, iterations=1), 2.0) if np.any(bridge_rail_ds) else Polygon()
+    bridge_parts = []
+    if np.any(bridge_rail_ds):
+        bridge_parts.append(_mask_to_poly(ndimage.binary_dilation(bridge_rail_ds, iterations=1), 2.0))
+    if bridge_rail_excl_poly is not None and not bridge_rail_excl_poly.is_empty:
+        bridge_parts.append(bridge_rail_excl_poly)
+    bridge_rail_poly = unary_union(bridge_parts).buffer(0) if bridge_parts else Polygon()
     bridge_tiles = _slice_geom_to_tiles(bridge_rail_poly)
 
     # Smooth Voronoi region labels on the 2 m grid so class borders are crisp vector edges (no sawtooth)
@@ -725,14 +738,21 @@ def _build_urban_setback_aprons(
 
     hm_f32 = hm.astype(np.float32)
     h_setback = h_urban.astype(np.float32).copy()
+    has_stairs = stair_cov is not None and bool(np.any(stair_cov))
+    near_stair_6k = ndimage.binary_dilation(stair_cov, iterations=6) if has_stairs else None
     flat_6k = urb_6k & (slope_05m <= 0.22) & (np.abs(hm_f32 - y_near_6k) <= 0.85)
+    if near_stair_6k is not None:
+        flat_6k &= (~near_stair_6k)
     h_setback = np.where(flat_6k, np.minimum(h_setback, y_near_6k + np.float32(0.02)), h_setback)
 
     pinned_deck = valid_deck_6k & (np.abs(rstr_deck_y - h_setback) <= 0.90)
+    if has_stairs:
+        pinned_deck |= (stair_cov & valid_dy)
     h_setback = np.where(pinned_deck, rstr_deck_y, h_setback)
 
     active_relax = urban_fill_6k & (~pinned_deck)
     valid_nbr_ref = urban_fill_6k | pinned_deck
+    jump_tol_6k = np.where(near_stair_6k, np.float32(1.75), np.float32(0.75)) if near_stair_6k is not None else None
     for _ in range(6):
         nbr_sum = np.zeros_like(h_setback)
         nbr_cnt = np.zeros_like(h_setback)
@@ -743,7 +763,8 @@ def _build_urban_setback_aprons(
             tc0, tc1 = max(0, -dc), C2_GRID_RES + min(0, -dc)
             vn = h_setback[sr0:sr1, sc0:sc1]
             vc = h_setback[tr0:tr1, tc0:tc1]
-            mn = valid_nbr_ref[sr0:sr1, sc0:sc1] & (np.abs(vn - vc) <= 0.75)
+            tol = jump_tol_6k[tr0:tr1, tc0:tc1] if jump_tol_6k is not None else 0.75
+            mn = valid_nbr_ref[sr0:sr1, sc0:sc1] & (np.abs(vn - vc) <= tol)
             nbr_sum[tr0:tr1, tc0:tc1] += np.where(mn, vn, 0.0)
             nbr_cnt[tr0:tr1, tc0:tc1] += mn.astype(np.float32)
         avg_n = np.where(nbr_cnt > 0.0, nbr_sum / np.maximum(1.0, nbr_cnt), h_setback)
@@ -821,7 +842,7 @@ def _build_urban_setback_aprons(
                 pb, pc = pc, pb
                 n1, n2 = n2, n1
                 cp_v = -cp_v
-            if (cp_v[1] / clen) < 0.35:
+            if (cp_v[1] / clen) < 1e-4:
                 dropped_steep += 1
                 continue
 
@@ -857,9 +878,10 @@ def _build_urban_setback_aprons(
     if not per_tile:
         return {}, np.zeros_like(rstr_deck_cov), {"apron_cells": 0, "apron_tiles": 0}
 
-    # Emit vertical stone skirt quads along outer exposed setback boundary edges > 0.12 m above local DTM
+    # Emit vertical stone skirt quads along outer exposed setback boundary edges > 0.12 m above local DTM or adjacent lower RSTR deck
     water_6k_mask = np.repeat(np.repeat(water_ds_2m, ds, axis=0), ds, axis=1)
-    covered_or_fill_6k = rstr_deck_cov | rcga_bldg_mask | water_6k_mask | urban_fill_6k
+    bridge_excl_6k = ndimage.binary_dilation(bridge_rail_ds, iterations=1).repeat(ds, axis=0).repeat(ds, axis=1) & rail_cov_eff
+    covered_or_fill_6k = rcga_bldg_mask | water_6k_mask | apron_mask_6k | bridge_excl_6k
     skirt_edges = 0
     for (tx, tz), tpolys in by_tile.items():
         b = per_tile.get((tx, tz))
@@ -870,7 +892,7 @@ def _build_urban_setback_aprons(
         for ls in bsp._iter_lines(tile_sb.boundary):
             if ls.length < 0.4:
                 continue
-            pts_b = bsp._densify_ring(np.asarray(ls.coords, dtype=np.float64), max_step=3.5)
+            pts_b = bsp._densify_ring(np.asarray(ls.coords, dtype=np.float64), max_step=2.5)
             for k in range(len(pts_b) - 1):
                 ax, az = pts_b[k]
                 bx, bz = pts_b[k + 1]
@@ -884,15 +906,24 @@ def _build_urban_setback_aprons(
                     onx, onz = -onx, -onz
                 ix_out = max(0, min(C2_GRID_RES - 1, int((mx + onx * 0.35 + HALF_EXTENT_M) / C2_CELL_M)))
                 iz_out = max(0, min(C2_GRID_RES - 1, int((mz + onz * 0.35 + HALF_EXTENT_M) / C2_CELL_M)))
+                if apron_mask_6k[iz_out, ix_out] and not tile_sb_prep.contains(shapely.Point(mx + onx * 0.65, mz + onz * 0.65)):
+                    ix_out = max(0, min(C2_GRID_RES - 1, int((mx + onx * 0.65 + HALF_EXTENT_M) / C2_CELL_M)))
+                    iz_out = max(0, min(C2_GRID_RES - 1, int((mz + onz * 0.65 + HALF_EXTENT_M) / C2_CELL_M)))
                 if covered_or_fill_6k[iz_out, ix_out]:
                     continue
                 ya = float(_sample_bilinear(h_setback, np.array([ax]), np.array([az]))[0])
                 yb = float(_sample_bilinear(h_setback, np.array([bx]), np.array([bz]))[0])
                 ha = float(_sample_bilinear(hm_f32, np.array([ax]), np.array([az]))[0])
                 hb = float(_sample_bilinear(hm_f32, np.array([bx]), np.array([bz]))[0])
-                if max(ya - ha, yb - hb) <= 0.12:
-                    continue
-                y_bot = min(ha, hb) - 0.55
+                if rstr_deck_cov[iz_out, ix_out]:
+                    y_deck_out = float(rstr_deck_y[iz_out, ix_out])
+                    if not math.isfinite(y_deck_out) or max(ya - y_deck_out, yb - y_deck_out) <= 0.12:
+                        continue
+                    y_bot = min(y_deck_out, ha, hb) - 0.55
+                else:
+                    if max(ya - ha, yb - hb) <= 0.12:
+                        continue
+                    y_bot = min(ha, hb) - 0.55
                 batter = 0.08
                 ta = np.array([ax, ya, az], dtype=np.float64)
                 tb = np.array([bx, yb, bz], dtype=np.float64)
@@ -1651,12 +1682,13 @@ def main() -> None:
     paved_excl_poly = shp_wkb.loads(bytes(d["paved_excl_wkb"])) if "paved_excl_wkb" in d and len(d["paved_excl_wkb"]) > 0 else Polygon()
     bldg_tlm_poly = shp_wkb.loads(bytes(d["bldg_tlm_wkb"])) if "bldg_tlm_wkb" in d and len(d["bldg_tlm_wkb"]) > 0 else Polygon()
     water_excl_poly = shp_wkb.loads(bytes(d["water_excl_wkb"])) if "water_excl_wkb" in d and len(d["water_excl_wkb"]) > 0 else Polygon()
+    bridge_rail_excl_poly = shp_wkb.loads(bytes(d["bridge_rail_wkb"])) if "bridge_rail_wkb" in d and len(d["bridge_rail_wkb"]) > 0 else Polygon()
     hm = bake_sion.load_heightmap_u16z(out_dir / "heightmap_05m.u16z")[:C2_GRID_RES, :C2_GRID_RES].astype(np.float32)
 
     # 1. Rasterize actual rendered RCGA building footprints + actual rendered RSTR decks & curb edges
     replaced_bids = _load_replaced_cga_bids(repo_root)
     rcga_bldg_mask = _rasterize_rcga_building_mask(out_dir, hm, replaced_bids)
-    rstr_deck_cov, rstr_deck_y, curb_edges, rstr_rail_cov, rstr_deck_surf = _rasterize_rstr_deck_and_curbs(raw_base)
+    rstr_deck_cov, rstr_deck_y, curb_edges, rstr_rail_cov, rstr_deck_surf, rstr_stair_cov = _rasterize_rstr_deck_and_curbs(raw_base)
 
     # 2. Build unified non-overlapping CDT urban setback ground
     per_tile_aprons, apron_mask_6k, _apron_stats = _build_urban_setback_aprons(
@@ -1665,6 +1697,8 @@ def main() -> None:
         paved_excl_poly=paved_excl_poly,
         bldg_tlm_poly=bldg_tlm_poly,
         water_excl_poly=water_excl_poly,
+        stair_cov=rstr_stair_cov,
+        bridge_rail_excl_poly=bridge_rail_excl_poly,
     )
 
     sm_path = out_dir / "terrain_surface_mask.png"
