@@ -254,6 +254,10 @@ namespace RustToDust.Ymir.Einheri
         private float _lastSteer;
         private float _flankSideSign;
         private float _stuckHoldTimer;
+        private float _progressAnchorX;
+        private float _progressAnchorZ;
+        private bool _progressAnchorValid;
+        private float _noProgressTimer;
         private bool _hasExternalControl;
         private bool _disposed;
 
@@ -392,6 +396,8 @@ namespace RustToDust.Ymir.Einheri
                 _lastIntentKind = intent.Kind;
                 _lastIntentHandle = intent.TargetHandle;
                 _intentAgeSec = 0f;
+                _progressAnchorValid = false;
+                _noProgressTimer = 0f;
             }
 
             BotObservation obs = _session.PrepareAndBuildBotObservation(_slotId);
@@ -402,6 +408,8 @@ namespace RustToDust.Ymir.Einheri
                 _cornerPeek.Reset();
                 _thermal.Reset();
                 _stuckHoldTimer = 0f;
+                _progressAnchorValid = false;
+                _noProgressTimer = 0f;
             }
 
             if (obs.Self.InDropPod)
@@ -1160,6 +1168,8 @@ namespace RustToDust.Ymir.Einheri
             if (completedNow)
             {
                 _stuckHoldTimer = 0f;
+                _progressAnchorValid = false;
+                _noProgressTimer = 0f;
                 return EinheriExecutionFeedback.Completed(intent.Kind, intent.TargetHandle, _intentAgeSec);
             }
 
@@ -1179,8 +1189,40 @@ namespace RustToDust.Ymir.Einheri
 
             Vector3 selfPos = obs.Self.Position;
             Vector3 fwd = new(MathF.Sin(obs.Self.Yaw), 0f, MathF.Cos(obs.Self.Yaw));
-            bool tryingToMove = MathF.Abs(decision.Throttle) > 0.25f && !decision.Brake;
-            bool stalled = tryingToMove && obs.Self.Speed < 1.1f;
+            bool tryingToMove = (MathF.Abs(decision.Throttle) > 0.25f || MathF.Abs(decision.Steer) > 0.25f) && !decision.Brake;
+            if (tryingToMove)
+            {
+                if (!_progressAnchorValid)
+                {
+                    _progressAnchorX = selfPos.X;
+                    _progressAnchorZ = selfPos.Z;
+                    _progressAnchorValid = true;
+                    _noProgressTimer = 0f;
+                }
+                else
+                {
+                    float dx = selfPos.X - _progressAnchorX;
+                    float dz = selfPos.Z - _progressAnchorZ;
+                    float movedSq = dx * dx + dz * dz;
+                    if (movedSq >= 2.25f)
+                    {
+                        _progressAnchorX = selfPos.X;
+                        _progressAnchorZ = selfPos.Z;
+                        _noProgressTimer = 0f;
+                    }
+                    else
+                    {
+                        _noProgressTimer += ArenaSession.FixedDt;
+                    }
+                }
+            }
+            else
+            {
+                _progressAnchorValid = false;
+                _noProgressTimer = 0f;
+            }
+
+            bool stalled = tryingToMove && (obs.Self.Speed < 1.1f || _noProgressTimer >= 1.5f);
             if (stalled)
             {
                 _stuckHoldTimer += ArenaSession.FixedDt;
@@ -1189,6 +1231,8 @@ namespace RustToDust.Ymir.Einheri
             {
                 _stuckHoldTimer = MathF.Max(0f, _stuckHoldTimer - ArenaSession.FixedDt * 2f);
             }
+
+            bool isTerminal = _nav.ConsecutiveStucks >= 3 || _noProgressTimer >= 5.0f;
 
             // Prefer concrete physics collision contact as structured blocker
             for (int i = 0; i < _collisions.Count; i++)
@@ -1206,7 +1250,7 @@ namespace RustToDust.Ymir.Einheri
                 float dist = delta.Length();
                 Vector3 dir = dist > 1e-3f ? delta / dist : fwd;
 
-                if (_nav.IsRecovering || stalled || _stuckHoldTimer >= 0.25f)
+                if (_nav.IsRecovering || stalled || _stuckHoldTimer >= 0.25f || _noProgressTimer >= 1.25f)
                 {
                     return EinheriExecutionFeedback.Blocked(
                         intent.Kind,
@@ -1217,11 +1261,11 @@ namespace RustToDust.Ymir.Einheri
                         blockerDirection: dir,
                         blockerDistanceM: dist,
                         blockerHandle: hit.OtherStableId,
-                        isTerminal: _nav.ConsecutiveStucks >= 3);
+                        isTerminal: isTerminal);
                 }
             }
 
-            if (_nav.IsRecovering || _stuckHoldTimer >= 0.35f)
+            if (_nav.IsRecovering || _stuckHoldTimer >= 0.35f || _noProgressTimer >= 1.75f)
             {
                 Vector3 toGoal = new(goalX - selfPos.X, 0f, goalZ - selfPos.Z);
                 float toGoalLen = toGoal.Length();
@@ -1242,7 +1286,7 @@ namespace RustToDust.Ymir.Einheri
                     blockerDirection: probeDir,
                     blockerDistanceM: blockerDist,
                     blockerHandle: 0UL,
-                    isTerminal: _nav.ConsecutiveStucks >= 3);
+                    isTerminal: isTerminal);
             }
 
             return _intentAgeSec > 0f

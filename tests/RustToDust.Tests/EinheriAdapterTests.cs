@@ -734,5 +734,153 @@ namespace RustToDust.Tests
             Assert.False(self.BrakeCmd);
             Assert.NotEqual(FieldRepairKind.InstantCoreKit, self.RepairChannelKind);
         }
+
+        [Fact]
+        public void DisplacementStall_WallPinAndJitterEmitBlockedWithinTwoSeconds_AndProgressDoesNotFalseFire()
+        {
+            using var session = new ArenaSession(
+                seed: 7110,
+                ArenaMapKind.Desert,
+                slot0Human: false,
+                skipInitialDrop: true,
+                recordStepEvents: false,
+                enableCameraDrones: false);
+
+            var box = session.State.ArenaCoverBoxes.First(b => b.HalfY >= 2.5f && b.HalfX >= 2.0f && b.HalfZ >= 2.0f);
+            var self = session.State.Contenders[0];
+            IsolateOthers(session, keepA: 0);
+            ClearGroundDrops(session);
+
+            // Swap slot 0 to Spectre walker
+            float wallFrontZ = box.Z - box.HalfZ - Catalog.Spectre.HalfLength - 0.8f;
+            session.SetContenderPose(0, box.X, wallFrontZ, yaw: 0f);
+            session.State.SpawnChassisDrop(box.X, wallFrontZ, Catalog.Spectre, isContested: true);
+            Assert.True(session.State.TrySwapNearbyChassis(0));
+            Assert.Equal(Catalog.Spectre.Id, self.Grid.Spec.Id);
+
+            // 1. Spectre pinned against wall with contact jitter bouncing Speed 0.65-1.85 m/s fires Blocked(Obstructed) <= 2.0s and escalates terminal <= 5.5s.
+            using (var wallAdapter = new RustToDustEinheriAdapter(session, 0))
+            {
+                var ramWall = TacticalIntent.MoveTo(new Vector3(box.X, self.Y, box.Z + box.HalfZ + 20f));
+                int firstBlockedTick = -1;
+                int terminalTick = -1;
+                EinheriExecutionFeedback blockedFb = default;
+
+                for (int t = 0; t < 330; t++)
+                {
+                    self.X = box.X;
+                    self.Z = wallFrontZ + 0.25f * MathF.Sin(t * 0.7f);
+                    self.Speed = (t & 1) == 0 ? 0.65f : 1.85f;
+
+                    wallAdapter.Execute(in ramWall);
+                    EinheriExecutionFeedback fb = wallAdapter.Observe().LastFeedback;
+                    if (firstBlockedTick < 0 && fb.Status == EinheriIntentStatus.Blocked)
+                    {
+                        firstBlockedTick = t;
+                        blockedFb = fb;
+                    }
+                    if (terminalTick < 0 && fb.Status == EinheriIntentStatus.Blocked && fb.IsTerminal)
+                    {
+                        terminalTick = t;
+                        break;
+                    }
+                    session.Step();
+                }
+
+                Assert.InRange(firstBlockedTick, 0, 120);
+                Assert.Equal(EinheriFailureReason.Obstructed, blockedFb.FailureReason);
+                Assert.InRange(terminalTick, firstBlockedTick, 329);
+            }
+
+            // 2. Oscillating within < 1.0m at > 1.1 m/s instantaneous speed (with goalDist <= 9m so _nav.IsRecovering stays false) fires Blocked(Obstructed) <= 2.0s.
+            session.SetContenderPose(0, 0f, 80f, yaw: 0f);
+            using (var jitterAdapter = new RustToDustEinheriAdapter(session, 0))
+            {
+                var shortMove = TacticalIntent.MoveTo(new Vector3(0f, self.Y, 86f));
+                int jitterBlockedTick = -1;
+                EinheriExecutionFeedback jitterFb = default;
+
+                for (int t = 0; t < 120; t++)
+                {
+                    self.X = 0f;
+                    self.Z = 80f + 0.35f * MathF.Sin(t * 0.5f);
+                    self.Speed = 1.65f;
+
+                    jitterAdapter.Execute(in shortMove);
+                    EinheriExecutionFeedback fb = jitterAdapter.Observe().LastFeedback;
+                    if (fb.Status == EinheriIntentStatus.Blocked)
+                    {
+                        jitterBlockedTick = t;
+                        jitterFb = fb;
+                        break;
+                    }
+                    session.Step();
+                }
+
+                Assert.InRange(jitterBlockedTick, 0, 119);
+                Assert.Equal(EinheriFailureReason.Obstructed, jitterFb.FailureReason);
+            }
+
+            // 3. Making >= 1.5m net progress per 1.5s in open Desert does NOT false-fire Blocked.
+            session.SetContenderPose(0, -15f, 80f, yaw: MathF.PI * 0.5f);
+            using (var openAdapter = new RustToDustEinheriAdapter(session, 0))
+            {
+                var clearMove = TacticalIntent.MoveTo(new Vector3(45f, self.Y, 80f));
+                float startX = self.X;
+
+                for (int t = 0; t < 180; t++)
+                {
+                    openAdapter.Execute(in clearMove);
+                    EinheriExecutionFeedback fb = openAdapter.Observe().LastFeedback;
+                    Assert.NotEqual(EinheriIntentStatus.Blocked, fb.Status);
+                    session.Step();
+                }
+
+                Assert.True(self.X > startX + 10f, $"Expected Spectre to advance cleanly in open Desert (startX={startX:F2}, endX={self.X:F2}).");
+            }
+
+            // 4. VTOL strafing laterally (Steer-dominant, Throttle ~ 0) while pinned within < 1.0m fires Blocked(Obstructed) <= 2.0s.
+            session.SetContenderPose(0, 0f, 80f, yaw: 0f);
+            session.State.SpawnChassisDrop(0f, 80f, Catalog.Hornet, isContested: true);
+            Assert.True(session.State.TrySwapNearbyChassis(0));
+            session.SetContenderPose(0, 0f, 80f, yaw: 0f, vtolHoverAgl: 18f);
+            session.SetContenderPose(1, 0f, 180f, yaw: MathF.PI);
+            session.SetBotBrain(1, new PassiveBotBrain());
+
+            using (var strafeAdapter = new RustToDustEinheriAdapter(session, 0))
+            {
+                ulong foeHandle = TargetStableIds.ForContender(1);
+                var lateralStrafe = TacticalIntent.OrbitOrFlank(
+                    foeHandle,
+                    orbitGoalPosition: new Vector3(7.5f, self.Y, 80f),
+                    targetAimPosition: new Vector3(0f, self.Y, 180f),
+                    desiredRange: 50f,
+                    firePolicy: EinheriFirePolicy.HoldFire);
+                int strafeBlockedTick = -1;
+                EinheriExecutionFeedback strafeFb = default;
+
+                for (int t = 0; t < 120; t++)
+                {
+                    self.X = 0.25f * MathF.Sin(t * 0.5f);
+                    self.Z = 80f;
+                    self.Speed = 1.50f;
+
+                    strafeAdapter.Execute(in lateralStrafe);
+                    Assert.True(MathF.Abs(self.SteerCmd) > 0.25f, $"Expected lateral VTOL |SteerCmd| > 0.25, got {self.SteerCmd:F2}.");
+                    Assert.True(MathF.Abs(self.ThrottleCmd) <= 0.25f, $"Expected lateral VTOL |ThrottleCmd| <= 0.25, got {self.ThrottleCmd:F2}.");
+                    EinheriExecutionFeedback fb = strafeAdapter.Observe().LastFeedback;
+                    if (fb.Status == EinheriIntentStatus.Blocked)
+                    {
+                        strafeBlockedTick = t;
+                        strafeFb = fb;
+                        break;
+                    }
+                    session.Step();
+                }
+
+                Assert.InRange(strafeBlockedTick, 0, 119);
+                Assert.Equal(EinheriFailureReason.Obstructed, strafeFb.FailureReason);
+            }
+        }
     }
 }
