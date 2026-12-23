@@ -33,22 +33,23 @@ public partial class Main : Node3D
     private const ulong ContenderStableIdBase = TargetStableIds.ContenderBase;
     internal const int DefaultNetPort = 3076;
 
-    private TerrainRenderer _terrain = null!;
-    private WorldCityRenderer _worldCity = null!;
-    private SionTileOccluderRenderer _sionOccluders = null!;
-    private FortressBreachRenderer _fortressBreach = null!;
-    private StreetRenderer _streets = null!;
-    private SionWaterRenderer _sionWater = null!;
-    private FoliageRenderer _foliage = null!;
-    private WorldPropRenderer _props = null!;
-    private GroundCoverRenderer _groundCover = null!;
-    private ArenaRenderer _arena = null!;
+    private readonly WorldRenderRig _rig = new();
+    private TerrainRenderer _terrain => _rig.Terrain;
+    private WorldCityRenderer _worldCity => _rig.WorldCity;
+    private SionTileOccluderRenderer _sionOccluders => _rig.SionOccluders;
+    private FortressBreachRenderer _fortressBreach => _rig.FortressBreach;
+    private StreetRenderer _streets => _rig.Streets;
+    private SionWaterRenderer _sionWater => _rig.SionWater;
+    private FoliageRenderer _foliage => _rig.Foliage;
+    private WorldPropRenderer _props => _rig.Props;
+    private GroundCoverRenderer _groundCover => _rig.GroundCover;
+    private ArenaRenderer _arena => _rig.Arena;
     private ArenaAudioSystem _audio = null!;
-    private GpuWeatherPrecipitation _precip = null!;
-    private Camera3D _camera = null!;
+    private GpuWeatherPrecipitation _precip => _rig.Precipitation;
+    private Camera3D _camera => _rig.Camera;
     private ThingUiLayer _thingUi = null!;
     private Hud _hud = null!;
-    private AtmosphereSystem _atmosphere = null!;
+    private AtmosphereSystem _atmosphere => _rig.Atmosphere;
     private MainMenu _mainMenu = null!;
     private CosmeticPreviewRig _cosmeticPreview = null!;
     private SettingsOverlay _settingsOverlay = null!;
@@ -95,8 +96,6 @@ public partial class Main : Node3D
     private Action<Exception>? _pendingTransitionOnError;
     private long _pendingTransitionStartTick;
     private string _pendingTransitionLabel = string.Empty;
-    private bool _hasBoundMapKind;
-    private ArenaMapKind _lastBoundMapKind = ArenaMapKind.Sion;
     private int _vehiclePreloadCursor;
     private int _backdropWarmStep;
     private float _splashFadeRemaining;
@@ -215,8 +214,6 @@ public partial class Main : Node3D
     private readonly List<double> _tourCpuMs = new();
     private int? _tourQuitCode;
     private bool HasTourRun => _tourPoses.Count > 0;
-    private SionHeroCliffMesh? _heroCliffMesh;
-    private string? _heroCliffLoadedDir;
     private int _perfWaitConnectFrames;
     private int _perfPhysicsTicks;
     private long _perfLastFrameTick;
@@ -246,25 +243,26 @@ public partial class Main : Node3D
     public IClientArenaSession Session => _session ?? throw new InvalidOperationException($"No active IClientArenaSession ({Failure ?? "uninitialized"})");
     public bool HasActiveSession => _session is not null;
     public ClientScreenMode ScreenMode => _screenMode;
-    public TerrainRenderer Terrain => _terrain;
-    public WorldCityRenderer WorldCity => _worldCity;
-    public SionTileOccluderRenderer SionOccluders => _sionOccluders;
-    public FortressBreachRenderer FortressBreach => _fortressBreach;
-    public StreetRenderer Streets => _streets;
-    public SionWaterRenderer SionWater => _sionWater;
-    public FoliageRenderer Foliage => _foliage;
-    public WorldPropRenderer Props => _props;
-    public GroundCoverRenderer GroundCover => _groundCover;
-    public ArenaRenderer Arena => _arena;
+    public WorldRenderRig RenderRig => _rig;
+    public TerrainRenderer Terrain => _rig.Terrain;
+    public WorldCityRenderer WorldCity => _rig.WorldCity;
+    public SionTileOccluderRenderer SionOccluders => _rig.SionOccluders;
+    public FortressBreachRenderer FortressBreach => _rig.FortressBreach;
+    public StreetRenderer Streets => _rig.Streets;
+    public SionWaterRenderer SionWater => _rig.SionWater;
+    public FoliageRenderer Foliage => _rig.Foliage;
+    public WorldPropRenderer Props => _rig.Props;
+    public GroundCoverRenderer GroundCover => _rig.GroundCover;
+    public ArenaRenderer Arena => _rig.Arena;
     public ArenaAudioSystem Audio => _audio;
-    public GpuWeatherPrecipitation Precipitation => _precip;
+    public GpuWeatherPrecipitation Precipitation => _rig.Precipitation;
     public WalkerFootstepTracker Footsteps => _footsteps;
     public CameraJuiceState CameraJuice => _camJuice;
     public KillShotCamController KillShotCam => _killShotCam;
-    public Camera3D Camera => _camera;
+    public Camera3D Camera => _rig.Camera;
     public Hud Hud => _hud;
     public ThingUiLayer ThingUi => _thingUi;
-    public AtmosphereSystem Atmosphere => _atmosphere;
+    public AtmosphereSystem Atmosphere => _rig.Atmosphere;
     public MainMenu MainMenuOverlay => _mainMenu;
     public CosmeticPreviewRig CosmeticPreview => _cosmeticPreview;
     public SettingsOverlay SettingsOverlay => _settingsOverlay;
@@ -611,58 +609,7 @@ public partial class Main : Node3D
     private void MountCoreAndWorldRenderers(bool preloadVehicles)
     {
         Node worldParent = WorldParent;
-
-        _atmosphere = new AtmosphereSystem { Name = "AtmosphereSystem" };
-        worldParent.AddChild(_atmosphere);
-        _atmosphere.EnsureInitialized();
-        _atmosphere.ApplyGraphicsSettings(_graphicsSettings);
-
-        _terrain = new TerrainRenderer { Name = "Terrain" };
-        worldParent.AddChild(_terrain);
-        _terrain.ApplyGraphicsSettings(_graphicsSettings);
-
-        _worldCity = new WorldCityRenderer { Name = "WorldCity" };
-        worldParent.AddChild(_worldCity);
-        _worldCity.ApplyGraphicsSettings(_graphicsSettings);
-
-        _sionOccluders = new SionTileOccluderRenderer { Name = "SionOccluders" };
-        worldParent.AddChild(_sionOccluders);
-        _sionOccluders.ApplyGraphicsSettings(_graphicsSettings);
-
-        _fortressBreach = new FortressBreachRenderer { Name = "FortressBreach" };
-        worldParent.AddChild(_fortressBreach);
-        _worldCity.BindFortressBreachRenderer(_fortressBreach);
-
-        _streets = new StreetRenderer { Name = "Streets" };
-        worldParent.AddChild(_streets);
-
-        _sionWater = new SionWaterRenderer { Name = "SionWater" };
-        worldParent.AddChild(_sionWater);
-
-        _foliage = new FoliageRenderer { Name = "Foliage" };
-        worldParent.AddChild(_foliage);
-        _foliage.ApplyGraphicsSettings(_graphicsSettings);
-        _atmosphere.BindFoliageRenderer(_foliage);
-
-        _props = new WorldPropRenderer { Name = "WorldProps" };
-        worldParent.AddChild(_props);
-        _props.ApplyGraphicsSettings(_graphicsSettings);
-
-        _groundCover = new GroundCoverRenderer { Name = "GroundCover" };
-        _groundCover.BindEffect(_atmosphere.GroundCoverEffect);
-        _groundCover.ApplyQualityTier((int)_graphicsSettings.TerrainQuality);
-        worldParent.AddChild(_groundCover);
-
-        _arena = new ArenaRenderer { Name = "Arena" };
-        worldParent.AddChild(_arena);
-        _arena.ApplyGraphicsSettings(_graphicsSettings);
-        if (preloadVehicles)
-        {
-            _arena.AssetCache.PreloadAll();
-        }
-        _arena.BindFoliageRenderer(_foliage);
-        _arena.BindWorldCityRenderer(_worldCity);
-        _atmosphere.BindEmitterPool(_arena.Volumetrics);
+        _rig.Mount(worldParent, _graphicsSettings, preloadVehicles);
 
         _audio = new ArenaAudioSystem { Name = "ArenaAudio" };
         if (IsAutomatedRun && !HasCmdlineFlag("--enable-audio"))
@@ -674,37 +621,21 @@ public partial class Main : Node3D
             }
         }
         worldParent.AddChild(_audio);
-        _arena.BindWorldPropRenderer(_props);
-        _arena.BindAudioSystem(_audio);
-        _arena.BindCameraJuice(_camJuice, () =>
+        _rig.Arena.BindAudioSystem(_audio);
+        _rig.Arena.BindCameraJuice(_camJuice, () =>
         {
             if (_session is not null)
             {
                 var c = _session.LocalContender;
                 return new System.Numerics.Vector3(c.X, c.Y, c.Z);
             }
-            if (_camera is not null && _camera.IsInsideTree())
+            if (_rig.Camera is not null && _rig.Camera.IsInsideTree())
             {
-                var p = _camera.GlobalPosition;
+                var p = _rig.Camera.GlobalPosition;
                 return new System.Numerics.Vector3(p.X, p.Y, p.Z);
             }
             return System.Numerics.Vector3.Zero;
         });
-
-        _precip = new GpuWeatherPrecipitation { Name = "GpuWeatherPrecipitation" };
-        worldParent.AddChild(_precip);
-        _precip.ApplyGraphicsSettings(_graphicsSettings);
-
-        _camera = new Camera3D
-        {
-            Name = "ShoulderCamera",
-            PhysicsInterpolationMode = PhysicsInterpolationModeEnum.Off,
-            Current = true,
-            Fov = 58f,
-            Near = 0.55f,
-            Far = 42000f
-        };
-        worldParent.AddChild(_camera);
     }
 
     private void MountUiAndArenaNodes()
@@ -1719,29 +1650,7 @@ public partial class Main : Node3D
     {
         _camera.GlobalPosition = _showcaseCamPos;
         _camera.LookAt(_showcaseLookPt, Vector3.Up);
-        _terrain.UpdateTileLod(_camera.GlobalPosition);
-        _terrain.Sync(state.Terrain, state.SionMap);
-        _arena.Sync(local, _elapsedSeconds, 1f / 60f, 1f);
-        if (_mapKind == ArenaMapKind.Sion && state.SionMap is not null)
-        {
-            _worldCity.SetDemContext(_terrain.SionDemTex, _terrain.SionDemMinY, _terrain.SionDemScaleSpan, _terrain.SionDemGridRes, _terrain.MapSizeMeters);
-            _worldCity.FlushPendingTilesSync(state, _camera.GlobalPosition);
-            _sionOccluders.Sync(state, _camera.GlobalPosition);
-            _fortressBreach.Sync(state, 0f);
-            _streets.FlushVisibleTilesSync(state, _terrain, _camera.GlobalPosition);
-            _sionWater.Sync(state, _camera.GlobalPosition);
-            _foliage.Sync(state, _camera.GlobalPosition);
-            _props.Sync(state, _camera.GlobalPosition);
-            SyncHeroCliffEffect(state.SionMap);
-            _groundCover.Sync(_terrain, state.SionMap, _atmosphere, _camera.GlobalPosition, _elapsedSeconds);
-        }
-        else
-        {
-            _sionOccluders.Unload();
-            _sionWater.HideWater();
-            SyncHeroCliffEffect(null);
-            _groundCover.Sync(_terrain, null, _atmosphere, _camera.GlobalPosition, _elapsedSeconds);
-        }
+        _rig.SyncFrame(local, _elapsedSeconds, 1f / 60f, 1f, flushTilesSync: true, syncArena: true, syncPrecipitation: false);
     }
 
     private bool InitializeTourConfig(string? cliMapTour, string? cliGeotagPose, string? cliTourOut)
@@ -2325,8 +2234,7 @@ public partial class Main : Node3D
         UpdateLobbyOrMenuOrbitCamera(ArenaMapKind.Sion, _menuSionTerrain);
         _terrain.UpdateTileLod(_camera.GlobalPosition);
         _terrain.Sync(_menuSionTerrain, _menuSionData);
-        _lastBoundMapKind = ArenaMapKind.Sion;
-        _hasBoundMapKind = true;
+        _rig.MarkBoundMapKind(ArenaMapKind.Sion);
         _worldCity.SetDemContext(_terrain.SionDemTex, _terrain.SionDemMinY, _terrain.SionDemScaleSpan, _terrain.SionDemGridRes, _terrain.MapSizeMeters);
     }
 
@@ -2354,72 +2262,8 @@ public partial class Main : Node3D
         _groundCover.Sync(_terrain, _menuSionData, _atmosphere, _camera.GlobalPosition, _elapsedSeconds);
     }
 
-    private void SyncHeroCliffEffect(SionMapData? sionMap)
-    {
-        var hcFx = _atmosphere?.HeroCliffEffect;
-        if (hcFx is null)
-        {
-            _terrain?.SetHeroCliffActive(false);
-            return;
-        }
-
-        if (sionMap is null)
-        {
-            hcFx.SetActive(false);
-            _terrain?.SetHeroCliffActive(false);
-            return;
-        }
-
-        if (!string.Equals(_heroCliffLoadedDir, sionMap.DirectoryPath, StringComparison.OrdinalIgnoreCase))
-        {
-            _heroCliffLoadedDir = sionMap.DirectoryPath;
-            string rclfPath = System.IO.Path.Combine(sionMap.DirectoryPath, "valere_tourbillon_cliffs.rclf");
-            _heroCliffMesh = SionHeroCliffMesh.TryLoad(rclfPath, out SionHeroCliffMesh? loaded) ? loaded : null;
-            if (_heroCliffMesh is null)
-            {
-                GD.PrintErr($"HeroCliffTessCompositorEffect: could not load '{rclfPath}', keeping TerrainRenderer fallback.");
-            }
-        }
-
-        if (_heroCliffMesh is null)
-        {
-            hcFx.SetActive(false);
-            _terrain?.SetHeroCliffActive(false);
-            return;
-        }
-
-        AtmosphereLutBaker.BakedAtmosphere? baked = _atmosphere.CurrentBaked;
-        WeatherState weather = _atmosphere.CurrentVisualWeather;
-        Vector4 weatherSurface = new(
-            weather.SurfaceWetness,
-            weather.SnowCover,
-            weather.GetSnowLineWorldY(),
-            _elapsedSeconds);
-
-        hcFx.SetQualityTier((int)_graphicsSettings.TerrainQuality);
-        hcFx.UpdateSnapshot(snap =>
-        {
-            snap.Active = true;
-            snap.IsSion = true;
-            snap.ElapsedTime = _elapsedSeconds;
-            snap.QualityTier = (int)_graphicsSettings.TerrainQuality;
-            snap.CliffMesh = _heroCliffMesh;
-            snap.PbrAssets = _terrain.PbrAssets;
-            snap.SkyViewTex = baked?.SkyViewTexture;
-            snap.SurfaceTex = _terrain.SionSurfaceTex;
-            snap.BaseMaskTex = _terrain.SionMaskTex;
-            snap.SunDir = _atmosphere.LiveSunDirection;
-            snap.SunEnergy = _atmosphere.LiveSunEnergy;
-            snap.SunColor = _atmosphere.LiveSunColor;
-            snap.HorizonElevRad = baked?.HorizonElevationRad ?? -0.0124f;
-            snap.SkyExposure = _atmosphere.LiveSkyExposure;
-            snap.NightFactor = _atmosphere.NightFactor;
-            snap.WeatherSurface = weatherSurface;
-            snap.MapSizeMeters = _terrain.MapSizeMeters;
-        });
-
-        _terrain.SetHeroCliffActive(hcFx.CanRenderThisFrame(GetViewport()));
-    }
+    private void SyncHeroCliffEffect(SionMapData? sionMap) =>
+        _rig.SyncHeroCliffEffect(sionMap, _rig.WorldViewport, _graphicsSettings, _elapsedSeconds);
 
     private void EnsureMenuSionBackdrop()
     {
@@ -3357,21 +3201,6 @@ public partial class Main : Node3D
         }
         SyncPausePresentationState();
 
-        _camera.Near = 0.55f;
-        _camera.Far = 42000f;
-        bool mapKindChanged = !_hasBoundMapKind || _lastBoundMapKind != _mapKind;
-        if (!_atmosphere.HasAppliedMap || _atmosphere.CurrentMapKind != _mapKind)
-        {
-            _atmosphere.ApplyMap(_mapKind);
-        }
-        if (!_atmosphere.MatchesVisualWeather(state.Weather))
-        {
-            _atmosphere.SnapWeather(state.Weather);
-        }
-        _atmosphere.RebuildSkyVisibility(_mapKind, state.Terrain, state.SionMap?.CityCatalog, state.SionCity, state.ArenaCoverBoxes);
-        _arena.SetAtmosphereLighting(_atmosphere.NightFactor, _atmosphere.CurrentVisualWeather);
-        _precip.ResetShelterMask();
-
         bool inLobby = _screenMode == ClientScreenMode.Lobby || state.Phase == MatchPhase.Lobby;
 
         if (!inLobby)
@@ -3391,62 +3220,7 @@ public partial class Main : Node3D
             UpdateLobbyOrMenuOrbitCamera(_mapKind, state.Terrain);
         }
 
-        _arena.Visible = !inLobby;
-        _terrain.Visible = true;
-        if (mapKindChanged || (_mapKind == ArenaMapKind.Sion && !_terrain.IsSameSionMapBound(state.SionMap)))
-        {
-            _terrain.InvalidateAll();
-        }
-        _terrain.UpdateTileLod(_camera.GlobalPosition);
-        _terrain.Sync(state.Terrain, state.SionMap);
-        _lastBoundMapKind = _mapKind;
-        _hasBoundMapKind = true;
-
-        if (_mapKind == ArenaMapKind.Sion && state.SionMap is not null)
-        {
-            _worldCity.Visible = true;
-            _fortressBreach.ClearVisuals(force: true);
-            _worldCity.SetDemContext(_terrain.SionDemTex, _terrain.SionDemMinY, _terrain.SionDemScaleSpan, _terrain.SionDemGridRes, _terrain.MapSizeMeters);
-            if (!inLobby)
-            {
-                _arena.Sync(_session, _elapsedSeconds, 0f, 1f);
-            }
-            if (_showcaseConfigured)
-            {
-                _worldCity.FlushPendingTilesSync(state, _camera.GlobalPosition);
-                _sionOccluders.Sync(state, _camera.GlobalPosition);
-                _fortressBreach.Sync(state, 0f);
-                _streets.FlushVisibleTilesSync(state, _terrain, _camera.GlobalPosition);
-            }
-            else
-            {
-                _worldCity.Sync(state, _camera.GlobalPosition);
-                _sionOccluders.Sync(state, _camera.GlobalPosition);
-                _fortressBreach.Sync(state, 0f);
-                _streets.Sync(state, _terrain, _camera.GlobalPosition);
-            }
-            _foliage.Sync(state, _camera.GlobalPosition);
-            _props.Sync(state, _camera.GlobalPosition);
-            _sionWater.Sync(state, _camera.GlobalPosition);
-            SyncHeroCliffEffect(state.SionMap);
-            _groundCover.Sync(_terrain, state.SionMap, _atmosphere, _camera.GlobalPosition, _elapsedSeconds);
-        }
-        else
-        {
-            _worldCity.Visible = false;
-            _sionOccluders.Unload();
-            _fortressBreach.ClearVisuals(force: true);
-            _streets.Visible = false;
-            _sionWater.HideWater();
-            _foliage.Visible = false;
-            _props.Visible = false;
-            if (!inLobby)
-            {
-                _arena.Sync(_session, _elapsedSeconds, 0f, 1f);
-            }
-            SyncHeroCliffEffect(null);
-            _groundCover.Sync(_terrain, null, _atmosphere, _camera.GlobalPosition, _elapsedSeconds);
-        }
+        _rig.BindSession(_session, _elapsedSeconds, inLobby, flushTilesSync: _showcaseConfigured);
 
         if (!inLobby)
         {
@@ -3740,15 +3514,7 @@ public partial class Main : Node3D
 
     private void OnGraphicsSettingsChanged(GraphicsSettings settings)
     {
-        _atmosphere?.ApplyGraphicsSettings(settings);
-        _terrain?.ApplyGraphicsSettings(settings);
-        _worldCity?.ApplyGraphicsSettings(settings);
-        _sionOccluders?.ApplyGraphicsSettings(settings);
-        _foliage?.ApplyGraphicsSettings(settings);
-        _props?.ApplyGraphicsSettings(settings);
-        _groundCover?.ApplyQualityTier((int)settings.TerrainQuality);
-        _arena?.ApplyGraphicsSettings(settings);
-        _precip?.ApplyGraphicsSettings(settings);
+        _rig.ApplyGraphicsSettings(settings);
         _settingsOverlay?.SetGraphicsValues(
             settings.VfxResolution,
             settings.VolumetricSamples,
@@ -4213,31 +3979,9 @@ public partial class Main : Node3D
         {
             return;
         }
-        var state = _session.ViewState;
         DrainAndFanSimEvents(0f, alpha);
         UpdateCamera(0f, alpha);
-        _terrain.UpdateTileLod(_camera.GlobalPosition);
-        _terrain.Sync(state.Terrain, state.SionMap);
-        _arena.Sync(_session, _elapsedSeconds, 0f, alpha);
-        if (_mapKind == ArenaMapKind.Sion && state.SionMap is not null)
-        {
-            _atmosphere.SyncSkyVisibility(state);
-            _worldCity.SetDemContext(_terrain.SionDemTex, _terrain.SionDemMinY, _terrain.SionDemScaleSpan, _terrain.SionDemGridRes, _terrain.MapSizeMeters);
-            _worldCity.FlushPendingTilesSync(state, _camera.GlobalPosition);
-            _sionOccluders.Sync(state, _camera.GlobalPosition);
-            _fortressBreach.Sync(state, 0f);
-            _streets.FlushVisibleTilesSync(state, _terrain, _camera.GlobalPosition);
-            _sionWater.Sync(state, _camera.GlobalPosition);
-            _foliage.Sync(state, _camera.GlobalPosition);
-            _props.Sync(state, _camera.GlobalPosition);
-            SyncHeroCliffEffect(state.SionMap);
-            _groundCover.Sync(_terrain, state.SionMap, _atmosphere, _camera.GlobalPosition, _elapsedSeconds);
-        }
-        else
-        {
-            SyncHeroCliffEffect(null);
-            _groundCover.Sync(_terrain, null, _atmosphere, _camera.GlobalPosition, _elapsedSeconds);
-        }
+        _rig.SyncFrame(_session, _elapsedSeconds, 0f, alpha, flushTilesSync: true, syncArena: true, syncPrecipitation: false);
         _hud.Sync(_session, alpha);
     }
 
@@ -5029,30 +4773,7 @@ public partial class Main : Node3D
             if (!boundThisFrame)
             {
                 UpdateLobbyOrMenuOrbitCamera(_mapKind, _session.ViewState.Terrain);
-                _terrain.UpdateTileLod(_camera.GlobalPosition);
-                _terrain.Sync(_session.ViewState.Terrain, _session.ViewState.SionMap);
-                if (_mapKind == ArenaMapKind.Sion)
-                {
-                    _atmosphere.SyncSkyVisibility(_session.ViewState);
-                    _worldCity.SetDemContext(_terrain.SionDemTex, _terrain.SionDemMinY, _terrain.SionDemScaleSpan, _terrain.SionDemGridRes, _terrain.MapSizeMeters);
-                    _worldCity.Sync(_session.ViewState, _camera.GlobalPosition);
-                    _sionOccluders.Sync(_session.ViewState, _camera.GlobalPosition);
-                    _fortressBreach.Sync(_session.ViewState, 0f);
-                    _streets.Sync(_session.ViewState, _terrain, _camera.GlobalPosition);
-                    _sionWater.Sync(_session.ViewState, _camera.GlobalPosition);
-                    _foliage.Sync(_session.ViewState, _camera.GlobalPosition);
-                    _props.Sync(_session.ViewState, _camera.GlobalPosition);
-                    SyncHeroCliffEffect(_session.ViewState.SionMap);
-                    _groundCover.Sync(_terrain, _session.ViewState.SionMap, _atmosphere, _camera.GlobalPosition, _elapsedSeconds);
-                }
-                else
-                {
-                    _sionOccluders.Unload();
-                    _fortressBreach.ClearVisuals();
-                    _sionWater.HideWater();
-                    SyncHeroCliffEffect(null);
-                    _groundCover.Sync(_terrain, null, _atmosphere, _camera.GlobalPosition, _elapsedSeconds);
-                }
+                _rig.SyncFrame(_session, _elapsedSeconds, 0f, 1f, flushTilesSync: false, syncArena: false, syncPrecipitation: false);
                 _lobbyScreen.Sync(_session);
             }
             return;
@@ -5102,28 +4823,7 @@ public partial class Main : Node3D
                 -_camera.GlobalTransform.Basis.Z,
                 _session.ViewState.SionCity,
                 _atmosphere.NightFactor);
-            if (_mapKind == ArenaMapKind.Sion)
-            {
-                _atmosphere.SyncSkyVisibility(_session.ViewState);
-                _worldCity.SetDemContext(_terrain.SionDemTex, _terrain.SionDemMinY, _terrain.SionDemScaleSpan, _terrain.SionDemGridRes, _terrain.MapSizeMeters);
-                _worldCity.Sync(_session.ViewState, _camera.GlobalPosition);
-                _sionOccluders.Sync(_session.ViewState, _camera.GlobalPosition);
-                _fortressBreach.Sync(_session.ViewState, (float)delta);
-                _streets.Sync(_session.ViewState, _terrain, _camera.GlobalPosition);
-                _sionWater.Sync(_session.ViewState, _camera.GlobalPosition);
-                _foliage.Sync(_session.ViewState, _camera.GlobalPosition);
-                _props.Sync(_session.ViewState, _camera.GlobalPosition);
-                SyncHeroCliffEffect(_session.ViewState.SionMap);
-                _groundCover.Sync(_terrain, _session.ViewState.SionMap, _atmosphere, _camera.GlobalPosition, _elapsedSeconds);
-            }
-            else
-            {
-                _sionOccluders.Unload();
-                _fortressBreach.ClearVisuals();
-                _sionWater.HideWater();
-                SyncHeroCliffEffect(null);
-                _groundCover.Sync(_terrain, null, _atmosphere, _camera.GlobalPosition, _elapsedSeconds);
-            }
+            _rig.SyncWorldEnvironment(_session.ViewState, _elapsedSeconds, (float)delta, flushTilesSync: false);
             long th0 = Stopwatch.GetTimestamp();
             if (!_showcaseConfigured)
             {
@@ -5201,52 +4901,32 @@ public partial class Main : Node3D
                 StepKillShotCam(simRealDt, alpha);
                 UpdateCamera((float)simDelta, alpha);
             }
-            _terrain.UpdateTileLod(_camera.GlobalPosition);
-            _terrain.Sync(_session.ViewState.Terrain, _session.ViewState.SionMap);
-            _precip.UpdateWeather(
-                _atmosphere.CurrentVisualWeather,
-                _camera.GlobalPosition,
-                -_camera.GlobalTransform.Basis.Z,
-                _session.ViewState.SionCity,
-                _atmosphere.NightFactor);
-            _arena.Sync(_session, _elapsedSeconds, (float)simDelta, alpha);
-            if (!soloPaused)
-            {
-                DrainAndFanSimEvents((float)simDelta, alpha);
-                _audio.UpdateFrame(_session, _frameEvents, _frameFootsteps, _camera.GlobalPosition, (float)simDelta, alpha);
-            }
-            else if (_hamrSession?.Phase == HamrSessionPhase.SettlingWindowEnd)
-            {
-                DrainAndFanSimEvents(0f, alpha);
-                _audio.UpdateFrame(_session, _frameEvents, _frameFootsteps, _camera.GlobalPosition, realDt, alpha);
-            }
-            else
-            {
-                _frameEvents.Clear();
-                _audio.UpdateFrame(_session, _frameEvents, _frameFootsteps, _camera.GlobalPosition, realDt, alpha);
-            }
-            if (_mapKind == ArenaMapKind.Sion)
-            {
-                _atmosphere.SyncSkyVisibility(_session.ViewState);
-                _worldCity.SetDemContext(_terrain.SionDemTex, _terrain.SionDemMinY, _terrain.SionDemScaleSpan, _terrain.SionDemGridRes, _terrain.MapSizeMeters);
-                _worldCity.Sync(_session.ViewState, _camera.GlobalPosition);
-                _sionOccluders.Sync(_session.ViewState, _camera.GlobalPosition);
-                _fortressBreach.Sync(_session.ViewState, (float)simDelta);
-                _streets.Sync(_session.ViewState, _terrain, _camera.GlobalPosition);
-                _sionWater.Sync(_session.ViewState, _camera.GlobalPosition);
-                _foliage.Sync(_session.ViewState, _camera.GlobalPosition);
-                _props.Sync(_session.ViewState, _camera.GlobalPosition);
-                SyncHeroCliffEffect(_session.ViewState.SionMap);
-                _groundCover.Sync(_terrain, _session.ViewState.SionMap, _atmosphere, _camera.GlobalPosition, _elapsedSeconds);
-            }
-            else
-            {
-                _sionOccluders.Unload();
-                _fortressBreach.ClearVisuals();
-                _sionWater.HideWater();
-                SyncHeroCliffEffect(null);
-                _groundCover.Sync(_terrain, null, _atmosphere, _camera.GlobalPosition, _elapsedSeconds);
-            }
+            _rig.SyncFrame(
+                _session,
+                _elapsedSeconds,
+                (float)simDelta,
+                alpha,
+                flushTilesSync: false,
+                syncArena: true,
+                syncPrecipitation: true,
+                afterArenaSync: () =>
+                {
+                    if (!soloPaused)
+                    {
+                        DrainAndFanSimEvents((float)simDelta, alpha);
+                        _audio.UpdateFrame(_session, _frameEvents, _frameFootsteps, _camera.GlobalPosition, (float)simDelta, alpha);
+                    }
+                    else if (_hamrSession?.Phase == HamrSessionPhase.SettlingWindowEnd)
+                    {
+                        DrainAndFanSimEvents(0f, alpha);
+                        _audio.UpdateFrame(_session, _frameEvents, _frameFootsteps, _camera.GlobalPosition, realDt, alpha);
+                    }
+                    else
+                    {
+                        _frameEvents.Clear();
+                        _audio.UpdateFrame(_session, _frameEvents, _frameFootsteps, _camera.GlobalPosition, realDt, alpha);
+                    }
+                });
             if (!_showcaseConfigured)
             {
                 var localP = _session.LocalContender;

@@ -51,6 +51,7 @@ public partial class WorldPropRenderer : Node3D
     private int[] _lanternPrecomputedIndices = Array.Empty<int>();
     private byte[] _lanternStates = Array.Empty<byte>();
     private int[] _lanternVisibleSlots = Array.Empty<int>();
+    private SionCuratedPropDestructionState? _boundLanternDestruction;
     private int _syncedLanternRenderVersion = -1;
     private Shader? _flagShader;
     private StandardMaterial3D? _opaqueVertexMat;
@@ -135,15 +136,16 @@ public partial class WorldPropRenderer : Node3D
 
         if (state is null)
         {
-            if (_syncedLanternRenderVersion != -1)
+            if (_syncedLanternRenderVersion != -1 || _boundLanternDestruction is not null)
             {
                 RepairAllStreetLanterns();
                 _syncedLanternRenderVersion = -1;
+                _boundLanternDestruction = null;
             }
             return;
         }
 
-        if (_syncedLanternRenderVersion == state.RenderVersion)
+        if (ReferenceEquals(_boundLanternDestruction, state) && _syncedLanternRenderVersion == state.RenderVersion)
         {
             return;
         }
@@ -184,6 +186,7 @@ public partial class WorldPropRenderer : Node3D
         }
 
         DestroyedStreetLanternCount = destroyed;
+        _boundLanternDestruction = state;
         _syncedLanternRenderVersion = state.RenderVersion;
         if (needsVisibilityRefresh)
         {
@@ -496,6 +499,7 @@ public partial class WorldPropRenderer : Node3D
         _lanternStates = new byte[_lanternPrecomputedIndices.Length];
         _lanternVisibleSlots = new int[_lanternPrecomputedIndices.Length];
         Array.Fill(_lanternVisibleSlots, -1);
+        _boundLanternDestruction = null;
         _syncedLanternRenderVersion = -1;
         DestroyedStreetLanternCount = 0;
         Invalidate();

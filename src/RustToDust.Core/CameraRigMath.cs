@@ -1,7 +1,7 @@
 using System;
 using System.Numerics;
 
-namespace RustToDust.Client;
+namespace RustToDust.Core;
 
 public readonly record struct FollowCameraInput(
     Vector3 ContenderPos,
@@ -52,7 +52,7 @@ public readonly record struct CameraPose(
 
 /// <summary>
 /// Pure-C# follow-camera rig geometry and 1080p perspective projection shared directly by
-/// <see cref="Main"/> and <c>MotionContinuityTests</c>. Zero Godot dependency.
+/// <c>Main</c> and <c>MotionContinuityTests</c>. Zero Godot dependency.
 /// </summary>
 public static class ClientCameraRigMath
 {

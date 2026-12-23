@@ -87,6 +87,7 @@ public partial class FoliageRenderer : Node3D
     private Shader _impostorShader = null!;
 
     private SionTreeCatalog? _boundCatalog;
+    private SionTreeDestructionState? _boundDestruction;
     private PrecomputedTree[] _precomputed = Array.Empty<PrecomputedTree>();
     private int _lastRenderVersion = -1;
     private long _lastVersionOnlyRebuildTicks;
@@ -360,6 +361,7 @@ public partial class FoliageRenderer : Node3D
         }
 
         int curVer = destruction?.RenderVersion ?? 0;
+        bool destructionRefChanged = !ReferenceEquals(_boundDestruction, destruction);
         Vector2 camFwdXz = new(0f, 1f);
         bool useCamCone = false;
         var cam = GetViewport()?.GetCamera3D();
@@ -382,11 +384,11 @@ public partial class FoliageRenderer : Node3D
         bool coneToggled = useCamCone != _lastCamConeActive;
         bool turnedFar = useCamCone && (_lastCamFwdXz.X * camFwdXz.X + _lastCamFwdXz.Y * camFwdXz.Y) < RebuildTurnCosThreshold;
         bool cameraDirty = movedFar || coneToggled || turnedFar;
-        if (!cameraDirty && curVer == _lastRenderVersion)
+        if (!cameraDirty && !destructionRefChanged && curVer == _lastRenderVersion)
         {
             return;
         }
-        if (!cameraDirty && curVer != _lastRenderVersion && destruction is not null)
+        if (!cameraDirty && !destructionRefChanged && curVer != _lastRenderVersion && destruction is not null)
         {
             if (!destruction.HasRecentChangeWithin(_lastRenderVersion, camPos.X, camPos.Z, ImpostorMaxDistanceM))
             {
@@ -411,6 +413,7 @@ public partial class FoliageRenderer : Node3D
         {
             _lastCamFwdXz = camFwdXz;
         }
+        _boundDestruction = destruction;
         _lastRenderVersion = curVer;
         RebuildBuckets(destruction, camPos, useCamCone ? camFwdXz : null);
     }

@@ -45,6 +45,7 @@ public partial class FloodlightRenderer : Node3D
     private readonly SpotLight3D[] _spotPool = new SpotLight3D[MaxPoolSpotlights];
 
     private SionFloodlightCatalog? _boundCatalog;
+    private SionFloodlightDestructionState? _boundDestruction;
     private TerrainQuality _quality = TerrainQuality.High;
     private float _nightFactor;
     private float _overcastDim;
@@ -227,6 +228,7 @@ public partial class FloodlightRenderer : Node3D
         }
         _towers.Clear();
         _boundCatalog = null;
+        _boundDestruction = null;
         _syncedRenderVersion = -1;
         HideAllSpotlights();
         ActiveBeamConeCount = 0;
@@ -249,9 +251,21 @@ public partial class FloodlightRenderer : Node3D
         }
 
         Visible = true;
+        bool destructionRefChanged = !ReferenceEquals(_boundDestruction, floodlights);
         if (!ReferenceEquals(_boundCatalog, floodlights.Catalog))
         {
-            RebuildTowers(floodlights);
+            if (MatchesBoundCatalogLayout(floodlights.Catalog))
+            {
+                _boundCatalog = floodlights.Catalog;
+                _boundDestruction = floodlights;
+                _syncedRenderVersion = -1;
+                destructionRefChanged = true;
+            }
+            else
+            {
+                RebuildTowers(floodlights);
+                destructionRefChanged = false;
+            }
         }
 
         float activation = ComputeActivation(_nightFactor, _stormDarkness);
@@ -271,9 +285,10 @@ public partial class FloodlightRenderer : Node3D
             _litGlassMat.EmissionEnergyMultiplier = 4.6f * activation;
         }
 
-        bool stateDirty = _syncedRenderVersion != floodlights.RenderVersion;
+        bool stateDirty = destructionRefChanged || _syncedRenderVersion != floodlights.RenderVersion;
         if (stateDirty)
         {
+            _boundDestruction = floodlights;
             _syncedRenderVersion = floodlights.RenderVersion;
         }
 
@@ -289,7 +304,24 @@ public partial class FloodlightRenderer : Node3D
             var tv = _towers[i];
             FloodlightState curState = floodlights.GetState(tv.TowerId);
 
-            if (curState != tv.LastState)
+            if (destructionRefChanged)
+            {
+                tv.AnimatingCollapse = false;
+                tv.LastState = curState;
+                if (curState == FloodlightState.Collapsed)
+                {
+                    tv.CollapseYaw = floodlights.GetCollapseYaw(tv.TowerId);
+                    tv.CollapseAnimTime = CollapseDurationSec + 1.0f;
+                    ApplyCollapsePose(tv, tv.CollapseAnimTime);
+                }
+                else
+                {
+                    tv.CollapseAnimTime = 0f;
+                    tv.HingePivot.Quaternion = Quaternion.Identity;
+                }
+                ApplyLampGlassMaterial(tv, activation);
+            }
+            else if (curState != tv.LastState)
             {
                 if (curState == FloodlightState.Collapsed && tv.LastState != FloodlightState.Collapsed)
                 {
@@ -386,10 +418,36 @@ public partial class FloodlightRenderer : Node3D
         ActiveShadowSpotlightCount = activeShadows;
     }
 
+    private bool MatchesBoundCatalogLayout(SionFloodlightCatalog catalog)
+    {
+        if (_boundCatalog is null || _towers.Count != catalog.Towers.Count)
+        {
+            return false;
+        }
+        var towers = catalog.Towers;
+        for (int i = 0; i < towers.Count; i++)
+        {
+            var a = _towers[i].Placement;
+            var b = towers[i];
+            if (a.TowerId != b.TowerId ||
+                MathF.Abs(a.X - b.X) > 1e-3f ||
+                MathF.Abs(a.GroundY - b.GroundY) > 1e-3f ||
+                MathF.Abs(a.Z - b.Z) > 1e-3f ||
+                MathF.Abs(a.HeightM - b.HeightM) > 1e-3f ||
+                MathF.Abs(a.HingeY - b.HingeY) > 1e-3f ||
+                MathF.Abs(a.AimYaw - b.AimYaw) > 1e-3f)
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
     private void RebuildTowers(SionFloodlightDestructionState floodlights)
     {
         Clear();
         _boundCatalog = floodlights.Catalog;
+        _boundDestruction = floodlights;
         _syncedRenderVersion = floodlights.RenderVersion;
 
         var placements = floodlights.Catalog.Towers;

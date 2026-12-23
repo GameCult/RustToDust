@@ -29,6 +29,7 @@ public sealed class SkyVisibilityGrid
     private readonly int[] _syncedTileColVersions = new int[SionCityCatalog.TileCount];
     private readonly bool[] _dirtyTileQueued = new bool[SionCityCatalog.TileCount];
     private readonly Queue<int> _dirtyTileQueue = new();
+    private SionCityDestructionState? _boundDestruction;
 
     public ArenaMapKind MapKind { get; private set; } = ArenaMapKind.Sion;
     public int GridRes { get; private set; } = SionGridRes;
@@ -99,6 +100,7 @@ public sealed class SkyVisibilityGrid
                 RasterizeSionTileBuildingsOnly(tx, tz, cityCatalog, destruction);
             });
 
+            _boundDestruction = destruction;
             if (destruction is not null)
             {
                 Array.Copy(destruction.TileColVersions, _syncedTileColVersions, SionCityCatalog.TileCount);
@@ -112,6 +114,7 @@ public sealed class SkyVisibilityGrid
         }
         else
         {
+            _boundDestruction = null;
             Array.Clear(_syncedTileColVersions);
             LastColVersion = 0;
             if (arenaCoverBoxes is not null)
@@ -127,7 +130,8 @@ public sealed class SkyVisibilityGrid
         {
             return false;
         }
-        if (destruction.ColVersion == LastColVersion)
+        bool destructionRefChanged = !ReferenceEquals(_boundDestruction, destruction);
+        if (!destructionRefChanged && destruction.ColVersion == LastColVersion)
         {
             return _dirtyTileQueue.Count > 0;
         }
@@ -136,7 +140,12 @@ public sealed class SkyVisibilityGrid
         for (int tileIdx = 0; tileIdx < SionCityCatalog.TileCount; tileIdx++)
         {
             int live = liveVersions[tileIdx];
-            if (live == _syncedTileColVersions[tileIdx])
+            int prev = _syncedTileColVersions[tileIdx];
+            if (!destructionRefChanged && live == prev)
+            {
+                continue;
+            }
+            if (destructionRefChanged && live == 0 && prev == 0)
             {
                 continue;
             }
@@ -165,6 +174,7 @@ public sealed class SkyVisibilityGrid
             }
         }
 
+        _boundDestruction = destruction;
         LastColVersion = destruction.ColVersion;
         return _dirtyTileQueue.Count > 0;
     }
