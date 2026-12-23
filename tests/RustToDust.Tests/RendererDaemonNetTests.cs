@@ -326,5 +326,39 @@ namespace RustToDust.Tests
             Assert.False(nanHit.Hit);
             Assert.False(infHit.Hit);
         }
+
+        [Fact]
+        public void RenderBatchRequest_TryValidate_RejectsOversizedRawRgb24Batch()
+        {
+            var dummySnap = new RenderMatchSnapshotDto { Kind = RenderSnapshotKind.Delta, SnapshotSeq = 1, MatchGeneration = 1 };
+
+            // 3x 1920x1080x3 = 18,662,400 bytes > (16 MiB - 64 KiB) -> must fail validation.
+            var oversizedReq = new RenderBatchRequest
+            {
+                StreamId = StreamId.NewRandom().Value,
+                Snapshot = dummySnap,
+                Cameras = new List<RenderCameraSpec>
+                {
+                    RenderCameraSpec.Chase(0, 0),
+                    RenderCameraSpec.Chase(1, 1),
+                    RenderCameraSpec.Chase(2, 2)
+                },
+                Output = new RenderOutputSpec { Width = 1920, Height = 1080, Format = RenderOutputFormat.RawRgb24 }
+            };
+            Assert.False(oversizedReq.TryValidate(out string? err));
+            Assert.NotNull(err);
+            Assert.Contains("RawRgb24", err, StringComparison.Ordinal);
+
+            // 1x 1920x1080x3 = 6,220,800 bytes <= budget -> valid.
+            var validReq = new RenderBatchRequest
+            {
+                StreamId = StreamId.NewRandom().Value,
+                Snapshot = dummySnap,
+                Cameras = new List<RenderCameraSpec> { RenderCameraSpec.Chase(0, 0) },
+                Output = new RenderOutputSpec { Width = 1920, Height = 1080, Format = RenderOutputFormat.RawRgb24 }
+            };
+            Assert.True(validReq.TryValidate(out string? okErr));
+            Assert.Null(okErr);
+        }
     }
 }

@@ -36,6 +36,7 @@ public partial class Main : Node3D
     internal const int DefaultNetPort = 3076;
 
     private readonly WorldRenderRig _rig = new();
+    private bool _rendererDaemonMode;
     private RendererDaemonHost? _rendererDaemonHost;
     private TerrainRenderer _terrain => _rig.Terrain;
     private WorldCityRenderer _worldCity => _rig.WorldCity;
@@ -3340,6 +3341,10 @@ public partial class Main : Node3D
 
     public override void _Notification(int what)
     {
+        if (_rendererDaemonMode)
+        {
+            return;
+        }
         if (what == NotificationApplicationFocusOut || what == NotificationWMWindowFocusOut)
         {
             _hud?.CancelDrag(clearFireSuppression: true);
@@ -3956,6 +3961,12 @@ public partial class Main : Node3D
 
     private void InitializeRendererDaemonMode()
     {
+        _rendererDaemonMode = true;
+        SetProcess(false);
+        SetPhysicsProcess(false);
+        SetProcessInput(false);
+        SetProcessUnhandledInput(false);
+
         if (DisplayServer.GetName() == "headless")
         {
             const string msg = "[RendererDaemon] Refusing to start with --headless display server (Vulkan GPU SubViewport required).";
@@ -4223,7 +4234,7 @@ public partial class Main : Node3D
 
     public override void _Input(InputEvent @event)
     {
-        if (_bootStage < BootStage.Ready)
+        if (_rendererDaemonMode || _bootStage < BootStage.Ready)
         {
             return;
         }
@@ -4276,7 +4287,7 @@ public partial class Main : Node3D
 
     public override void _UnhandledInput(InputEvent @event)
     {
-        if (_bootStage < BootStage.Ready)
+        if (_rendererDaemonMode || _bootStage < BootStage.Ready)
         {
             return;
         }
@@ -4562,7 +4573,7 @@ public partial class Main : Node3D
 
     public override void _PhysicsProcess(double delta)
     {
-        if (_tourQuitCode.HasValue || _session is null || _transitionStage != TransitionStage.None)
+        if (_rendererDaemonMode || _tourQuitCode.HasValue || _session is null || _transitionStage != TransitionStage.None)
         {
             return;
         }
@@ -4728,7 +4739,7 @@ public partial class Main : Node3D
 
     public override void _Process(double delta)
     {
-        if (_rendererDaemonHost is not null)
+        if (_rendererDaemonMode || _rendererDaemonHost is not null)
         {
             return;
         }

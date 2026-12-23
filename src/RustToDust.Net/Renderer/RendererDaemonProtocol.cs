@@ -335,6 +335,18 @@ namespace RustToDust.Net.Renderer
                 error = outErr;
                 return false;
             }
+            if (Output.Format == RenderOutputFormat.RawRgb24)
+            {
+                long rawBytes = (long)Cameras.Count * Output.Width * Output.Height * 3L;
+                long maxRawBytes = RenderStreamFraming.MaxMessageBytes - 65536L;
+                if (rawBytes > maxRawBytes)
+                {
+                    error =
+                        $"RawRgb24 batch payload ({Cameras.Count}x {Output.Width}x{Output.Height}x3 = {rawBytes} bytes) " +
+                        $"exceeds max framed response budget ({maxRawBytes} bytes). Reduce camera count, resolution, or use Png/Jpeg.";
+                    return false;
+                }
+            }
 
             error = null;
             return true;

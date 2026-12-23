@@ -418,9 +418,9 @@ public partial class RendererDaemonHost : Node
                 byte[] respBytes = RendererDaemonCodec.SerializeResponse(response);
                 await RenderStreamFraming.WriteMessageAsync(stream, msgSeq, respBytes, fin: true, ct).ConfigureAwait(false);
             }
-            catch
+            catch (Exception ex)
             {
-                // Peer disconnected before reading response.
+                GD.PrintErr($"[RendererDaemon] Failed to write RPC response (msgSeq={msgSeq}, status={response.Status}): {ex.Message}");
             }
         }
     }
@@ -627,9 +627,10 @@ public partial class RendererDaemonHost : Node
             {
                 look = pos + new Vector3(0f, 0f, -10f);
             }
-            cam.GlobalPosition = pos;
-            cam.LookAt(look, Vector3.Up);
             Vector3 fwd = (look - pos).Normalized();
+            Vector3 up = Mathf.Abs(fwd.Dot(Vector3.Up)) > 0.999f ? Vector3.Forward : Vector3.Up;
+            cam.GlobalPosition = pos;
+            cam.LookAt(look, up);
             _activeCameraYaw = MathF.Atan2(fwd.X, fwd.Z);
             return new System.Numerics.Vector3(pos.X, pos.Y, pos.Z);
         }
@@ -656,9 +657,10 @@ public partial class RendererDaemonHost : Node
                 CameraDroneRenderSample d = matched.Value;
                 var pos = new Vector3(d.Pos.X, d.Pos.Y, d.Pos.Z);
                 float cp = MathF.Cos(d.Pitch);
-                var fwd = new Vector3(MathF.Sin(d.Yaw) * cp, -MathF.Sin(d.Pitch), MathF.Cos(d.Yaw) * cp);
+                var fwd = new Vector3(MathF.Sin(d.Yaw) * cp, -MathF.Sin(d.Pitch), MathF.Cos(d.Yaw) * cp).Normalized();
+                Vector3 up = Mathf.Abs(fwd.Dot(Vector3.Up)) > 0.999f ? Vector3.Forward : Vector3.Up;
                 cam.GlobalPosition = pos;
-                cam.LookAt(pos + fwd * 25f, Vector3.Up);
+                cam.LookAt(pos + fwd * 25f, up);
                 _activeCameraYaw = d.Yaw;
                 return d.Pos;
             }
