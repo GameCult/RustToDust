@@ -331,7 +331,7 @@ namespace RustToDust.Ymir.Einheri
                 ? Math.Clamp(botObs.Self.CoreHp / botObs.Self.MaxCoreHp, 0f, 1f)
                 : 0f;
             float armorRatio = Math.Clamp(botObs.Self.TotalArmorRatio, 0f, 1f);
-            float heatLoad = Math.Clamp(1f - BotLoadoutHelpers.ComputeThermalHeadroom(botObs.Mounted, botObs.Self.MaxThermalRatio), 0f, 1f);
+            float heatLoad = Math.Clamp(botObs.Self.MaxThermalRatio, 0f, 1f);
             float maxAccel = MathF.Max(4f, selfContender.Grid.ComputeDriveThrust() / MathF.Max(1f, spec.MassKg));
             float turnRate = BotGunneryController.ComputeTurnRate(spec, botObs.Self.LegIntegrity, botObs.Mounted);
             float maxRange = BotBallistics.ComputeEffectiveMaxWeaponRange(botObs.Mounted);
