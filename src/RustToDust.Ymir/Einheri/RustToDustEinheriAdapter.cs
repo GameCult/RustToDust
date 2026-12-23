@@ -1070,8 +1070,13 @@ namespace RustToDust.Ymir.Einheri
 
             bool takingRecentHits = _session.State.Contenders[_slotId].IncomingDamage.TryGetLatestTimestamp(out float lastHitTime) &&
                                     (obs.Match.MatchTime - lastHitTime) <= 2.5f;
+            if (ringMargin < 0f || escapeUrgency > 0.5f || ringGoal)
+            {
+                emergencyThreat = true;
+            }
             bool activeCombatIntent = intent.Kind == TacticalIntentKind.EngageTarget ||
-                                      intent.Kind == TacticalIntentKind.OrbitOrFlank;
+                                      intent.Kind == TacticalIntentKind.OrbitOrFlank ||
+                                      intent.Kind == TacticalIntentKind.AttackStructure;
             bool suppressStationaryNano = emergencyThreat || activeCombatIntent;
             var (holdForRepair, useRepairPatch, useNanokit) = BotLoadoutHelpers.EvaluateStoredRepairIntent(
                 in obs,

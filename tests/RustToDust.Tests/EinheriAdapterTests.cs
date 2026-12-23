@@ -1156,5 +1156,60 @@ namespace RustToDust.Tests
                 self.Y > startY + 8.0f,
                 $"Expected Condor VTOL to climb toward elevated goal (startY={startY:F1}, endY={self.Y:F1}).");
         }
+
+        [Fact]
+        public void StoredNanokit_OutsideSafeRing_DoesNotBrakeToChannel_OnMoveToOrHoldRingObjective()
+        {
+            using var session = new ArenaSession(
+                seed: 7112,
+                ArenaMapKind.Desert,
+                slot0Human: false,
+                skipInitialDrop: true,
+                recordStepEvents: false,
+                enableCameraDrones: false);
+
+            var self = session.State.Contenders[0];
+            IsolateOthers(session, keepA: 0);
+            ClearGroundDrops(session);
+
+            using var adapter = new RustToDustEinheriAdapter(session, 0);
+            var zone = adapter.Observe().Zone;
+
+            // Position slot 0 just outside the safe ring (ringMargin < 0) where escapeUrgency is moderate (< 1.10).
+            float outsideX = zone.SafeCenter.X + zone.SafeRadius + 25f;
+            float outsideZ = zone.SafeCenter.Z;
+            session.SetContenderPose(0, outsideX, outsideZ, yaw: -MathF.PI * 0.5f);
+            self.Grid.ApplyReplicatedCoreHp(self.Grid.MaxCoreHp * 0.45f);
+            self.StoredNanokits = 2;
+            self.StoredRepairPatches = 0;
+
+            // 1. MoveTo a point that is NOT near ring center (so ringGoal would have been false before the fix)
+            var moveInward = TacticalIntent.MoveTo(
+                new Vector3(zone.SafeCenter.X + zone.SafeRadius - 60f, self.Y, outsideZ),
+                speedScale: 1f);
+            for (int t = 0; t < 20; t++)
+            {
+                adapter.Execute(in moveInward);
+                Assert.False(self.BrakeCmd, $"Expected no stationary Nanokit brake outside safe ring during MoveTo on tick {t}.");
+                Assert.NotEqual(FieldRepairKind.InstantCoreKit, self.RepairChannelKind);
+                session.Step();
+            }
+            Assert.Equal((byte)2, self.StoredNanokits);
+
+            // 2. InteractObjective(HoldRingObjectiveHandle) while outside the safe ring must also not brake for Nanokit
+            session.SetContenderPose(0, outsideX, outsideZ, yaw: -MathF.PI * 0.5f);
+            var holdRingIntent = TacticalIntent.InteractObjective(
+                RustToDustEinheriAdapter.HoldRingObjectiveHandle,
+                new Vector3(zone.SafeCenter.X, self.Y, zone.SafeCenter.Z),
+                affordance: RustToDustAffordances.HoldRing);
+            for (int t = 0; t < 20; t++)
+            {
+                adapter.Execute(in holdRingIntent);
+                Assert.False(self.BrakeCmd, $"Expected no stationary Nanokit brake outside safe ring during HoldRing on tick {t}.");
+                Assert.NotEqual(FieldRepairKind.InstantCoreKit, self.RepairChannelKind);
+                session.Step();
+            }
+            Assert.Equal((byte)2, self.StoredNanokits);
+        }
     }
 }
