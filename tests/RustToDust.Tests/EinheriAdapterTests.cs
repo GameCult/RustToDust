@@ -983,5 +983,178 @@ namespace RustToDust.Tests
                 }
             }
         }
+
+        [Fact]
+        public void CarriedRepairKits_SlowPatchAndInstantCoreKit_ActivateAndHealOnSlot0ThroughLocalArenaSession()
+        {
+            using var localSession = new LocalArenaSession(
+                seed: 7109,
+                mapKind: ArenaMapKind.Desert,
+                skipInitialDrop: true);
+
+            ArenaSession session = localSession.Inner;
+            var self = session.State.Contenders[0];
+            IsolateOthers(session, keepA: 0);
+            ClearGroundDrops(session);
+            session.SetContenderPose(0, -15f, 80f, yaw: MathF.PI * 0.5f);
+
+            using var adapter = new RustToDustEinheriAdapter(session, 0);
+            var emptyHumanInput = new PlayerInput(0f, 0f, 0f, 0f, false, false, false);
+
+            // Part A: Carried SlowPatch activates and heals even during a non-repair MoveTo intent
+            // while LocalArenaSession.SubmitLocalInput is called with empty input right after Execute (Main.cs order).
+            self.Grid.ApplyReplicatedCoreHp(self.Grid.MaxCoreHp * 0.50f);
+            float hpBeforePatch = self.Grid.CoreHp;
+            self.StoredRepairPatches = 1;
+            self.StoredNanokits = 0;
+            self.ActiveHoTKind = FieldRepairKind.None;
+            self.ActiveHoTRemainingSec = 0f;
+
+            var moveIntent = TacticalIntent.MoveTo(new Vector3(45f, self.Y, 80f), speedScale: 1f);
+            bool sawPatchHoT = false;
+            for (int t = 0; t < 90; t++)
+            {
+                adapter.Execute(in moveIntent);
+                localSession.SubmitLocalInput(in emptyHumanInput, isPhysicsTick: true);
+                if (self.ActiveHoTKind == FieldRepairKind.SlowPatch && self.ActiveHoTRemainingSec > 0f)
+                {
+                    sawPatchHoT = true;
+                }
+            }
+
+            Assert.Equal((byte)0, self.StoredRepairPatches);
+            Assert.True(sawPatchHoT, "Expected carried FieldRepairKind.SlowPatch to complete its 0.5s channel and start HoT.");
+            Assert.True(self.Grid.CoreHp > hpBeforePatch + 1.0f, $"Expected SlowPatch to heal core HP (before={hpBeforePatch:F1}, after={self.Grid.CoreHp:F1}).");
+
+            // Part B: Carried InstantCoreKit activates and heals out-of-combat even when intent is MoveTo (not RetreatAndRepair).
+            session.SetContenderPose(0, -15f, 80f, yaw: MathF.PI * 0.5f);
+            self.Grid.ApplyReplicatedCoreHp(self.Grid.MaxCoreHp * 0.45f);
+            float hpBeforeNano = self.Grid.CoreHp;
+            self.StoredRepairPatches = 0;
+            self.StoredNanokits = 1;
+            self.ActiveHoTKind = FieldRepairKind.None;
+            self.ActiveHoTRemainingSec = 0f;
+            self.RepairChannelKind = FieldRepairKind.None;
+            self.RepairChannelElapsedSec = 0f;
+
+            bool sawNanoHoT = false;
+            for (int t = 0; t < 200; t++)
+            {
+                adapter.Execute(in moveIntent);
+                localSession.SubmitLocalInput(in emptyHumanInput, isPhysicsTick: true);
+                if (self.ActiveHoTKind == FieldRepairKind.InstantCoreKit && self.ActiveHoTRemainingSec > 0f)
+                {
+                    sawNanoHoT = true;
+                }
+            }
+
+            Assert.Equal((byte)0, self.StoredNanokits);
+            Assert.True(sawNanoHoT, "Expected carried FieldRepairKind.InstantCoreKit to brake, channel 2.0s, and activate HoT.");
+            Assert.True(self.Grid.CoreHp > hpBeforeNano + 1.0f, $"Expected InstantCoreKit to heal core HP (before={hpBeforeNano:F1}, after={self.Grid.CoreHp:F1}).");
+        }
+
+        [Fact]
+        public void LootNearest_NonChassisDropNextToChassisWreck_DoesNotAutoSwapChassis()
+        {
+            using var session = new ArenaSession(
+                seed: 7110,
+                ArenaMapKind.Desert,
+                slot0Human: false,
+                skipInitialDrop: true,
+                recordStepEvents: false,
+                enableCameraDrones: false);
+
+            var self = session.State.Contenders[0];
+            IsolateOthers(session, keepA: 0);
+            ClearGroundDrops(session);
+
+            // Start in Kestrel (light walker)
+            session.SetContenderPose(0, -15f, 80f, yaw: MathF.PI * 0.5f);
+            session.State.SpawnChassisDrop(-15f, 80f, Catalog.Kestrel, isContested: true);
+            Assert.True(session.State.TrySwapNearbyChassis(0));
+            Assert.Equal(Catalog.Kestrel.Id, self.Grid.Spec.Id);
+            ClearGroundDrops(session);
+
+            // Spawn a higher-tier Mule chassis wreck right next to a module drop (mirrors run4c state_0014).
+            ModuleSpec radiatorSpec = Catalog.AllModules.First(m => m.Kind == HardpointKind.Radiator);
+            session.State.SpawnChassisDrop(-13.5f, 80.5f, Catalog.Mule, isContested: false);
+            var moduleDrop = session.State.SpawnModuleDrop(-14.0f, 80.0f, radiatorSpec);
+            ulong moduleHandle = RustToDustEinheriAdapter.DropHandleBase + (uint)moduleDrop.Id;
+
+            using var adapter = new RustToDustEinheriAdapter(session, 0);
+
+            // Part A: Explicit module handle with LootFilter.Any must pick up the module and NEVER fall through to Mule swap.
+            var explicitModuleLoot = TacticalIntent.LootNearest(EinheriLootFilter.Any, preferredHandle: moduleHandle);
+            for (int t = 0; t < 60; t++)
+            {
+                adapter.Execute(in explicitModuleLoot);
+                Assert.False(self.HoldChassisSwapCmd, $"Unexpected HoldChassisSwapCmd while chasing explicit module handle on tick {t}.");
+                session.Step();
+            }
+
+            Assert.True(moduleDrop.PickedUp, "Expected targeted module drop to be picked up.");
+            Assert.Equal(Catalog.Kestrel.Id, self.Grid.Spec.Id);
+
+            // Part B: Unspecified handle with LootFilter.Module next to the Mule wreck must also NEVER trigger chassis swap.
+            var secondModule = session.State.SpawnModuleDrop(-14.0f, 80.5f, radiatorSpec);
+            var filteredModuleLoot = TacticalIntent.LootNearest(EinheriLootFilter.Module);
+            for (int t = 0; t < 60; t++)
+            {
+                adapter.Execute(in filteredModuleLoot);
+                Assert.False(self.HoldChassisSwapCmd, $"Unexpected HoldChassisSwapCmd during LootFilter.Module on tick {t}.");
+                session.Step();
+            }
+
+            Assert.True(secondModule.PickedUp, "Expected second module drop to be picked up.");
+            Assert.Equal(Catalog.Kestrel.Id, self.Grid.Spec.Id);
+        }
+
+        [Fact]
+        public void VtolCondor_NavigatingTowardElevatedGoal_CommandsPositiveVerticalThrottleToClimb()
+        {
+            using var session = new ArenaSession(
+                seed: 7111,
+                ArenaMapKind.Desert,
+                slot0Human: false,
+                skipInitialDrop: true,
+                recordStepEvents: false,
+                enableCameraDrones: false);
+
+            var self = session.State.Contenders[0];
+            IsolateOthers(session, keepA: 0);
+            ClearGroundDrops(session);
+
+            // Swap slot 0 into Condor VTOL and place at low hover altitude (12m AGL) with zero velocity.
+            session.SetContenderPose(0, -15f, 80f, yaw: MathF.PI * 0.5f);
+            session.State.SpawnChassisDrop(-15f, 80f, Catalog.Condor, isContested: true);
+            Assert.True(session.State.TrySwapNearbyChassis(0));
+            Assert.True(self.Grid.Spec.IsVtol);
+            ClearGroundDrops(session);
+
+            session.SetContenderPose(0, -15f, 80f, yaw: MathF.PI * 0.5f, vtolHoverAgl: 12f);
+            float startY = self.Y;
+            float groundH = startY - 12f;
+
+            using var adapter = new RustToDustEinheriAdapter(session, 0);
+
+            // 1. MoveTo an elevated goal (e.g. cliff top at groundH + 65m) must command positive VerticalThrottle even from rest.
+            var elevatedMove = TacticalIntent.MoveTo(new Vector3(40f, groundH + 65f, 80f), speedScale: 1f);
+            adapter.Execute(in elevatedMove);
+            Assert.True(
+                self.VerticalThrottleCmd > 0.5f,
+                $"Expected Condor VTOL to command positive VerticalThrottle toward elevated goal, got {self.VerticalThrottleCmd:F2}.");
+
+            // 2. Stepping physics climbs the Condor significantly above its starting altitude.
+            for (int t = 0; t < 90; t++)
+            {
+                adapter.Execute(in elevatedMove);
+                session.Step();
+                AssertFinitePose(self);
+            }
+
+            Assert.True(
+                self.Y > startY + 8.0f,
+                $"Expected Condor VTOL to climb toward elevated goal (startY={startY:F1}, endY={self.Y:F1}).");
+        }
     }
 }

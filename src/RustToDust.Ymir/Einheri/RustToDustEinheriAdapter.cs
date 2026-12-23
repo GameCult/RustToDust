@@ -465,6 +465,7 @@ namespace RustToDust.Ymir.Einheri
 
             float goalX = selfX;
             float goalZ = selfZ;
+            float? goalY = null;
             bool brakeRequested = false;
             bool slowApproach = float.IsFinite(intent.SpeedScale) && intent.SpeedScale < 0.70f;
             bool ringGoal = false;
@@ -524,6 +525,7 @@ namespace RustToDust.Ymir.Einheri
 
                     goalX = intent.TargetPosition.X;
                     goalZ = intent.TargetPosition.Z;
+                    goalY = intent.TargetPosition.Y;
                     float distToGoal = HorizontalDist(selfX, selfZ, goalX, goalZ);
                     if (distToGoal <= 2.5f)
                     {
@@ -602,11 +604,13 @@ namespace RustToDust.Ymir.Einheri
                         {
                             goalX = explicitMove.X;
                             goalZ = explicitMove.Z;
+                            goalY = explicitMove.Y;
                             RingRisk.ClampDriftGoal(in obs, ref goalX, ref goalZ);
                         }
                         else if (intent.Kind == TacticalIntentKind.OrbitOrFlank)
                         {
                             (goalX, goalZ, _) = BotTacticalQueries.ComputeFlankApproachPoint(in obs, foe, desiredRange, _flankSideSign);
+                            goalY = foe.Position.Y;
                             RingRisk.ClampDriftGoal(in obs, ref goalX, ref goalZ);
                         }
                         else
@@ -715,13 +719,23 @@ namespace RustToDust.Ymir.Einheri
                     {
                         goalX = drop.X;
                         goalZ = drop.Z;
+                        goalY = drop.Y;
                         chasedDropId = drop.DropId;
                         slowApproach = true;
                         if (dropDist <= 7.0f)
                         {
                             if (drop.Chassis is not null)
                             {
-                                if (IsValidChassisUpgrade(in obs, in drop, _loadoutPref))
+                                bool explicitTargetIsThisDrop = intent.TargetHandle == DropHandleBase + (uint)drop.DropId;
+                                bool explicitChassisFilter =
+                                    intent.LootFilter != EinheriLootFilter.Any &&
+                                    intent.LootFilter != EinheriLootFilter.None &&
+                                    (intent.LootFilter & EinheriLootFilter.ChassisOrHull) != 0;
+                                bool untargetedAnyChassis =
+                                    intent.TargetHandle == 0 &&
+                                    (intent.LootFilter == EinheriLootFilter.Any || intent.LootFilter == EinheriLootFilter.None);
+                                if ((explicitTargetIsThisDrop || explicitChassisFilter || untargetedAnyChassis) &&
+                                    IsValidChassisUpgrade(in obs, in drop, _loadoutPref))
                                 {
                                     holdChassisSwap = true;
                                     preferredSwapDropId = drop.DropId;
@@ -744,6 +758,7 @@ namespace RustToDust.Ymir.Einheri
                     {
                         goalX = intent.TargetPosition.X;
                         goalZ = intent.TargetPosition.Z;
+                        goalY = intent.TargetPosition.Y;
                     }
                     else
                     {
@@ -771,6 +786,7 @@ namespace RustToDust.Ymir.Einheri
                     {
                         goalX = repairDrop.X;
                         goalZ = repairDrop.Z;
+                        goalY = repairDrop.Y;
                         chasedDropId = repairDrop.DropId;
                         slowApproach = repairDist <= 10f;
                         if (repairDist <= 3.5f)
@@ -782,6 +798,7 @@ namespace RustToDust.Ymir.Einheri
                     {
                         goalX = intent.TargetPosition.X;
                         goalZ = intent.TargetPosition.Z;
+                        goalY = intent.TargetPosition.Y;
                         RingRisk.ClampDriftGoal(in obs, ref goalX, ref goalZ);
                     }
                     else
@@ -914,6 +931,7 @@ namespace RustToDust.Ymir.Einheri
                     {
                         goalX = objDrop.X;
                         goalZ = objDrop.Z;
+                        goalY = objDrop.Y;
                         chasedDropId = objDrop.DropId;
                         slowApproach = true;
                         if (objDist <= 7.0f)
@@ -972,7 +990,7 @@ namespace RustToDust.Ymir.Einheri
             SteeringOutput steerOut;
             if (brakeRequested)
             {
-                float vtolVert = BotNavigationController.ComputeVtolVerticalThrottle(in obs, hasAimTarget);
+                float vtolVert = BotNavigationController.ComputeVtolVerticalThrottle(in obs, hasAimTarget, goalY: goalY);
                 steerOut = new SteeringOutput(0f, 0f, vtolVert, InUnstuckRecovery: false);
             }
             else
@@ -987,7 +1005,8 @@ namespace RustToDust.Ymir.Einheri
                     chasedDropId,
                     slowApproach,
                     ringGoal: ringGoal,
-                    allowReverseStep: allowReverseStep);
+                    allowReverseStep: allowReverseStep,
+                    goalY: goalY);
             }
 
             float speedScale = float.IsFinite(intent.SpeedScale) ? Math.Clamp(intent.SpeedScale, 0f, 1f) : 1f;
@@ -1051,17 +1070,13 @@ namespace RustToDust.Ymir.Einheri
 
             bool takingRecentHits = _session.State.Contenders[_slotId].IncomingDamage.TryGetLatestTimestamp(out float lastHitTime) &&
                                     (obs.Match.MatchTime - lastHitTime) <= 2.5f;
-            bool useRepairPatch = false;
-            bool useNanokit = false;
-            bool holdForRepair = false;
-            if (intent.Kind == TacticalIntentKind.RetreatAndRepair)
-            {
-                (holdForRepair, useRepairPatch, useNanokit) = BotLoadoutHelpers.EvaluateStoredRepairIntent(in obs, emergencyThreat, takingRecentHits);
-            }
-            else
-            {
-                (_, useRepairPatch, _) = BotLoadoutHelpers.EvaluateStoredRepairIntent(in obs, emergencyThreat: true, takingRecentHits: true);
-            }
+            bool activeCombatIntent = intent.Kind == TacticalIntentKind.EngageTarget ||
+                                      intent.Kind == TacticalIntentKind.OrbitOrFlank;
+            bool suppressStationaryNano = emergencyThreat || activeCombatIntent;
+            var (holdForRepair, useRepairPatch, useNanokit) = BotLoadoutHelpers.EvaluateStoredRepairIntent(
+                in obs,
+                emergencyThreat: suppressStationaryNano,
+                takingRecentHits: takingRecentHits || activeCombatIntent);
 
             float throttleOut = holdForRepair ? 0f : steerOut.Throttle;
             float steerCmdOut = holdForRepair ? 0f : steerOut.Steer;
@@ -1735,7 +1750,8 @@ namespace RustToDust.Ymir.Einheri
             bestDrop = default;
             bestDist = float.PositiveInfinity;
 
-            if (preferredHandle >= DropHandleBase && preferredHandle < PodHandleBase)
+            bool hasExplicitDropHandle = preferredHandle >= DropHandleBase && preferredHandle < PodHandleBase;
+            if (hasExplicitDropHandle)
             {
                 int targetDropId = (int)(preferredHandle - DropHandleBase);
                 for (int i = 0; i < obs.VisibleDrops.Length; i++)
@@ -1752,6 +1768,11 @@ namespace RustToDust.Ymir.Einheri
                 }
             }
 
+            bool explicitChassisFilter =
+                filter != EinheriLootFilter.Any &&
+                filter != EinheriLootFilter.None &&
+                (filter & EinheriLootFilter.ChassisOrHull) != 0;
+
             bool found = false;
             bool bestPositive = false;
             for (int i = 0; i < obs.VisibleDrops.Length; i++)
@@ -1761,9 +1782,16 @@ namespace RustToDust.Ymir.Einheri
                 {
                     continue;
                 }
-                if (d.Chassis is not null && !IsValidChassisUpgrade(in obs, in d, pref))
+                if (d.Chassis is not null)
                 {
-                    continue;
+                    if (hasExplicitDropHandle && !explicitChassisFilter)
+                    {
+                        continue;
+                    }
+                    if (!IsValidChassisUpgrade(in obs, in d, pref))
+                    {
+                        continue;
+                    }
                 }
 
                 float dist = HorizontalDist(obs.Self.Position.X, obs.Self.Position.Z, d.X, d.Z);

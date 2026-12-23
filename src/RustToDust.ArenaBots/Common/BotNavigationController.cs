@@ -217,7 +217,8 @@ namespace RustToDust.ArenaBots.Common
             bool slowApproach = false,
             float vtolBaseAgl = 0f,
             bool ringGoal = false,
-            bool allowReverseStep = false)
+            bool allowReverseStep = false,
+            float? goalY = null)
         {
             float dt = obs.Match.Dt;
             float selfX = obs.Self.Position.X;
@@ -260,6 +261,8 @@ namespace RustToDust.ArenaBots.Common
             float steer;
             float throttle;
             bool vtolDetouring = false;
+            float vtolTravelYaw = desiredYaw;
+            float goalDistForVtol = MathF.Sqrt(goalDistSq);
             if (obs.Self.Chassis.IsVtol)
             {
                 _vtolDetourTimer = MathF.Max(0f, _vtolDetourTimer - dt);
@@ -336,6 +339,8 @@ namespace RustToDust.ArenaBots.Common
                     {
                         _hasVtolDetourYaw = false;
                     }
+
+                    vtolTravelYaw = moveYaw;
 
                     float fwdX = MathF.Sin(obs.Self.Yaw);
                     float fwdZ = MathF.Cos(obs.Self.Yaw);
@@ -519,7 +524,13 @@ namespace RustToDust.ArenaBots.Common
                 : (chasedDropId.HasValue
                     ? 14f
                     : (obs.Self.Chassis.HoverMaxAltitudeM >= 40f ? 24f : 18f));
-            float verticalThrottle = ComputeVtolVerticalThrottle(in obs, hasCombatTarget, resolvedVtolBaseAgl);
+            float verticalThrottle = ComputeVtolVerticalThrottle(
+                in obs,
+                hasCombatTarget,
+                resolvedVtolBaseAgl,
+                goalY: goalY,
+                travelYaw: obs.Self.Chassis.IsVtol ? vtolTravelYaw : null,
+                goalHorizontalDist: goalDistForVtol);
             if (!obs.Self.Chassis.IsVtol && _unstuckScramble && _unstuckTimer > 0f && MathF.Abs(throttle) > 0.05f)
             {
                 verticalThrottle = 1.0f;
@@ -760,7 +771,10 @@ namespace RustToDust.ArenaBots.Common
         public static float ComputeVtolVerticalThrottle(
             in BotObservation obs,
             bool hasCombatTarget,
-            float combatBaseAgl = 14f)
+            float combatBaseAgl = 14f,
+            float? goalY = null,
+            float? travelYaw = null,
+            float goalHorizontalDist = 0f)
         {
             if (!obs.Self.Chassis.IsVtol)
             {
@@ -793,45 +807,86 @@ namespace RustToDust.ArenaBots.Common
                 desiredAgl = MathF.Max(desiredAgl, (surfaceHere - groundH) + roofMargin);
             }
 
-            float enginePerf = ComputeVtolEnginePerformance(in obs);
-            float hSpeed = MathF.Sqrt(obs.Self.Velocity.X * obs.Self.Velocity.X + obs.Self.Velocity.Z * obs.Self.Velocity.Z);
-            if (enginePerf >= 0.45f && hSpeed > 1.5f)
+            if (goalY is { } gy && float.IsFinite(gy))
             {
-                float dirX = obs.Self.Velocity.X / hSpeed;
-                float dirZ = obs.Self.Velocity.Z / hSpeed;
-                float look1 = Math.Clamp(hSpeed * 0.65f, 6.0f, 16.0f);
-                float look2 = Math.Clamp(hSpeed * 1.35f, 12.0f, 28.0f);
-                Span<float> lookDists = stackalloc float[] { look1, look2 };
-                for (int i = 0; i < lookDists.Length; i++)
+                float goalDesiredAgl = MathF.Min(maxAlt, (gy - groundH) + 6.0f);
+                if (goalDesiredAgl > desiredAgl)
                 {
-                    float lx = selfX + dirX * lookDists[i];
-                    float lz = selfZ + dirZ * lookDists[i];
-                    float aheadGround = obs.World.SampleTerrainHeight(lx, lz);
-                    float terrainLookAgl = (aheadGround - groundH) + 6.0f;
-                    if (terrainLookAgl > desiredAgl)
+                    desiredAgl = goalDesiredAgl;
+                }
+            }
+
+            float enginePerf = ComputeVtolEnginePerformance(in obs);
+            if (enginePerf >= 0.45f)
+            {
+                float hSpeed = MathF.Sqrt(obs.Self.Velocity.X * obs.Self.Velocity.X + obs.Self.Velocity.Z * obs.Self.Velocity.Z);
+                if (hSpeed > 1.5f)
+                {
+                    float dirX = obs.Self.Velocity.X / hSpeed;
+                    float dirZ = obs.Self.Velocity.Z / hSpeed;
+                    float look1 = Math.Clamp(hSpeed * 0.65f, 6.0f, 16.0f);
+                    float look2 = Math.Clamp(hSpeed * 1.35f, 12.0f, 28.0f);
+                    Span<float> velLookDists = stackalloc float[] { look1, look2 };
+                    ApplyVtolTerrainLookahead(in obs, selfX, selfZ, groundH, maxAlt, roofMargin, dirX, dirZ, velLookDists, ref desiredAgl);
+                }
+
+                if (travelYaw is { } ty && float.IsFinite(ty) && goalHorizontalDist > 2.0f)
+                {
+                    float tDirX = MathF.Sin(ty);
+                    float tDirZ = MathF.Cos(ty);
+                    Span<float> headingLookDists = stackalloc float[]
                     {
-                        desiredAgl = terrainLookAgl;
-                    }
-                    float aheadTop = MathF.Max(obs.Self.Position.Y + 4.0f, aheadGround + maxAlt + 2.0f);
-                    if (obs.World.RaycastStatic(new Vector3(lx, aheadTop, lz), -Vector3.UnitY, aheadTop - aheadGround, out float hitAhead))
+                        MathF.Min(goalHorizontalDist, 8.0f),
+                        MathF.Min(goalHorizontalDist, 16.0f),
+                        MathF.Min(goalHorizontalDist, 28.0f)
+                    };
+                    ApplyVtolTerrainLookahead(in obs, selfX, selfZ, groundH, maxAlt, roofMargin, tDirX, tDirZ, headingLookDists, ref desiredAgl);
+                }
+            }
+
+            desiredAgl = Math.Clamp(desiredAgl, VtolMinSafeAgl, maxAlt);
+            float currentAgl = obs.Self.Position.Y - obs.Self.Chassis.HalfHeight - groundH;
+            float predictedAgl = currentAgl + obs.Self.Velocity.Y * 0.20f;
+            return Math.Clamp((desiredAgl - predictedAgl) * 0.28f, -1f, 1f);
+        }
+
+        private static void ApplyVtolTerrainLookahead(
+            in BotObservation obs,
+            float selfX,
+            float selfZ,
+            float groundH,
+            float maxAlt,
+            float roofMargin,
+            float dirX,
+            float dirZ,
+            ReadOnlySpan<float> lookDists,
+            ref float desiredAgl)
+        {
+            for (int i = 0; i < lookDists.Length; i++)
+            {
+                float lx = selfX + dirX * lookDists[i];
+                float lz = selfZ + dirZ * lookDists[i];
+                float aheadGround = obs.World.SampleTerrainHeight(lx, lz);
+                float terrainLookAgl = MathF.Min(maxAlt, (aheadGround - groundH) + 8.0f);
+                if (terrainLookAgl > desiredAgl)
+                {
+                    desiredAgl = terrainLookAgl;
+                }
+                float aheadTop = MathF.Max(obs.Self.Position.Y + 4.0f, aheadGround + maxAlt + 2.0f);
+                if (obs.World.RaycastStatic(new Vector3(lx, aheadTop, lz), -Vector3.UnitY, aheadTop - aheadGround, out float hitAhead))
+                {
+                    float roofAhead = aheadTop - hitAhead;
+                    float roofAglAhead = roofAhead - aheadGround;
+                    if (roofAglAhead > 0.5f && roofAglAhead <= maxAlt)
                     {
-                        float roofAhead = aheadTop - hitAhead;
-                        float roofAglAhead = roofAhead - aheadGround;
-                        if (roofAglAhead > 0.5f && roofAglAhead <= maxAlt)
+                        float neededAgl = MathF.Min(maxAlt, (roofAhead - groundH) + roofMargin);
+                        if (neededAgl > desiredAgl)
                         {
-                            float neededAgl = (roofAhead - groundH) + roofMargin;
-                            if (neededAgl > desiredAgl)
-                            {
-                                desiredAgl = neededAgl;
-                            }
+                            desiredAgl = neededAgl;
                         }
                     }
                 }
             }
-
-            float currentAgl = obs.Self.Position.Y - obs.Self.Chassis.HalfHeight - groundH;
-            float predictedAgl = currentAgl + obs.Self.Velocity.Y * 0.20f;
-            return Math.Clamp((desiredAgl - predictedAgl) * 0.28f, -1f, 1f);
         }
 
         private static float ComputeVtolEnginePerformance(in BotObservation obs)
