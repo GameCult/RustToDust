@@ -1056,12 +1056,17 @@ namespace RustToDust.ArenaBots.Common
             float sinY = MathF.Sin(yaw);
             float cosY = MathF.Cos(yaw);
             float hHere = world.SampleTerrainHeight(selfX, selfZ);
+            float midX = selfX + sinY * 2.0f;
+            float midZ = selfZ + cosY * 2.0f;
+            float hMid = world.SampleTerrainHeight(midX, midZ);
 
             float p0x = selfX + sinY * 4.5f;
             float p0z = selfZ + cosY * 4.5f;
+            float hP0 = world.SampleTerrainHeight(p0x, p0z);
             if (world.IsPointBlocked(p0x, p0z, pad) ||
                 world.SampleTerrainNormal(p0x, p0z).Ny < 0.65f ||
-                MathF.Abs(world.SampleTerrainHeight(p0x, p0z) - hHere) > 1.4f)
+                MathF.Abs(hMid - hHere) > 1.35f ||
+                MathF.Abs(hP0 - hMid) > 1.65f)
             {
                 return false;
             }

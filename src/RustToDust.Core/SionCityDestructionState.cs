@@ -3579,7 +3579,7 @@ namespace RustToDust.Core
                             }
 
                             var b = _catalog.Buildings[bId];
-                            if (b.ZoneCount == 0)
+                            if (b.ZoneCount == 0 || SionCityCatalog.IsOpenSpanRailStructure(b.Name))
                             {
                                 continue;
                             }
@@ -3752,7 +3752,7 @@ namespace RustToDust.Core
                             }
 
                             var b = _catalog.Buildings[bId];
-                            if (b.ZoneCount == 0)
+                            if (b.ZoneCount == 0 || SionCityCatalog.IsOpenSpanRailStructure(b.Name))
                             {
                                 continue;
                             }

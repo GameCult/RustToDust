@@ -103,19 +103,67 @@ namespace RustToDust.Tests
             Assert.True(dist2 >= 6.0f, $"Expected FindClearDropPoint to move outside riverbank pit (395.0, -30.0), got ({px2:F2}, {pz2:F2}) dist={dist2:F2}m");
         }
 
-        [Fact]
-        public void BotNavigationController_IsHeadingPassable_RejectsVerticalDropOffForWheeledChassis()
+        private sealed class SmoothSlopeWorldQuery : IBotWorldQuery
         {
-            // Terrain drops 2.5m at z >= 3.0m while normals remain flat (0, 1, 0), simulating a sharp pit lip or canal drop-off.
-            var world = new StepDropWorldQuery(dropAtZ: 3.0f, dropMeters: 2.5f);
+            private readonly float _tanAngle;
+            private readonly float _cosAngle;
+            private readonly float _sinAngle;
 
-            // Heading +Z (yaw = 0) probes 4.5m ahead into the 2.5m drop-off -> must be rejected.
-            bool headingIntoPit = BotNavigationController.IsHeadingPassable(world, selfX: 0f, selfZ: 0f, yaw: 0f, pad: 2.2f);
-            Assert.False(headingIntoPit);
+            public SmoothSlopeWorldQuery(float slopeDegrees)
+            {
+                float rad = slopeDegrees * (MathF.PI / 180f);
+                _tanAngle = MathF.Tan(rad);
+                _cosAngle = MathF.Cos(rad);
+                _sinAngle = MathF.Sin(rad);
+            }
 
-            // Heading -Z (yaw = PI) stays on flat ground -> must remain passable.
-            bool headingAwayFromPit = BotNavigationController.IsHeadingPassable(world, selfX: 0f, selfZ: 0f, yaw: MathF.PI, pad: 2.2f);
-            Assert.True(headingAwayFromPit);
+            public float MinX => -750f;
+            public float MaxX => 750f;
+            public float MinZ => -750f;
+            public float MaxZ => 750f;
+            public float MaxSensorRangeMeters => 450f;
+            public float SampleTerrainHeight(float x, float z) => z * _tanAngle;
+            public (float Nx, float Ny, float Nz) SampleTerrainNormal(float x, float z) => (0f, _cosAngle, -_sinAngle);
+            public bool IsPointBlocked(float x, float z, float paddingMeters = 0f) => false;
+            public bool HasLineOfSight(float ax, float ay, float az, float bx, float by, float bz) => true;
+
+            public bool RaycastStatic(Vector3 origin, Vector3 dir, float maxDist, out float hitDist)
+            {
+                hitDist = maxDist;
+                return false;
+            }
+
+            public bool TryGetRouteWaypoint(float targetX, float targetZ, out float waypointX, out float waypointZ)
+            {
+                waypointX = targetX;
+                waypointZ = targetZ;
+                return false;
+            }
+
+            public bool TryGetRingWaypoint(out float waypointX, out float waypointZ)
+            {
+                waypointX = 0f;
+                waypointZ = 0f;
+                return false;
+            }
+        }
+
+        [Fact]
+        public void BotNavigationController_IsHeadingPassable_RejectsVerticalDropOffAndAllowsSmooth22DegSlope()
+        {
+            // 1. Sharp 2.5m drop-off at 3.0m ahead (between 2.0m and 4.5m probe) -> rejected.
+            var farStepWorld = new StepDropWorldQuery(dropAtZ: 3.0f, dropMeters: 2.5f);
+            Assert.False(BotNavigationController.IsHeadingPassable(farStepWorld, selfX: 0f, selfZ: 0f, yaw: 0f, pad: 2.2f));
+            Assert.True(BotNavigationController.IsHeadingPassable(farStepWorld, selfX: 0f, selfZ: 0f, yaw: MathF.PI, pad: 2.2f));
+
+            // 2. Sharp 2.5m drop-off at 1.5m ahead (within first 2.0m step) -> rejected.
+            var nearStepWorld = new StepDropWorldQuery(dropAtZ: 1.5f, dropMeters: 2.5f);
+            Assert.False(BotNavigationController.IsHeadingPassable(nearStepWorld, selfX: 0f, selfZ: 0f, yaw: 0f, pad: 2.2f));
+
+            // 3. Smooth 22-degree dune/hill slope -> passable both uphill and downhill.
+            var smoothSlopeWorld = new SmoothSlopeWorldQuery(slopeDegrees: 22f);
+            Assert.True(BotNavigationController.IsHeadingPassable(smoothSlopeWorld, selfX: 0f, selfZ: 0f, yaw: 0f, pad: 2.2f));
+            Assert.True(BotNavigationController.IsHeadingPassable(smoothSlopeWorld, selfX: 0f, selfZ: 0f, yaw: MathF.PI, pad: 2.2f));
         }
     }
 }
