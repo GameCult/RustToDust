@@ -196,5 +196,19 @@ namespace RustToDust.Tests
                     $"Manticore PartCell '{pc.NodeName}' maps to inactive cell ({pc.CellX},{pc.CellY})");
             }
         }
+
+        [Fact]
+        public void Condor_DorsalHardpoint_SupportsDownwardWideArcForPointDefenseFlak()
+        {
+            var condor = Catalog.Condor;
+            var dorsalHp = Assert.Single(condor.Hardpoints, h => h.Id == "hp.weapon.dorsal");
+            Assert.Equal(HardpointKind.Weapon, dorsalHp.Kind);
+            Assert.True(dorsalHp.MinPitchDeg <= -55f, $"Expected MinPitchDeg <= -55, got {dorsalHp.MinPitchDeg}");
+            Assert.True(dorsalHp.MaxPitchDeg >= 85f, $"Expected MaxPitchDeg >= 85, got {dorsalHp.MaxPitchDeg}");
+            Assert.True(dorsalHp.IsWideArc);
+
+            var effectiveArc = MatchRules.GetEffectivePitchArc(dorsalHp, Catalog.PointDefenseFlak);
+            Assert.Equal((-55f, 85f), effectiveArc);
+        }
     }
 }

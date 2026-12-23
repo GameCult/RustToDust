@@ -801,7 +801,7 @@ namespace VehiclePacker
                         ["hp.weapon.nose"] = new(4f, -55f, 20f),
                         ["hp.armor.hull"] = new(8f),
                         ["hp.weapon.sponson_l"] = new(4f, -55f, 20f),
-                        ["hp.weapon.dorsal"] = new(4f, -10f, 85f, IsWideArc: true),
+                        ["hp.weapon.dorsal"] = new(4f, -55f, 85f, IsWideArc: true),
                         ["hp.weapon.sponson_r"] = new(4f, -55f, 20f),
                         ["hp.engine.core"] = new(6f),
                         ["hp.radiator.spine_l"] = new(0f),
