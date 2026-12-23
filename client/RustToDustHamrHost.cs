@@ -36,6 +36,7 @@ internal sealed class RustToDustHamrHost : IHamrHost, IDisposable
     private string _cameraMode = "chase";
     private Vector3 _freeCamPos;
     private bool _hasFreeCamPos;
+    private bool _hasExplicitCameraOverride;
     private bool _disposed;
 
     public string SessionDir => _sessionDir;
@@ -202,6 +203,8 @@ internal sealed class RustToDustHamrHost : IHamrHost, IDisposable
             }
         }
 
+        _hasExplicitCameraOverride = yawDeg.HasValue || pitchDeg.HasValue;
+
         float yawRad = yawDeg.HasValue && float.IsFinite(yawDeg.Value)
             ? Mathf.DegToRad(yawDeg.Value)
             : _main.CameraYaw;
@@ -335,6 +338,8 @@ internal sealed class RustToDustHamrHost : IHamrHost, IDisposable
                 SimTimeS = Math.Round(c.SimTimeSec, 4)
             });
         }
+
+        UpdateChaseCameraAutoTrack(local);
     }
 
     public void RecordSimEvents(IReadOnlyList<ISimEvent> events)
@@ -445,12 +450,77 @@ internal sealed class RustToDustHamrHost : IHamrHost, IDisposable
     private void ApplyDefaultCamera(LocalArenaSession local)
     {
         ContenderState player = local.LocalContender;
-        float initPitch = player.Grid.Spec.IsVtol
-            ? Mathf.DegToRad(5f)
-            : (_main.MapKind == ArenaMapKind.Sion ? Mathf.DegToRad(5f) : Mathf.DegToRad(12f));
+        float initPitch = ComputeDefaultChasePitch(player);
         _cameraMode = "chase";
         _hasFreeCamPos = false;
+        _hasExplicitCameraOverride = false;
         _main.ApplyHamrCameraState(player.Yaw, initPitch, resetRig: true);
+    }
+
+    private float ComputeDefaultChasePitch(ContenderState player) =>
+        player.Grid.Spec.IsVtol
+            ? Mathf.DegToRad(5f)
+            : (_main.MapKind == ArenaMapKind.Sion ? Mathf.DegToRad(5f) : Mathf.DegToRad(12f));
+
+    private void UpdateChaseCameraAutoTrack(LocalArenaSession local)
+    {
+        if (_cameraMode != "chase" || _hasExplicitCameraOverride || _adapter is null)
+        {
+            return;
+        }
+
+        ContenderState player = local.LocalContender;
+        float targetYaw = player.Yaw;
+        float targetPitch = ComputeDefaultChasePitch(player);
+
+        if (_adapter.HasActiveAimTarget)
+        {
+            System.Numerics.Vector3 aimPos = _adapter.LastAimWorldPos;
+            float eyeY = MatchRules.GetObserverEyeY(player.Y, player.Grid.Spec);
+            float dx = aimPos.X - player.X;
+            float dy = aimPos.Y - eyeY;
+            float dz = aimPos.Z - player.Z;
+            float horizDist = MathF.Sqrt(dx * dx + dz * dz);
+            if (float.IsFinite(dx) && float.IsFinite(dy) && float.IsFinite(dz) && horizDist > 0.25f)
+            {
+                targetYaw = MathF.Atan2(dx, dz);
+                float aimPitchDown = MathF.Atan2(-dy, horizDist);
+                targetPitch = Math.Clamp(aimPitchDown, Mathf.DegToRad(5f), Mathf.DegToRad(22f));
+            }
+        }
+
+        if (!float.IsFinite(targetYaw))
+        {
+            targetYaw = 0f;
+        }
+        if (!float.IsFinite(targetPitch))
+        {
+            targetPitch = ComputeDefaultChasePitch(player);
+        }
+
+        float curYaw = float.IsFinite(_main.CameraYaw) ? _main.CameraYaw : targetYaw;
+        float curPitch = float.IsFinite(_main.CameraPitch) ? _main.CameraPitch : targetPitch;
+        float yawDelta = WrapAngleRad(targetYaw - curYaw);
+        float pitchDelta = targetPitch - curPitch;
+        if (MathF.Abs(yawDelta) <= 1e-4f && MathF.Abs(pitchDelta) <= 1e-4f &&
+            float.IsFinite(_main.CameraYaw) && float.IsFinite(_main.CameraPitch))
+        {
+            return;
+        }
+
+        float alpha = 1f - MathF.Exp(-6.0f * ArenaSession.FixedDt);
+        float newYaw = WrapAngleRad(curYaw + yawDelta * alpha);
+        float newPitch = curPitch + pitchDelta * alpha;
+        _main.ApplyHamrCameraState(newYaw, newPitch, resetRig: false);
+    }
+
+    private static float WrapAngleRad(float angle)
+    {
+        if (!float.IsFinite(angle))
+        {
+            return 0f;
+        }
+        return MathF.IEEERemainder(angle, MathF.Tau);
     }
 
     private void AddEvent(string message)

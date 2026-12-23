@@ -234,6 +234,10 @@ namespace RustToDust.Tests
             {
                 EinheriExecutionFeedback fb = adapter.Execute(in engageIntent);
                 Assert.True(fb.Status is EinheriIntentStatus.Accepted or EinheriIntentStatus.InProgress);
+                Assert.True(adapter.HasActiveAimTarget);
+                Assert.True(float.IsFinite(adapter.LastAimWorldPos.X) &&
+                            float.IsFinite(adapter.LastAimWorldPos.Y) &&
+                            float.IsFinite(adapter.LastAimWorldPos.Z));
                 session.Step();
                 AssertFinitePose(self);
             }
@@ -284,6 +288,7 @@ namespace RustToDust.Tests
                 actionMask: 0u,
                 hasAimDirection: true));
             EinheriExecutionFeedback rawFb = adapter.Execute(in rawIntent);
+            Assert.False(adapter.HasActiveAimTarget);
             Assert.Equal(EinheriIntentStatus.Accepted, rawFb.Status);
             Assert.InRange(self.ThrottleCmd, 0.80f, 0.90f);
             Assert.InRange(self.SteerCmd, 0.20f, 0.30f);
@@ -600,6 +605,68 @@ namespace RustToDust.Tests
             }
             Assert.Equal(Catalog.Ferret.Id, self.Grid.Spec.Id);
             Assert.False(autocannon.PickedUp);
+        }
+
+        [Fact]
+        public void LootNearest_ChassisFilter_DoesNotCircleSameTierWreck_ReturnsTerminalInvalidTarget()
+        {
+            using var session = new ArenaSession(
+                seed: 7109,
+                ArenaMapKind.Desert,
+                slot0Human: false,
+                skipInitialDrop: true,
+                recordStepEvents: false,
+                enableCameraDrones: false);
+
+            var self = session.State.Contenders[0];
+            IsolateOthers(session, keepA: 0);
+            ClearGroundDrops(session);
+
+            session.SetContenderPose(0, 0f, 80f, yaw: 0f);
+            var sameTierJackalWreck = session.State.SpawnChassisDrop(
+                15f,
+                80f,
+                Catalog.Jackal,
+                isContested: false,
+                isSalvagedWreck: true);
+
+            using var adapter = new RustToDustEinheriAdapter(session, 0);
+
+            // Observe() must not tag a same-tier wreck as ChassisOrHull or give it positive ValueScore
+            EinheriObservation obs = adapter.Observe();
+            ulong wreckHandle = RustToDustEinheriAdapter.DropHandleBase + (uint)sameTierJackalWreck.Id;
+            for (int i = 0; i < obs.Contacts.Length; i++)
+            {
+                EinheriContact c = obs.Contacts[i];
+                Assert.NotEqual(EinheriLootFilter.ChassisOrHull, c.LootCategory & EinheriLootFilter.ChassisOrHull);
+                if (c.HandleId == wreckHandle)
+                {
+                    Assert.NotEqual(EinheriLootFilter.ChassisOrHull, c.LootCategory);
+                    Assert.True(c.ValueScore <= 0f, $"Expected non-upgrade chassis drop to have ValueScore <= 0, got {c.ValueScore}.");
+                }
+            }
+
+            // Execute(LootNearest(ChassisOrHull, fallbackPosition)) must return terminal Blocked/InvalidTarget
+            // instead of driving to fallbackPosition and circling the crater
+            var chassisLootWithFallback = TacticalIntent.LootNearest(
+                EinheriLootFilter.ChassisOrHull,
+                fallbackPosition: new Vector3(15f, self.Y, 80f));
+
+            float startX = self.X;
+            for (int t = 0; t < 15; t++)
+            {
+                EinheriExecutionFeedback fb = adapter.Execute(in chassisLootWithFallback);
+                Assert.Equal(EinheriIntentStatus.Blocked, fb.Status);
+                Assert.Equal(EinheriFailureReason.InvalidTarget, fb.FailureReason);
+                Assert.True(fb.IsTerminal);
+                Assert.False(self.HoldChassisSwapCmd);
+                Assert.Equal(0f, self.ThrottleCmd);
+                Assert.True(self.BrakeCmd);
+                Assert.False(adapter.HasActiveAimTarget);
+                session.Step();
+            }
+
+            Assert.True(MathF.Abs(self.X - startX) < 1.0f, $"Expected contender not to drive toward crater fallback (startX={startX:F2}, endX={self.X:F2}).");
         }
 
         [Fact]

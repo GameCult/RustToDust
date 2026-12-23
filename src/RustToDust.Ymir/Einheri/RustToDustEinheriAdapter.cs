@@ -280,6 +280,8 @@ namespace RustToDust.Ymir.Einheri
 
         public int SlotId => _slotId;
         public bool HasExternalControl => _hasExternalControl;
+        public bool HasActiveAimTarget { get; private set; }
+        public Vector3 LastAimWorldPos { get; private set; }
 
         public void SetExternalControl(bool controlled)
         {
@@ -380,6 +382,7 @@ namespace RustToDust.Ymir.Einheri
 
         public EinheriExecutionFeedback Execute(in TacticalIntent intent)
         {
+            HasActiveAimTarget = false;
             if (intent.Kind == _lastIntentKind && intent.TargetHandle == _lastIntentHandle)
             {
                 _intentAgeSec += ArenaSession.FixedDt;
@@ -728,7 +731,8 @@ namespace RustToDust.Ymir.Einheri
                             }
                         }
                     }
-                    else if (IsFiniteNonZero(intent.TargetPosition))
+                    else if ((intent.LootFilter == EinheriLootFilter.Any || intent.LootFilter == EinheriLootFilter.None) &&
+                             IsFiniteNonZero(intent.TargetPosition))
                     {
                         goalX = intent.TargetPosition.X;
                         goalZ = intent.TargetPosition.Z;
@@ -741,7 +745,8 @@ namespace RustToDust.Ymir.Einheri
                             intent.TargetHandle,
                             intent.ReasonCode,
                             _intentAgeSec,
-                            EinheriFailureReason.InvalidTarget);
+                            EinheriFailureReason.InvalidTarget,
+                            isTerminal: true);
                         return _lastFeedback;
                     }
 
@@ -1011,6 +1016,9 @@ namespace RustToDust.Ymir.Einheri
                     out float selectedRange,
                     out _);
 
+                HasActiveAimTarget = true;
+                LastAimWorldPos = new Vector3(aimX, aimY, aimZ);
+
                 bool allyInLof = BotTacticalQueries.HasAllyInLineOfFire(in obs, eyePos, rawTargetAimPos);
                 bool inRange = targetDist <= MathF.Min(selectedRange * 1.04f, BotGunneryController.MaxBotEngageRangeM);
                 bool peekAllows = !applyCornerPeekFireGate || !cornerPeekSuppressFire;
@@ -1028,6 +1036,7 @@ namespace RustToDust.Ymir.Einheri
             }
             else
             {
+                HasActiveAimTarget = false;
                 _thermal.Evaluate(in obs, 0f, float.NaN, 0.85f, 0.68f, killPush: false);
                 _gunnery.StepIdle(in obs, lookAimX, lookAimZ, steerOut.Steer, out aimX, out aimY, out aimZ);
             }
@@ -1344,8 +1353,10 @@ namespace RustToDust.Ymir.Einheri
             {
                 ref readonly BotVisibleDrop drop = ref botObs.VisibleDrops[i];
                 bool isRepair = drop.RepairKind != FieldRepairKind.None;
+                bool isValidChassisUpgrade = drop.Chassis is not null &&
+                                             IsValidChassisUpgrade(in botObs, in drop, _loadoutPref);
                 EinheriLootFilter lootCat = drop.Chassis is not null
-                    ? EinheriLootFilter.ChassisOrHull
+                    ? (isValidChassisUpgrade ? EinheriLootFilter.ChassisOrHull : EinheriLootFilter.None)
                     : (drop.Module is not null
                         ? (drop.Module.Kind == HardpointKind.Weapon ? EinheriLootFilter.Weapon : EinheriLootFilter.Module)
                         : (isRepair ? EinheriLootFilter.Repair : EinheriLootFilter.Salvage));
@@ -1353,7 +1364,9 @@ namespace RustToDust.Ymir.Einheri
                 SmartObjectSnapshot dropSnap = isRepair
                     ? RustToDustAffordances.RepairDropSnapshot
                     : RustToDustAffordances.SalvageDropSnapshot;
-                float util = BotLoadoutHelpers.EvaluateDropUtility(in botObs, in drop, 1.15f, _loadoutPref);
+                float util = (drop.Chassis is not null && !isValidChassisUpgrade)
+                    ? 0f
+                    : BotLoadoutHelpers.EvaluateDropUtility(in botObs, in drop, 1.15f, _loadoutPref);
 
                 _contacts.Add(new EinheriContact(
                     handleId: DropHandleBase + (uint)drop.DropId,
