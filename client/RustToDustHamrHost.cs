@@ -470,6 +470,10 @@ internal sealed class RustToDustHamrHost : IHamrHost, IDisposable
         }
 
         ContenderState player = local.LocalContender;
+        if (player.IsInDropPod || !player.Alive || player.WaitingForRespawn)
+        {
+            return;
+        }
         float targetYaw = player.Yaw;
         float targetPitch = ComputeDefaultChasePitch(player);
 
