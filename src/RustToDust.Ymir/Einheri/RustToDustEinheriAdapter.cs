@@ -1175,6 +1175,8 @@ namespace RustToDust.Ymir.Einheri
 
             if (isBearingOnly)
             {
+                _progressAnchorValid = false;
+                _noProgressTimer = 0f;
                 return new EinheriExecutionFeedback(
                     intent.Kind,
                     EinheriIntentStatus.InProgress,
@@ -1189,7 +1191,16 @@ namespace RustToDust.Ymir.Einheri
 
             Vector3 selfPos = obs.Self.Position;
             Vector3 fwd = new(MathF.Sin(obs.Self.Yaw), 0f, MathF.Cos(obs.Self.Yaw));
-            bool tryingToMove = (MathF.Abs(decision.Throttle) > 0.25f || MathF.Abs(decision.Steer) > 0.25f) && !decision.Brake;
+            float goalDx = goalX - selfPos.X;
+            float goalDz = goalZ - selfPos.Z;
+            float goalDistSq = goalDx * goalDx + goalDz * goalDz;
+            bool holdingAtCombatStandoff =
+                intent.Kind is TacticalIntentKind.EngageTarget or TacticalIntentKind.AttackStructure &&
+                goalDistSq <= 16f;
+            bool tryingToMove = !holdingAtCombatStandoff &&
+                (MathF.Abs(decision.Throttle) > 0.25f ||
+                 (obs.Self.Chassis.IsVtol && MathF.Abs(decision.Steer) > 0.25f)) &&
+                !decision.Brake;
             if (tryingToMove)
             {
                 if (!_progressAnchorValid)
@@ -1223,7 +1234,11 @@ namespace RustToDust.Ymir.Einheri
             }
 
             bool stalled = tryingToMove && (obs.Self.Speed < 1.1f || _noProgressTimer >= 1.5f);
-            if (stalled)
+            if (holdingAtCombatStandoff)
+            {
+                _stuckHoldTimer = 0f;
+            }
+            else if (stalled)
             {
                 _stuckHoldTimer += ArenaSession.FixedDt;
             }
@@ -1250,7 +1265,8 @@ namespace RustToDust.Ymir.Einheri
                 float dist = delta.Length();
                 Vector3 dir = dist > 1e-3f ? delta / dist : fwd;
 
-                if (_nav.IsRecovering || stalled || _stuckHoldTimer >= 0.25f || _noProgressTimer >= 1.25f)
+                if (!holdingAtCombatStandoff &&
+                    (_nav.IsRecovering || stalled || _stuckHoldTimer >= 0.25f || _noProgressTimer >= 1.25f))
                 {
                     return EinheriExecutionFeedback.Blocked(
                         intent.Kind,
@@ -1265,7 +1281,8 @@ namespace RustToDust.Ymir.Einheri
                 }
             }
 
-            if (_nav.IsRecovering || _stuckHoldTimer >= 0.35f || _noProgressTimer >= 1.75f)
+            if (!holdingAtCombatStandoff &&
+                (_nav.IsRecovering || _stuckHoldTimer >= 0.35f || _noProgressTimer >= 1.75f))
             {
                 Vector3 toGoal = new(goalX - selfPos.X, 0f, goalZ - selfPos.Z);
                 float toGoalLen = toGoal.Length();
@@ -1546,6 +1563,9 @@ namespace RustToDust.Ymir.Einheri
 
         private void ApplySafeHoldDecision(in BotObservation obs)
         {
+            _progressAnchorValid = false;
+            _noProgressTimer = 0f;
+            _stuckHoldTimer = 0f;
             float vtolVert = BotNavigationController.ComputeVtolVerticalThrottle(in obs, hasCombatTarget: false);
             float fwdX = obs.Self.Position.X + MathF.Sin(obs.Self.Yaw) * 40f;
             float fwdZ = obs.Self.Position.Z + MathF.Cos(obs.Self.Yaw) * 40f;

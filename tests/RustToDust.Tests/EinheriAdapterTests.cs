@@ -882,5 +882,106 @@ namespace RustToDust.Tests
                 Assert.Equal(EinheriFailureReason.Obstructed, strafeFb.FailureReason);
             }
         }
+
+        [Fact]
+        public void PivotInPlace_AndCombatStandoffHold_DoNotFalseFireBlocked()
+        {
+            using var session = new ArenaSession(
+                seed: 7101,
+                ArenaMapKind.Desert,
+                slot0Human: false,
+                skipInitialDrop: true,
+                recordStepEvents: false,
+                enableCameraDrones: false);
+
+            var self = session.State.Contenders[0];
+            IsolateOthers(session, keepA: 0, keepB: 1);
+            ClearGroundDrops(session);
+
+            // Swap slot 0 to Spectre walker on the flat unobstructed Z=80 strip
+            session.SetContenderPose(0, -15f, 80f, yaw: MathF.PI * 0.5f);
+            session.State.SpawnChassisDrop(-15f, 80f, Catalog.Spectre, isContested: true);
+            Assert.True(session.State.TrySwapNearbyChassis(0));
+            Assert.Equal(Catalog.Spectre.Id, self.Grid.Spec.Id);
+
+            // 1. Ground/walker pivoting in place (|Throttle| <= 0.25, |Steer| > 0.25, !Brake) for > 2.5s must NOT emit Blocked(Obstructed).
+            using (var pivotAdapter = new RustToDustEinheriAdapter(session, 0))
+            {
+                for (int t = 0; t < 160; t++)
+                {
+                    self.X = -15f;
+                    self.Z = 80f;
+                    self.Speed = 0f;
+
+                    float turnGoalYaw = self.Yaw + 0.6f;
+                    var slowPivot = TacticalIntent.MoveTo(
+                        new Vector3(self.X + MathF.Sin(turnGoalYaw) * 8f, self.Y, self.Z + MathF.Cos(turnGoalYaw) * 8f),
+                        speedScale: 0.20f);
+
+                    pivotAdapter.Execute(in slowPivot);
+                    Assert.False(self.BrakeCmd);
+                    Assert.True(MathF.Abs(self.ThrottleCmd) <= 0.25f, $"Expected low |ThrottleCmd| <= 0.25 while pivoting, got {self.ThrottleCmd:F2}.");
+                    Assert.True(MathF.Abs(self.SteerCmd) > 0.25f, $"Expected active |SteerCmd| > 0.25 while pivoting, got {self.SteerCmd:F2}.");
+
+                    EinheriExecutionFeedback fb = pivotAdapter.Observe().LastFeedback;
+                    Assert.NotEqual(EinheriIntentStatus.Blocked, fb.Status);
+                    session.Step();
+                }
+            }
+
+            // 2. EngageTarget holding within <= 4.0m of its moveGoal standoff point for > 2.5s must NOT emit Blocked(Obstructed).
+            session.SetContenderPose(0, -15f, 80f, yaw: MathF.PI * 0.5f);
+            session.SetContenderPose(1, 25f, 80f, yaw: -MathF.PI * 0.5f);
+            session.SetBotBrain(1, new PassiveBotBrain());
+            ulong foeHandle = TargetStableIds.ForContender(1);
+
+            using (var engageAdapter = new RustToDustEinheriAdapter(session, 0))
+            {
+                var engageHold = TacticalIntent.EngageTarget(
+                    foeHandle,
+                    aimPosition: new Vector3(25f, self.Y + 1f, 80f),
+                    moveGoal: new Vector3(-13f, self.Y, 80f),
+                    desiredRange: 40f,
+                    firePolicy: EinheriFirePolicy.HoldFire);
+
+                for (int t = 0; t < 160; t++)
+                {
+                    self.X = -15f;
+                    self.Z = 80f;
+                    self.Speed = 0f;
+
+                    engageAdapter.Execute(in engageHold);
+                    EinheriExecutionFeedback fb = engageAdapter.Observe().LastFeedback;
+                    Assert.True(fb.Status is EinheriIntentStatus.Accepted or EinheriIntentStatus.InProgress, $"Expected Accepted/InProgress at EngageTarget standoff, got {fb.Status} ({fb.FailureReason}).");
+                    Assert.Equal(EinheriFailureReason.None, fb.FailureReason);
+                    session.Step();
+                }
+            }
+
+            // 3. AttackStructure holding within <= 4.0m of its standoff point for > 2.5s must NOT emit Blocked(Obstructed).
+            session.SetContenderPose(0, -15f, 80f, yaw: MathF.PI * 0.5f);
+            using (var structAdapter = new RustToDustEinheriAdapter(session, 0))
+            {
+                var attackStructHold = new TacticalIntent(
+                    TacticalIntentKind.AttackStructure,
+                    targetHandle: 0UL,
+                    targetPosition: new Vector3(15f, self.Y, 80f),
+                    secondaryPosition: new Vector3(-12.5f, self.Y, 80f),
+                    firePolicy: EinheriFirePolicy.HoldFire);
+
+                for (int t = 0; t < 160; t++)
+                {
+                    self.X = -15f;
+                    self.Z = 80f;
+                    self.Speed = 0f;
+
+                    structAdapter.Execute(in attackStructHold);
+                    EinheriExecutionFeedback fb = structAdapter.Observe().LastFeedback;
+                    Assert.True(fb.Status is EinheriIntentStatus.Accepted or EinheriIntentStatus.InProgress, $"Expected Accepted/InProgress at AttackStructure standoff, got {fb.Status} ({fb.FailureReason}).");
+                    Assert.Equal(EinheriFailureReason.None, fb.FailureReason);
+                    session.Step();
+                }
+            }
+        }
     }
 }
