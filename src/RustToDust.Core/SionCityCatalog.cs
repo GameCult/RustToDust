@@ -1128,13 +1128,18 @@ namespace RustToDust.Core
             b.Name.StartsWith("Mur en pierres", StringComparison.OrdinalIgnoreCase) ||
             (b.MicroZone == CgaMicroZone.Fortress && (b.BoundsMax.X - b.BoundsMin.X) > 40f);
 
+        public static bool IsOpenSpanRailStructure(string? name) =>
+            !string.IsNullOrEmpty(name) &&
+            (name.Contains("SBB Catenary", StringComparison.OrdinalIgnoreCase) ||
+             name.Contains("Perron Canopy", StringComparison.OrdinalIgnoreCase));
+
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         internal static bool IsBuildingInteriorFillZone(
             in CgaBuildingMeta b,
             in CgaZoneMeta zm,
             bool hasUpperStanding)
         {
-            if (zm.IsOverpassDeck || zm.IsElevatedSpan)
+            if (zm.IsOverpassDeck || zm.IsElevatedSpan || IsOpenSpanRailStructure(b.Name))
             {
                 return false;
             }
@@ -1645,29 +1650,33 @@ namespace RustToDust.Core
                 edges = list.Count > 0 ? list.ToArray() : Array.Empty<FootprintEdge2D>();
             }
 
+            bool isOpenSpanRail = IsOpenSpanRailStructure(bMeta.Name);
             var zones = GetZonesForBuilding(buildingId);
             var cores = new List<Rect2D>(2);
             var slabs = !isClosed ? new List<Rect2D>(4) : null;
-            for (int zi = 0; zi < zones.Length; zi++)
+            if (!isOpenSpanRail)
             {
-                ref readonly var zm = ref zones[zi];
-                if (zm.IsElevatedSpan || zm.IsOverpassDeck)
+                for (int zi = 0; zi < zones.Length; zi++)
                 {
-                    continue;
-                }
-                if (zm.Kind == CgaZoneKind.InteriorCore)
-                {
-                    cores.Add(new Rect2D(zm.BoundsMin.X, zm.BoundsMax.X, zm.BoundsMin.Z, zm.BoundsMax.Z, zm.BoundsMin.Y, zm.BoundsMax.Y));
-                }
-                else if (slabs is not null &&
-                         (zm.Kind == CgaZoneKind.FloorSlab || (zm.Kind == CgaZoneKind.Plinth && !deferPlinth)))
-                {
-                    slabs.Add(new Rect2D(zm.BoundsMin.X, zm.BoundsMax.X, zm.BoundsMin.Z, zm.BoundsMax.Z, zm.BoundsMin.Y, zm.BoundsMax.Y));
+                    ref readonly var zm = ref zones[zi];
+                    if (zm.IsElevatedSpan || zm.IsOverpassDeck)
+                    {
+                        continue;
+                    }
+                    if (zm.Kind == CgaZoneKind.InteriorCore)
+                    {
+                        cores.Add(new Rect2D(zm.BoundsMin.X, zm.BoundsMax.X, zm.BoundsMin.Z, zm.BoundsMax.Z, zm.BoundsMin.Y, zm.BoundsMax.Y));
+                    }
+                    else if (slabs is not null &&
+                             (zm.Kind == CgaZoneKind.FloorSlab || (zm.Kind == CgaZoneKind.Plinth && !deferPlinth)))
+                    {
+                        slabs.Add(new Rect2D(zm.BoundsMin.X, zm.BoundsMax.X, zm.BoundsMin.Z, zm.BoundsMax.Z, zm.BoundsMin.Y, zm.BoundsMax.Y));
+                    }
                 }
             }
             Rect2D[] coreRects = cores.Count > 0 ? cores.ToArray() : Array.Empty<Rect2D>();
             Rect2D[] fallbackRects = Array.Empty<Rect2D>();
-            if (!isClosed)
+            if (!isClosed && !isOpenSpanRail)
             {
                 if (coreRects.Length > 0)
                 {
@@ -1679,8 +1688,7 @@ namespace RustToDust.Core
                 }
                 else
                 {
-                    ref readonly var bm = ref _buildings[buildingId];
-                    fallbackRects = new[] { new Rect2D(bm.BoundsMin.X, bm.BoundsMax.X, bm.BoundsMin.Z, bm.BoundsMax.Z, bm.GroundY, bm.RoofY) };
+                    fallbackRects = new[] { new Rect2D(bMeta.BoundsMin.X, bMeta.BoundsMax.X, bMeta.BoundsMin.Z, bMeta.BoundsMax.Z, bMeta.GroundY, bMeta.RoofY) };
                 }
             }
 

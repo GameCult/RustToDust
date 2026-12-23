@@ -729,7 +729,7 @@ public partial class ArenaRenderer : Node3D
         _assetCache?.Dispose();
     }
 
-    public void Sync(IClientArenaSession session, float elapsedSeconds, float dt = 1f / 60f, float alpha = 1f)
+    public void Sync(IClientArenaSession session, float elapsedSeconds, float dt = 1f / 60f, float alpha = 1f, int excludedDroneId = -1)
     {
         var state = session.ViewState;
         _activeTerrain = state.Terrain;
@@ -789,7 +789,7 @@ public partial class ArenaRenderer : Node3D
         _buildingCollapse.Step(dt, state.Terrain);
         _rubblePool.Step(dt, state.Terrain, camPos, hasCam);
         _floodlights.Sync(state, dt, camPos, hasCam);
-        _cameraDrones.Sync(session, dt, alpha, cam, hasCam, camPos, _gpuSparks);
+        _cameraDrones.Sync(session, dt, alpha, cam, hasCam, camPos, _gpuSparks, excludedDroneId);
 
         SyncTracerBeams(state, dt);
     }

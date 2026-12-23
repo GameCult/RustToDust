@@ -3450,6 +3450,38 @@ namespace RustToDust.Core
             float baseX = Math.Clamp(targetX, -maxB, maxB);
             float baseZ = Math.Clamp(targetZ, -maxB, maxB);
 
+            bool IsSunkenPit(float cx, float cz)
+            {
+                float centerH = Terrain.SampleHeight(cx, cz);
+                const float riseThreshold = 1.5f;
+                const float diag = 0.70710678f;
+                ReadOnlySpan<(float Dx, float Dz)> dirs = stackalloc (float, float)[]
+                {
+                    (1f, 0f), (diag, diag), (0f, 1f), (-diag, diag),
+                    (-1f, 0f), (-diag, -diag), (0f, -1f), (diag, -diag)
+                };
+
+                for (int ri = 0; ri < 2; ri++)
+                {
+                    float radius = ri == 0 ? 6f : 12f;
+                    int higherCount = 0;
+                    for (int d = 0; d < 8; d++)
+                    {
+                        float sx = Math.Clamp(cx + dirs[d].Dx * radius, -maxB, maxB);
+                        float sz = Math.Clamp(cz + dirs[d].Dz * radius, -maxB, maxB);
+                        if (Terrain.SampleHeight(sx, sz) - centerH >= riseThreshold)
+                        {
+                            higherCount++;
+                        }
+                    }
+                    if (higherCount >= 6)
+                    {
+                        return true;
+                    }
+                }
+                return false;
+            }
+
             bool IsValid(float cx, float cz)
             {
                 if (MathF.Abs(cx) > maxB || MathF.Abs(cz) > maxB)
@@ -3477,6 +3509,10 @@ namespace RustToDust.Core
                     }
                 }
                 if (minNy > 0f && Terrain.SampleNormal(cx, cz).Ny < minNy)
+                {
+                    return false;
+                }
+                if (IsSunkenPit(cx, cz))
                 {
                     return false;
                 }

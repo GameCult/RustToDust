@@ -226,9 +226,15 @@ public sealed class WorldRenderRig
         }
     }
 
-    public void SyncFrame(IClientArenaSession session, float elapsedSeconds, float dt, float alpha, bool flushTilesSync)
+    public void SyncFrame(
+        IClientArenaSession session,
+        float elapsedSeconds,
+        float dt,
+        float alpha,
+        bool flushTilesSync,
+        int excludedDroneId = -1)
     {
-        SyncFrame(session, elapsedSeconds, dt, alpha, flushTilesSync, syncArena: true, syncPrecipitation: true);
+        SyncFrame(session, elapsedSeconds, dt, alpha, flushTilesSync, syncArena: true, syncPrecipitation: true, afterArenaSync: null, excludedDroneId: excludedDroneId);
     }
 
     public void SyncFrame(
@@ -239,7 +245,8 @@ public sealed class WorldRenderRig
         bool flushTilesSync,
         bool syncArena,
         bool syncPrecipitation,
-        Action? afterArenaSync = null)
+        Action? afterArenaSync = null,
+        int excludedDroneId = -1)
     {
         ArgumentNullException.ThrowIfNull(session);
         var state = session.ViewState;
@@ -259,7 +266,7 @@ public sealed class WorldRenderRig
 
         if (syncArena)
         {
-            Arena.Sync(session, elapsedSeconds, dt, alpha);
+            Arena.Sync(session, elapsedSeconds, dt, alpha, excludedDroneId);
         }
 
         afterArenaSync?.Invoke();

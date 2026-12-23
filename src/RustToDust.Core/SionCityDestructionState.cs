@@ -296,7 +296,7 @@ namespace RustToDust.Core
                 _bldgUseZoneBounds[i] =
                     hasElevatedOrOverpass ||
                     isHollowOrChain ||
-                    b.Name.StartsWith("SBB Catenary", StringComparison.OrdinalIgnoreCase);
+                    SionCityCatalog.IsOpenSpanRailStructure(b.Name);
 
                 int tIdx = b.Tz * SionCityCatalog.TileGrid + b.Tx;
                 _tileBoundsMin[tIdx] = Vector3.Min(_tileBoundsMin[tIdx], b.BoundsMin);
@@ -3603,8 +3603,12 @@ namespace RustToDust.Core
                                 continue;
                             }
 
-                            bool isCatenary = b.Name.StartsWith("SBB Catenary", StringComparison.OrdinalIgnoreCase);
-                            if (collapsed == 0UL && !isCatenary && !HasBuildingDecomposedCells(bId))
+                            if (SionCityCatalog.IsOpenSpanRailStructure(b.Name))
+                            {
+                                continue;
+                            }
+
+                            if (collapsed == 0UL && !HasBuildingDecomposedCells(bId))
                             {
                                 if (_catalog.TryResolveIntactBuildingFootprintOverlapXz(bId, curX, yBottom, yTop, curZ, pad, out float rx, out float rz, out Vector2 pn))
                                 {
@@ -3660,8 +3664,7 @@ namespace RustToDust.Core
                                         continue;
                                     }
                                 }
-                                if (!isCatenary &&
-                                    zm.Kind != CgaZoneKind.WallBay &&
+                                if (zm.Kind != CgaZoneKind.WallBay &&
                                     zm.Kind != CgaZoneKind.InteriorCore &&
                                     !_catalog.IsPointInsideIntactBuildingFootprintOrInteriorXz(bId, curX, yBottom, yTop, curZ, pad))
                                 {
@@ -3893,7 +3896,7 @@ namespace RustToDust.Core
 
                         ulong collapsed = GetCollapsedMask(bId);
                         ulong allMask = b.ZoneCount == 64 ? ulong.MaxValue : ((1UL << b.ZoneCount) - 1UL);
-                        if (allMask == 0UL || (collapsed & allMask) == allMask)
+                        if (allMask == 0UL || (collapsed & allMask) == allMask || SionCityCatalog.IsOpenSpanRailStructure(b.Name))
                         {
                             continue;
                         }

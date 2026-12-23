@@ -72,6 +72,7 @@ public partial class RendererDaemonHost : Node
 
     private SnapshotArenaSession? _activeSession;
     private float _activeCameraYaw;
+    private int _activePatronDroneId = -1;
     private StreamId _lastRenderedStreamId;
     private int _lastRenderedCameraSlot = int.MinValue;
     private ArenaMapKind _lastRenderedMapKind;
@@ -499,7 +500,7 @@ public partial class RendererDaemonHost : Node
                 }
 
                 _hud.Visible = camSpec.Overlay == RenderOverlayMode.PlayerHud;
-                _rig.SyncFrame(session, state.Time, dt: 0f, alpha: 1f, flushTilesSync: true);
+                _rig.SyncFrame(session, state.Time, dt: 0f, alpha: 1f, flushTilesSync: true, excludedDroneId: _activePatronDroneId);
                 DisableVolumetricFogTemporalReprojection();
 
                 _viewport.RenderTargetUpdateMode = SubViewport.UpdateMode.Once;
@@ -613,6 +614,7 @@ public partial class RendererDaemonHost : Node
 
     private System.Numerics.Vector3 ApplyCameraPose(SnapshotArenaSession session, RenderCameraSpec spec)
     {
+        _activePatronDroneId = -1;
         MatchState state = session.ViewState;
         Camera3D cam = _rig.Camera;
         cam.Fov = Math.Clamp(spec.FovDeg, RenderCameraSpec.MinFovDeg, RenderCameraSpec.MaxFovDeg);
@@ -655,6 +657,7 @@ public partial class RendererDaemonHost : Node
             if (matched.HasValue)
             {
                 CameraDroneRenderSample d = matched.Value;
+                _activePatronDroneId = d.DroneId;
                 var pos = new Vector3(d.Pos.X, d.Pos.Y, d.Pos.Z);
                 float cp = MathF.Cos(d.Pitch);
                 var fwd = new Vector3(MathF.Sin(d.Yaw) * cp, -MathF.Sin(d.Pitch), MathF.Cos(d.Yaw) * cp).Normalized();

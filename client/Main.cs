@@ -5093,6 +5093,9 @@ public partial class Main : Node3D
                 StepKillShotCam(simRealDt, alpha);
                 UpdateCamera((float)simDelta, alpha);
             }
+            int excludedDroneId = _killShotCam.IsActive && _killShotCam.IsUsingDroneFeed
+                ? _killShotCam.ActiveDroneId
+                : -1;
             _rig.SyncFrame(
                 _session,
                 _elapsedSeconds,
@@ -5118,7 +5121,8 @@ public partial class Main : Node3D
                         _frameEvents.Clear();
                         _audio.UpdateFrame(_session, _frameEvents, _frameFootsteps, _camera.GlobalPosition, realDt, alpha);
                     }
-                });
+                },
+                excludedDroneId: excludedDroneId);
             if (!_showcaseConfigured)
             {
                 var localP = _session.LocalContender;

@@ -232,7 +232,8 @@ public partial class CameraDroneRenderer : Node3D
         Camera3D? cam,
         bool hasCam,
         Vector3 camPos,
-        GpuSparksSystem? gpuSparks)
+        GpuSparksSystem? gpuSparks,
+        int excludedDroneId = -1)
     {
         EnsureInitialized();
 
@@ -292,7 +293,8 @@ public partial class CameraDroneRenderer : Node3D
         for (int i = 0; i < sampleCount; i++)
         {
             ref readonly CameraDroneRenderSample s = ref _samples[i];
-            if (s.Lifecycle == CameraDroneLifecycle.DestroyedPause)
+            if (s.Lifecycle == CameraDroneLifecycle.DestroyedPause ||
+                (excludedDroneId >= 0 && s.DroneId == excludedDroneId))
             {
                 continue;
             }

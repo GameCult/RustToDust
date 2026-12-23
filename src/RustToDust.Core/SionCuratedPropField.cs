@@ -1062,6 +1062,14 @@ namespace RustToDust.Core
                     continue;
                 }
 
+                // Overhead rail catenary portal gantries span open tracks between two outer leg posts.
+                // Skip trample when passing cleanly through the open center span so vehicles driving
+                // under the gantry do not shatter it into airborne overhead wires.
+                if (IsOpenSpanCatenaryGantryPassThrough(worldX, worldZ, stepDx, stepDz, walkerRadius, in p))
+                {
+                    continue;
+                }
+
                 float incomingFrac = effectiveMomentum / profile.CrushMomentum;
                 float priorFrac = _damageFraction.TryGetValue(p.PropId, out float prev) ? prev : 0f;
                 float impactY = p.GroundY + MathF.Min(p.HeightY * 0.5f, 1.25f);
@@ -1584,6 +1592,42 @@ namespace RustToDust.Core
             float dx = qx - cx;
             float dz = qz - cz;
             return dx * dx + dz * dz <= radius * radius;
+        }
+
+        private static bool IsOpenSpanCatenaryGantryPassThrough(
+            float startX, float startZ,
+            float stepDx, float stepDz,
+            float walkerRadius,
+            in SionCuratedPropPlacement p)
+        {
+            if (string.IsNullOrEmpty(p.Asset) ||
+                !p.Asset.Contains("catenary_portal_gantry", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            const float legPostWidthM = 1.25f;
+            bool spanAlongX = p.HalfExtentX >= p.HalfExtentZ;
+            float majorHalf = spanAlongX ? p.HalfExtentX : p.HalfExtentZ;
+            float clearHalf = majorHalf - legPostWidthM - walkerRadius;
+            if (clearHalf <= 0.25f)
+            {
+                return false;
+            }
+
+            float rdx0 = startX - p.X;
+            float rdz0 = startZ - p.Z;
+            float rdx1 = rdx0 + stepDx;
+            float rdz1 = rdz0 + stepDz;
+
+            float sMajor = spanAlongX
+                ? (rdx0 * p.CosYaw - rdz0 * p.SinYaw)
+                : (rdx0 * p.SinYaw + rdz0 * p.CosYaw);
+            float eMajor = spanAlongX
+                ? (rdx1 * p.CosYaw - rdz1 * p.SinYaw)
+                : (rdx1 * p.SinYaw + rdz1 * p.CosYaw);
+
+            return MathF.Abs(sMajor) < clearHalf && MathF.Abs(eMajor) < clearHalf;
         }
 
         private static float DistanceSqPointToPropObb(Vector3 pt, in SionCuratedPropPlacement p)
