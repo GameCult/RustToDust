@@ -130,6 +130,8 @@ public partial class Main : Node3D
     private readonly CameraJuiceState _camJuice = new();
     private readonly KillShotCamController _killShotCam = new();
     private readonly List<ISimEvent> _frameEvents = new(128);
+    private readonly List<ISimEvent> _hamrPhysicsEvents = new(64);
+    private readonly List<ISimEvent> _pendingRenderSimEvents = new(128);
     private readonly List<FootstepPulse> _frameFootsteps = new(32);
     private ArenaMapKind _mapKind = ArenaMapKind.Sion;
     private byte _squadSize = 1;
@@ -370,8 +372,41 @@ public partial class Main : Node3D
             string? cliHull = GetCliArg("--hull");
             float? spawnX = TryGetCliFloatArg("--spawn-x");
             float? spawnZ = TryGetCliFloatArg("--spawn-z");
-            _hamrHost = new RustToDustHamrHost(this, cliHamrDir, cliHull, spawnX, spawnZ);
-            _hamrSession = new HamrSession(_hamrHost, new HamrSessionOptions(_hamrHost.SessionDir));
+            bool headlessTelemetryFlag = GetCliArg("--headless-telemetry", allowBareFlag: true) is not null;
+            string? cliHamrCapture = GetCliArg("--hamr-capture");
+            HamrCaptureMode captureMode;
+            if (headlessTelemetryFlag)
+            {
+                captureMode = HamrCaptureMode.None;
+            }
+            else if (TryParseHamrCaptureMode(cliHamrCapture, out HamrCaptureMode parsedCapture))
+            {
+                captureMode = parsedCapture;
+            }
+            else
+            {
+                if (!string.IsNullOrWhiteSpace(cliHamrCapture))
+                {
+                    GD.PrintErr($"[Hamr] Unknown --hamr-capture '{cliHamrCapture}'; falling back to default.");
+                }
+                captureMode = DisplayServer.GetName() == "headless"
+                    ? HamrCaptureMode.None
+                    : HamrCaptureMode.VideoAndFrame;
+            }
+
+            bool headlessTelemetry = captureMode == HamrCaptureMode.None;
+            _hamrHost = new RustToDustHamrHost(this, cliHamrDir, cliHull, spawnX, spawnZ, headlessTelemetry);
+            var hamrOptions = new HamrSessionOptions(_hamrHost.SessionDir)
+            {
+                DefaultCaptureMode = captureMode,
+                LeftHandedCoordinates = false
+            };
+            if (headlessTelemetry)
+            {
+                hamrOptions.InitialSettleFrames = 0;
+                hamrOptions.WindowEndSettleFrames = 0;
+            }
+            _hamrSession = new HamrSession(_hamrHost, hamrOptions);
         }
         _showcaseShot = (cliShowcase
             ?? cliRefPose
@@ -2080,7 +2115,11 @@ public partial class Main : Node3D
         _liveWeatherProvider = null;
     }
 
-    internal void ResetForHamr() => Reset(_seed, _mapKind, skipInitialDrop: true);
+    internal void ResetForHamr()
+    {
+        _pendingRenderSimEvents.Clear();
+        Reset(_seed, _mapKind, skipInitialDrop: true);
+    }
 
     private void RequestRematchOrResetForHamr()
     {
@@ -4076,6 +4115,31 @@ public partial class Main : Node3D
         }
     }
 
+    private static bool TryParseHamrCaptureMode(string? raw, out HamrCaptureMode mode)
+    {
+        mode = HamrCaptureMode.VideoAndFrame;
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            return false;
+        }
+        switch (raw.Trim().ToLowerInvariant().Replace('-', '_'))
+        {
+            case "none":
+                mode = HamrCaptureMode.None;
+                return true;
+            case "frame_only":
+            case "frameonly":
+                mode = HamrCaptureMode.FrameOnly;
+                return true;
+            case "video_and_frame":
+            case "videoandframe":
+                mode = HamrCaptureMode.VideoAndFrame;
+                return true;
+            default:
+                return false;
+        }
+    }
+
     internal static string? GetCliArg(string flag, bool allowBareFlag = false) =>
         GetCliArgCore(flag, allowBareFlag, allowNegativeNumber: false);
 
@@ -4632,7 +4696,21 @@ public partial class Main : Node3D
             _session.SubmitLocalInput(in input, isPhysicsTick: true);
         }
 
-        _hamrHost?.CollectAfterPhysicsStep();
+        if (_hamrHost is not null)
+        {
+            _hamrPhysicsEvents.Clear();
+            _session.DrainSimEvents(_hamrPhysicsEvents);
+            if (_hamrPhysicsEvents.Count > 0)
+            {
+                _hamrHost.RecordSimEvents(_hamrPhysicsEvents);
+                _pendingRenderSimEvents.AddRange(_hamrPhysicsEvents);
+                if (_pendingRenderSimEvents.Count > 4096)
+                {
+                    _pendingRenderSimEvents.RemoveRange(0, _pendingRenderSimEvents.Count - 4096);
+                }
+            }
+            _hamrHost.CollectAfterPhysicsStep();
+        }
     }
 
     private void BeginNonBlockingTransition(
@@ -5315,10 +5393,16 @@ public partial class Main : Node3D
             return;
         }
         _frameEvents.Clear();
-        _session.DrainSimEvents(_frameEvents);
-        if (_hamrHost is not null && _frameEvents.Count > 0)
+        if (_pendingRenderSimEvents.Count > 0)
         {
-            _hamrHost.RecordSimEvents(_frameEvents);
+            _frameEvents.AddRange(_pendingRenderSimEvents);
+            _pendingRenderSimEvents.Clear();
+        }
+        int preDrainCount = _frameEvents.Count;
+        _session.DrainSimEvents(_frameEvents);
+        if (_hamrHost is not null && _frameEvents.Count > preDrainCount)
+        {
+            _hamrHost.RecordSimEvents(_frameEvents, preDrainCount);
         }
 
         _frameFootsteps.Clear();

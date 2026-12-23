@@ -15,7 +15,7 @@ namespace RustToDust.Client;
 /// Owns no video muxing, file-IPC polling, or bespoke steering; all session state and brain/intent
 /// execution is driven by <see cref="HamrSession"/>.
 /// </summary>
-internal sealed class RustToDustHamrHost : IHamrHost, IDisposable
+internal sealed class RustToDustHamrHost : IHamrHost, IHamrRichTelemetryHost, IDisposable
 {
     private const int DefaultCaptureWidth = 960;
     private const int DefaultCaptureHeight = 540;
@@ -27,11 +27,13 @@ internal sealed class RustToDustHamrHost : IHamrHost, IDisposable
     private readonly string? _initialHull;
     private readonly float? _initialSpawnX;
     private readonly float? _initialSpawnZ;
+    private readonly bool _headlessTelemetry;
 
     private RustToDustEinheriAdapter? _adapter;
     private readonly List<ContenderCollisionRecord> _collisionScratch = new(32);
     private readonly List<HamrCollisionEvent> _pendingCollisions = new(32);
     private readonly List<string> _pendingEvents = new(32);
+    private readonly List<HamrDigestEventDto> _pendingStructuredEvents = new(32);
 
     private string _cameraMode = "chase";
     private Vector3 _freeCamPos;
@@ -51,7 +53,8 @@ internal sealed class RustToDustHamrHost : IHamrHost, IDisposable
         string sessionDir,
         string? initialHull,
         float? initialSpawnX,
-        float? initialSpawnZ)
+        float? initialSpawnZ,
+        bool headlessTelemetry = false)
     {
         _main = main ?? throw new ArgumentNullException(nameof(main));
         if (string.IsNullOrWhiteSpace(sessionDir))
@@ -64,7 +67,8 @@ internal sealed class RustToDustHamrHost : IHamrHost, IDisposable
         _initialHull = string.IsNullOrWhiteSpace(initialHull) ? null : initialHull.Trim();
         _initialSpawnX = initialSpawnX;
         _initialSpawnZ = initialSpawnZ;
-        GD.Print($"[Hamr] SessionDir={_sessionDir} hull={_initialHull ?? "(default)"}");
+        _headlessTelemetry = headlessTelemetry;
+        GD.Print($"[Hamr] SessionDir={_sessionDir} hull={_initialHull ?? "(default)"} headless_telemetry={_headlessTelemetry}");
     }
 
     public bool SetupSession(Main main)
@@ -111,6 +115,7 @@ internal sealed class RustToDustHamrHost : IHamrHost, IDisposable
         if (op.Reset)
         {
             _pendingCollisions.Clear();
+            _pendingStructuredEvents.Clear();
             AddEvent("dev_op:reset");
             _main.ResetForHamr();
             RebindAfterReset();
@@ -279,12 +284,16 @@ internal sealed class RustToDustHamrHost : IHamrHost, IDisposable
 
     public void FlushRender()
     {
+        if (_headlessTelemetry)
+        {
+            return;
+        }
         _main.FlushHamrWorldAndRender(alpha: 1f);
     }
 
     public string? CaptureFramePng(string outPath)
     {
-        if (DisplayServer.GetName() == "headless")
+        if (_headlessTelemetry || DisplayServer.GetName() == "headless")
         {
             return null;
         }
@@ -339,12 +348,295 @@ internal sealed class RustToDustHamrHost : IHamrHost, IDisposable
             });
         }
 
-        UpdateChaseCameraAutoTrack(local);
+        if (!_headlessTelemetry)
+        {
+            UpdateChaseCameraAutoTrack(local);
+        }
     }
 
-    public void RecordSimEvents(IReadOnlyList<ISimEvent> events)
+    public HamrContactDescriptor? DescribeSelf()
     {
-        for (int i = 0; i < events.Count && _pendingEvents.Count < MaxBufferedEvents; i++)
+        if (_main.Session is not LocalArenaSession local)
+        {
+            return null;
+        }
+
+        ContenderState player = local.LocalContender;
+        ChassisGrid grid = player.Grid;
+        ChassisSpec spec = grid.Spec;
+
+        int weaponCount = 0;
+        float maxRange = 0f;
+        for (int i = 0; i < grid.Mounted.Count; i++)
+        {
+            ModuleSpec mod = grid.Mounted[i].Spec;
+            if (mod.Kind == HardpointKind.Weapon)
+            {
+                weaponCount++;
+                if (mod.WeaponRange > maxRange)
+                {
+                    maxRange = mod.WeaponRange;
+                }
+            }
+        }
+
+        var tags = BuildChassisTags(spec);
+        return new HamrContactDescriptor
+        {
+            DisplayName = string.IsNullOrWhiteSpace(spec.Name) ? spec.Id : spec.Name,
+            Category = "chassis",
+            Tags = tags,
+            Stats = new Dictionary<string, float>(5)
+            {
+                ["max_speed"] = MathF.Round(spec.MaxSpeed, 2),
+                ["core_hp"] = MathF.Round(grid.CoreHp, 2),
+                ["armor_ratio"] = MathF.Round(grid.TotalArmorRatio(), 3),
+                ["weapons"] = weaponCount,
+                ["max_range"] = MathF.Round(maxRange, 1)
+            }
+        };
+    }
+
+    public HamrContactDescriptor? DescribeContact(ulong handleId)
+    {
+        if (_main.Session is not LocalArenaSession local)
+        {
+            return null;
+        }
+
+        MatchState state = local.ViewState;
+
+        if (handleId >= RustToDustEinheriAdapter.DropHandleBase && handleId < RustToDustEinheriAdapter.PodHandleBase)
+        {
+            int dropId = (int)(handleId - RustToDustEinheriAdapter.DropHandleBase);
+            var drops = state.GroundDrops;
+            for (int i = 0; i < drops.Count; i++)
+            {
+                GroundDrop d = drops[i];
+                if (d.Id != dropId || d.PickedUp)
+                {
+                    continue;
+                }
+
+                if (d.Chassis is { } chSpec)
+                {
+                    var tags = BuildChassisTags(chSpec);
+                    bool isUpgrade = Catalog.GetChassisUpgradeScore(chSpec) >
+                                     Catalog.GetChassisUpgradeScore(local.LocalContender.Grid.Spec);
+                    tags.Add(isUpgrade ? "upgrade" : "non_upgrade");
+                    if (d.IsSalvagedWreck)
+                    {
+                        tags.Add("wreck");
+                    }
+                    if (d.IsContested)
+                    {
+                        tags.Add("contested");
+                    }
+
+                    return new HamrContactDescriptor
+                    {
+                        DisplayName = string.IsNullOrWhiteSpace(chSpec.Name) ? chSpec.Id : chSpec.Name,
+                        Category = "chassis",
+                        Tags = tags,
+                        Stats = new Dictionary<string, float>(2)
+                        {
+                            ["max_speed"] = MathF.Round(chSpec.MaxSpeed, 2),
+                            ["core_hp"] = MathF.Round(ComputeChassisMaxCoreHp(chSpec), 2)
+                        }
+                    };
+                }
+
+                if (d.Module is { } modSpec)
+                {
+                    bool isWeapon = modSpec.Kind == HardpointKind.Weapon;
+                    var tags = new List<string>(4) { modSpec.Kind.ToString().ToLowerInvariant() };
+                    if (modSpec.IsImperial)
+                    {
+                        tags.Add("imperial");
+                    }
+                    if (d.IsContested)
+                    {
+                        tags.Add("contested");
+                    }
+
+                    var stats = new Dictionary<string, float>(3);
+                    if (isWeapon)
+                    {
+                        stats["damage"] = MathF.Round(modSpec.WeaponDamage, 2);
+                        stats["range"] = MathF.Round(modSpec.WeaponRange, 1);
+                        stats["cooldown"] = MathF.Round(modSpec.FireCooldown, 3);
+                    }
+                    else
+                    {
+                        if (modSpec.CoolingPower > 0f) stats["cooling"] = MathF.Round(modSpec.CoolingPower, 2);
+                        if (modSpec.ThrustBonus > 0f) stats["thrust"] = MathF.Round(modSpec.ThrustBonus, 2);
+                        if (modSpec.ArmorBonus > 0f) stats["armor"] = MathF.Round(modSpec.ArmorBonus, 2);
+                    }
+
+                    return new HamrContactDescriptor
+                    {
+                        DisplayName = string.IsNullOrWhiteSpace(modSpec.Name) ? modSpec.Id : modSpec.Name,
+                        Category = isWeapon ? "weapon" : "module",
+                        Tags = tags,
+                        Stats = stats
+                    };
+                }
+
+                if (d.RepairKind != FieldRepairKind.None)
+                {
+                    bool isNano = d.RepairKind == FieldRepairKind.InstantCoreKit;
+                    var tags = new List<string>(2) { isNano ? "nanokit" : "patch" };
+                    if (d.IsContested)
+                    {
+                        tags.Add("contested");
+                    }
+
+                    return new HamrContactDescriptor
+                    {
+                        DisplayName = isNano ? "Instant Core Nanokit" : "Field Repair Patch",
+                        Category = "repair",
+                        Tags = tags
+                    };
+                }
+
+                return null;
+            }
+            return null;
+        }
+
+        if (TargetStableIds.TryDecode(handleId, out TargetKind kind, out int entityId))
+        {
+            if (kind == TargetKind.Contender && (uint)entityId < (uint)state.Contenders.Count)
+            {
+                ContenderState c = state.Contenders[entityId];
+                ChassisSpec cSpec = c.Grid.Spec;
+                var tags = BuildChassisTags(cSpec);
+                tags.Add(state.AreAllies(local.LocalContenderId, c.Id) ? "ally" : "hostile");
+                if (c.IsHuman)
+                {
+                    tags.Add("human");
+                }
+
+                return new HamrContactDescriptor
+                {
+                    DisplayName = string.IsNullOrWhiteSpace(cSpec.Name) ? cSpec.Id : cSpec.Name,
+                    Category = "combatant",
+                    Tags = tags,
+                    Stats = new Dictionary<string, float>(2)
+                    {
+                        ["max_speed"] = MathF.Round(cSpec.MaxSpeed, 2),
+                        ["core_hp"] = MathF.Round(c.Grid.CoreHp, 2)
+                    }
+                };
+            }
+
+            if (kind == TargetKind.Spectator)
+            {
+                var specs = state.Spectators.Spectators;
+                for (int i = 0; i < specs.Count; i++)
+                {
+                    SpectatorState sp = specs[i];
+                    if (sp.Id != entityId)
+                    {
+                        continue;
+                    }
+
+                    ChassisSpec spSpec = sp.Grid.Spec;
+                    var tags = BuildChassisTags(spSpec);
+                    tags.Add("spectator");
+                    tags.Add(sp.Stance.ToString().ToLowerInvariant());
+                    float maxSpeed = sp.MaxSpeed > 0f ? sp.MaxSpeed : spSpec.MaxSpeed;
+
+                    return new HamrContactDescriptor
+                    {
+                        DisplayName = string.IsNullOrWhiteSpace(spSpec.Name) ? spSpec.Id : spSpec.Name,
+                        Category = "combatant",
+                        Tags = tags,
+                        Stats = new Dictionary<string, float>(2)
+                        {
+                            ["max_speed"] = MathF.Round(maxSpeed, 2),
+                            ["core_hp"] = MathF.Round(sp.Grid.CoreHp, 2)
+                        }
+                    };
+                }
+            }
+            return null;
+        }
+
+        if (handleId >= RustToDustEinheriAdapter.StructureHandleBase &&
+            handleId < RustToDustEinheriAdapter.HoldRingObjectiveHandle)
+        {
+            int bIdx = (int)(handleId - RustToDustEinheriAdapter.StructureHandleBase);
+            if (state.SionMap is { } sionMap && (uint)bIdx < (uint)sionMap.Buildings.Count)
+            {
+                SionBuildingAabb b = sionMap.Buildings[bIdx];
+                return new HamrContactDescriptor
+                {
+                    DisplayName = $"Building #{bIdx}",
+                    Category = "structure",
+                    Tags = new List<string> { "breachable", "building" },
+                    Stats = new Dictionary<string, float>(2)
+                    {
+                        ["width_m"] = MathF.Round(b.HalfX * 2f, 1),
+                        ["height_m"] = MathF.Round(b.HalfY * 2f, 1)
+                    }
+                };
+            }
+            return null;
+        }
+
+        if (handleId == RustToDustEinheriAdapter.HoldRingObjectiveHandle)
+        {
+            return new HamrContactDescriptor
+            {
+                DisplayName = "Safe Ring Center",
+                Category = "objective",
+                Tags = new List<string> { "safe_ring", "hold_ring" },
+                Stats = new Dictionary<string, float>(1)
+                {
+                    ["safe_radius"] = MathF.Round(state.Spectators.SafeRadius, 1)
+                }
+            };
+        }
+
+        if (handleId == ArenaSession.StadiumFootballStableId)
+        {
+            return new HamrContactDescriptor
+            {
+                DisplayName = "Stadium Football",
+                Category = "objective",
+                Tags = new List<string> { "football", "stadium" }
+            };
+        }
+
+        return null;
+    }
+
+    public void DrainStructuredEvents(List<HamrDigestEventDto> eventsOut)
+    {
+        if (_pendingStructuredEvents.Count == 0)
+        {
+            return;
+        }
+        eventsOut.AddRange(_pendingStructuredEvents);
+        _pendingStructuredEvents.Clear();
+    }
+
+    public void RecordSimEvents(IReadOnlyList<ISimEvent> events, int startIndex = 0)
+    {
+        LocalArenaSession? local = _main.Session as LocalArenaSession;
+        MatchState? state = local?.ViewState;
+        ContenderState? self = local?.LocalContender;
+        int localId = local?.LocalContenderId ?? -1;
+        double simTimeS = state is not null ? Math.Round(state.Time, 4) : 0.0;
+        System.Numerics.Vector3 selfPos = self is not null
+            ? new System.Numerics.Vector3(self.X, self.Y, self.Z)
+            : System.Numerics.Vector3.Zero;
+        System.Numerics.Vector3 selfFwd = self is not null
+            ? new System.Numerics.Vector3(MathF.Sin(self.Yaw), 0f, MathF.Cos(self.Yaw))
+            : System.Numerics.Vector3.UnitZ;
+
+        for (int i = Math.Max(0, startIndex); i < events.Count; i++)
         {
             switch (events[i])
             {
@@ -353,21 +645,121 @@ internal sealed class RustToDustHamrHost : IHamrHost, IDisposable
                     break;
                 case ContenderEliminatedEvent e:
                     AddEvent($"eliminated:victim={e.VictimId},killer={e.KillerId}");
+                    if (state is not null && self is not null)
+                    {
+                        bool isDeath = e.VictimId == localId;
+                        ulong subjHandle = isDeath
+                            ? (e.KillerId >= 0
+                                ? (e.IsSpectatorKiller
+                                    ? TargetStableIds.ForSpectator(e.KillerId)
+                                    : TargetStableIds.ForContender(e.KillerId))
+                                : 0UL)
+                            : TargetStableIds.ForContender(e.VictimId);
+                        TryComputeEntityBearingAndDistance(
+                            state,
+                            selfPos,
+                            selfFwd,
+                            isDeath ? e.KillerId : e.VictimId,
+                            isDeath && e.IsSpectatorKiller,
+                            out float? bearingDeg,
+                            out float? distM);
+                        AddStructuredEvent(new HamrDigestEventDto
+                        {
+                            SimTimeS = simTimeS,
+                            Kind = isDeath ? "death" : "kill",
+                            SubjectHandle = subjHandle,
+                            BearingDeg = bearingDeg,
+                            DistanceM = distM,
+                            Detail = $"victim={e.VictimId},killer={e.KillerId}"
+                        });
+                    }
                     break;
                 case SpectatorDestroyedEvent s:
                     AddEvent($"spectator_destroyed:spec={s.SpectatorId},killer={s.KillerContenderId}");
+                    if (state is not null && self is not null)
+                    {
+                        TryComputeEntityBearingAndDistance(
+                            state,
+                            selfPos,
+                            selfFwd,
+                            s.SpectatorId,
+                            isSpectator: true,
+                            out float? bearingDeg,
+                            out float? distM);
+                        AddStructuredEvent(new HamrDigestEventDto
+                        {
+                            SimTimeS = simTimeS,
+                            Kind = "kill",
+                            SubjectHandle = TargetStableIds.ForSpectator(s.SpectatorId),
+                            BearingDeg = bearingDeg,
+                            DistanceM = distM,
+                            Detail = $"spectator={s.SpectatorId},killer={s.KillerContenderId}"
+                        });
+                    }
                     break;
                 case ContenderLoadoutEvent l:
                     AddEvent($"loadout:contender={l.ContenderId},chassis={l.ChassisId}");
+                    if (l.ContenderId == localId)
+                    {
+                        AddStructuredEvent(new HamrDigestEventDto
+                        {
+                            SimTimeS = simTimeS,
+                            Kind = "loadout_changed",
+                            SubjectHandle = TargetStableIds.ForContender(l.ContenderId),
+                            Detail = l.ChassisId
+                        });
+                    }
                     break;
                 case OverheatAlertEvent o when o.IsOverheating:
                     AddEvent($"overheat:contender={o.ContenderId}");
+                    if (o.ContenderId == localId)
+                    {
+                        AddStructuredEvent(new HamrDigestEventDto
+                        {
+                            SimTimeS = simTimeS,
+                            Kind = "overheat",
+                            SubjectHandle = TargetStableIds.ForContender(o.ContenderId),
+                            Detail = $"contender={o.ContenderId}"
+                        });
+                    }
                     break;
                 case WallBreachEvent w:
                     AddEvent($"wall_breach:bldg={w.BuildingId},zone={w.ZoneIndex}");
+                    if (self is not null)
+                    {
+                        var toHit = new System.Numerics.Vector3(w.HitX - selfPos.X, 0f, w.HitZ - selfPos.Z);
+                        float? bearingDeg = toHit.LengthSquared() > 1e-4f
+                            ? MathF.Round(HamrWindowAccumulator.ComputeBearingDeg(selfFwd, toHit, leftHanded: false), 1)
+                            : null;
+                        AddStructuredEvent(new HamrDigestEventDto
+                        {
+                            SimTimeS = simTimeS,
+                            Kind = "wall_breach",
+                            SubjectHandle = RustToDustEinheriAdapter.StructureHandleBase + (uint)w.BuildingId,
+                            BearingDeg = bearingDeg,
+                            DistanceM = MathF.Round(toHit.Length(), 1),
+                            Detail = $"bldg={w.BuildingId},zone={w.ZoneIndex}"
+                        });
+                    }
                     break;
                 case StadiumGoalEvent g:
                     AddEvent($"stadium_goal:scorer={g.ScorerContenderId},sign={g.GoalSign}");
+                    if (self is not null)
+                    {
+                        var toGoal = new System.Numerics.Vector3(g.GoalX - selfPos.X, 0f, g.GoalZ - selfPos.Z);
+                        float? bearingDeg = toGoal.LengthSquared() > 1e-4f
+                            ? MathF.Round(HamrWindowAccumulator.ComputeBearingDeg(selfFwd, toGoal, leftHanded: false), 1)
+                            : null;
+                        AddStructuredEvent(new HamrDigestEventDto
+                        {
+                            SimTimeS = simTimeS,
+                            Kind = "objective_scored",
+                            SubjectHandle = ArenaSession.StadiumFootballStableId,
+                            BearingDeg = bearingDeg,
+                            DistanceM = MathF.Round(toGoal.Length(), 1),
+                            Detail = $"scorer={g.ScorerContenderId},sign={g.GoalSign}"
+                        });
+                    }
                     break;
                 case MatchStartedEvent:
                     AddEvent("match_started");
@@ -532,6 +924,107 @@ internal sealed class RustToDustHamrHost : IHamrHost, IDisposable
         if (_pendingEvents.Count < MaxBufferedEvents)
         {
             _pendingEvents.Add(message);
+        }
+    }
+
+    private void AddStructuredEvent(HamrDigestEventDto ev)
+    {
+        if (_pendingStructuredEvents.Count < MaxBufferedEvents)
+        {
+            _pendingStructuredEvents.Add(ev);
+        }
+    }
+
+    private static List<string> BuildChassisTags(ChassisSpec spec)
+    {
+        var tags = new List<string>(4);
+        string mobility = spec.Mobility.ToString().ToLowerInvariant();
+        tags.Add(mobility);
+        if (spec.IsVtol && mobility != "vtol")
+        {
+            tags.Add("vtol");
+        }
+        if (spec.IsWalker && mobility != "walker")
+        {
+            tags.Add("walker");
+        }
+        if (!string.IsNullOrWhiteSpace(spec.VehicleClass))
+        {
+            string vc = spec.VehicleClass.Trim().ToLowerInvariant();
+            if (!tags.Contains(vc))
+            {
+                tags.Add(vc);
+            }
+        }
+        return tags;
+    }
+
+    private static float ComputeChassisMaxCoreHp(ChassisSpec spec)
+    {
+        int activeCount = 0;
+        for (int i = 0; i < spec.Mask.Length; i++)
+        {
+            if (spec.Mask[i])
+            {
+                activeCount++;
+            }
+        }
+        return 100f + activeCount * 8f + spec.BaseCellArmor * 2.5f;
+    }
+
+    private static void TryComputeEntityBearingAndDistance(
+        MatchState state,
+        System.Numerics.Vector3 selfPos,
+        System.Numerics.Vector3 selfFwd,
+        int entityId,
+        bool isSpectator,
+        out float? bearingDeg,
+        out float? distanceM)
+    {
+        bearingDeg = null;
+        distanceM = null;
+        if (entityId < 0)
+        {
+            return;
+        }
+
+        float tx, tz;
+        if (isSpectator)
+        {
+            var specs = state.Spectators.Spectators;
+            SpectatorState? found = null;
+            for (int i = 0; i < specs.Count; i++)
+            {
+                if (specs[i].Id == entityId)
+                {
+                    found = specs[i];
+                    break;
+                }
+            }
+            if (found is null)
+            {
+                return;
+            }
+            tx = found.X;
+            tz = found.Z;
+        }
+        else if ((uint)entityId < (uint)state.Contenders.Count)
+        {
+            ContenderState c = state.Contenders[entityId];
+            tx = c.X;
+            tz = c.Z;
+        }
+        else
+        {
+            return;
+        }
+
+        var delta = new System.Numerics.Vector3(tx - selfPos.X, 0f, tz - selfPos.Z);
+        float lenSq = delta.LengthSquared();
+        distanceM = MathF.Round(MathF.Sqrt(lenSq), 1);
+        if (lenSq > 1e-4f)
+        {
+            bearingDeg = MathF.Round(HamrWindowAccumulator.ComputeBearingDeg(selfFwd, delta, leftHanded: false), 1);
         }
     }
 
