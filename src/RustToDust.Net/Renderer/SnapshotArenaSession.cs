@@ -898,6 +898,11 @@ namespace RustToDust.Net.Renderer
 
         public ClientRayHit CastStaticWorldRayClosest(Vector3 origin, Vector3 translation)
         {
+            if (!float.IsFinite(origin.X) || !float.IsFinite(origin.Y) || !float.IsFinite(origin.Z))
+            {
+                return new ClientRayHit(false, 0UL, Vector3.Zero, Vector3.UnitY, 1f);
+            }
+
             float maxDist = translation.Length();
             if (!float.IsFinite(maxDist) || maxDist <= 1e-5f)
             {

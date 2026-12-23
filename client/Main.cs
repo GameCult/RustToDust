@@ -7,8 +7,10 @@ using System.Net.Sockets;
 using System.Threading.Tasks;
 using Godot;
 using GameCult.Hamr;
+using GameCult.Networking.Quic;
 using RustToDust.Core;
 using RustToDust.Net;
+using RustToDust.Net.Renderer;
 using RustToDust.Ymir;
 
 namespace RustToDust.Client;
@@ -34,6 +36,7 @@ public partial class Main : Node3D
     internal const int DefaultNetPort = 3076;
 
     private readonly WorldRenderRig _rig = new();
+    private RendererDaemonHost? _rendererDaemonHost;
     private TerrainRenderer _terrain => _rig.Terrain;
     private WorldCityRenderer _worldCity => _rig.WorldCity;
     private SionTileOccluderRenderer _sionOccluders => _rig.SionOccluders;
@@ -340,6 +343,13 @@ public partial class Main : Node3D
     private bool InitializeSettingsAndCli()
     {
         ClientAssets.EnsureAssetsRootRegistered();
+
+        if (GetCliArg("--renderer-daemon", allowBareFlag: true) is not null)
+        {
+            InitializeRendererDaemonMode();
+            return false;
+        }
+
         GetViewport().UseTaa = true;
 
         if (!TryInitializeCleanFeed())
@@ -3909,6 +3919,172 @@ public partial class Main : Node3D
     internal static string? GetCliArg(string flag, bool allowBareFlag = false) =>
         GetCliArgCore(flag, allowBareFlag, allowNegativeNumber: false);
 
+    internal static List<string> GetCliArgs(string flag)
+    {
+        var results = new List<string>();
+        static void Collect(string[] args, string flagName, List<string> dest, int startIndex = 0)
+        {
+            string prefix = flagName + "=";
+            for (int i = startIndex; i < args.Length; i++)
+            {
+                string a = args[i];
+                if (a.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                {
+                    dest.Add(a[prefix.Length..]);
+                }
+                else if (a.Equals(flagName, StringComparison.OrdinalIgnoreCase) &&
+                         i + 1 < args.Length &&
+                         !args[i + 1].StartsWith("-", StringComparison.Ordinal))
+                {
+                    dest.Add(args[i + 1]);
+                    i++;
+                }
+            }
+        }
+
+        Collect(OS.GetCmdlineUserArgs(), flag, results);
+        if (results.Count == 0)
+        {
+            Collect(OS.GetCmdlineArgs(), flag, results);
+        }
+        if (results.Count == 0)
+        {
+            Collect(System.Environment.GetCommandLineArgs(), flag, results, startIndex: 1);
+        }
+        return results;
+    }
+
+    private void InitializeRendererDaemonMode()
+    {
+        if (DisplayServer.GetName() == "headless")
+        {
+            const string msg = "[RendererDaemon] Refusing to start with --headless display server (Vulkan GPU SubViewport required).";
+            GD.PrintErr(msg);
+            Console.Error.WriteLine(msg);
+            Console.Error.Flush();
+            GetTree().Quit(1);
+            return;
+        }
+
+        string listenRaw = GetCliArg("--listen") ?? "127.0.0.1:4090";
+        if (!EndpointPinParser.TryParse(listenRaw, 4090, out ParsedEndpointPin listenParsed, out string? listenErr) ||
+            !IPAddress.TryParse(listenParsed.Host, out IPAddress? listenIp))
+        {
+            string msg = $"[RendererDaemon] Invalid --listen '{listenRaw}': {listenErr ?? "expected <ip>:<port>"}.";
+            GD.PrintErr(msg);
+            Console.Error.WriteLine(msg);
+            Console.Error.Flush();
+            GetTree().Quit(1);
+            return;
+        }
+
+        var allowedPeers = new List<QuicPeerId>();
+        foreach (string rawPeer in GetCliArgs("--allow-client-rpk"))
+        {
+            if (!QuicPeerId.TryParse(rawPeer.Trim(), out QuicPeerId peerId) || !peerId.IsValid)
+            {
+                string msg = $"[RendererDaemon] Invalid --allow-client-rpk '{rawPeer}': expected 64-hex QuicPeerId.";
+                GD.PrintErr(msg);
+                Console.Error.WriteLine(msg);
+                Console.Error.Flush();
+                GetTree().Quit(1);
+                return;
+            }
+            allowedPeers.Add(peerId);
+        }
+
+        bool allowAnyInsecure = GetCliArg("--allow-any-client-rpk-insecure", allowBareFlag: true) is not null;
+        try
+        {
+            _ = RendererDaemonServerSecurity.BuildServerTrustPolicy(
+                listenIp,
+                allowedPeers,
+                allowAnyInsecure,
+                out _);
+        }
+        catch (Exception ex)
+        {
+            GD.PrintErr($"[RendererDaemon] {ex.Message}");
+            Console.Error.WriteLine(ex.Message);
+            Console.Error.Flush();
+            GetTree().Quit(1);
+            return;
+        }
+
+        ArenaMapKind? preloadMap = null;
+        string? preloadRaw = GetCliArg("--preload-map");
+        if (!string.IsNullOrWhiteSpace(preloadRaw))
+        {
+            if (preloadRaw.Equals("sion", StringComparison.OrdinalIgnoreCase))
+            {
+                preloadMap = ArenaMapKind.Sion;
+            }
+            else if (preloadRaw.Equals("desert", StringComparison.OrdinalIgnoreCase))
+            {
+                preloadMap = ArenaMapKind.Desert;
+            }
+            else
+            {
+                string msg = $"[RendererDaemon] Invalid --preload-map '{preloadRaw}': expected 'sion' or 'desert'.";
+                GD.PrintErr(msg);
+                Console.Error.WriteLine(msg);
+                Console.Error.Flush();
+                GetTree().Quit(1);
+                return;
+            }
+        }
+
+        int maxStreams = 16;
+        if (GetCliArg("--max-streams") is { Length: > 0 } maxStreamsRaw)
+        {
+            if (!int.TryParse(maxStreamsRaw, NumberStyles.Integer, CultureInfo.InvariantCulture, out maxStreams) || maxStreams < 1)
+            {
+                string msg = $"[RendererDaemon] Invalid --max-streams '{maxStreamsRaw}': expected integer >= 1.";
+                GD.PrintErr(msg);
+                Console.Error.WriteLine(msg);
+                Console.Error.Flush();
+                GetTree().Quit(1);
+                return;
+            }
+        }
+
+        int maxQueue = 32;
+        if (GetCliArg("--max-queue") is { Length: > 0 } maxQueueRaw)
+        {
+            if (!int.TryParse(maxQueueRaw, NumberStyles.Integer, CultureInfo.InvariantCulture, out maxQueue) || maxQueue < 1)
+            {
+                string msg = $"[RendererDaemon] Invalid --max-queue '{maxQueueRaw}': expected integer >= 1.";
+                GD.PrintErr(msg);
+                Console.Error.WriteLine(msg);
+                Console.Error.Flush();
+                GetTree().Quit(1);
+                return;
+            }
+        }
+
+        string rpkKeyFile = GetCliArg("--rpk-key-file") ?? "renderer_rpk.seed";
+        string? gfxPath = ResolveGraphicsSettingsPath();
+        _graphicsSettings = GraphicsSettings.Load(gfxPath);
+        ApplyGraphicsEnvOverrides(_graphicsSettings);
+        _gameSettings = GameSettings.Load(ResolveGameSettingsPath(), gfxPath, persistMigrated: false);
+        _inputBindings = InputBindings.Load(ResolveInputBindingsPath());
+
+        var daemonConfig = new RendererDaemonConfig
+        {
+            ListenEndPoint = new IPEndPoint(listenIp, listenParsed.Port),
+            RpkKeyFilePath = rpkKeyFile,
+            AllowedClientPeers = allowedPeers,
+            AllowAnyClientRpkInsecure = allowAnyInsecure,
+            PreloadMapKind = preloadMap,
+            MaxStreams = maxStreams,
+            MaxQueue = maxQueue
+        };
+
+        _rendererDaemonHost = new RendererDaemonHost(daemonConfig, _graphicsSettings, _gameSettings, _inputBindings);
+        AddChild(_rendererDaemonHost);
+        _bootStage = BootStage.Ready;
+    }
+
     internal static float? TryGetCliFloatArg(string flag)
     {
         string? raw = GetCliArgCore(flag, allowBareFlag: false, allowNegativeNumber: true);
@@ -4552,6 +4728,10 @@ public partial class Main : Node3D
 
     public override void _Process(double delta)
     {
+        if (_rendererDaemonHost is not null)
+        {
+            return;
+        }
         if (_tourQuitCode.HasValue)
         {
             GetTree().Quit(_tourQuitCode.Value);
