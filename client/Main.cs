@@ -12,6 +12,7 @@ using RustToDust.Core;
 using RustToDust.Net;
 using RustToDust.Net.Renderer;
 using RustToDust.Ymir;
+using RustToDust.Ymir.Hamr;
 
 namespace RustToDust.Client;
 
@@ -404,7 +405,7 @@ public partial class Main : Node3D
             }
 
             bool headlessTelemetry = captureMode == HamrCaptureMode.None;
-            _hamrHost = new RustToDustHamrHost(this, cliHamrDir, cliHull, spawnX, spawnZ, headlessTelemetry);
+            _hamrHost = new RustToDustHamrHost(new GodotHamrHostBackend(this, headlessTelemetry), cliHamrDir, cliHull, spawnX, spawnZ, headlessTelemetry);
             var hamrOptions = new HamrSessionOptions(_hamrHost.SessionDir)
             {
                 DefaultCaptureMode = captureMode,
@@ -904,7 +905,7 @@ public partial class Main : Node3D
         }
         else if (_hamrHost is not null && _hamrSession is not null && _session is not null)
         {
-            if (_hamrHost.SetupSession(this))
+            if (_hamrHost.SetupSession())
             {
                 _hamrSession.BeginSession();
             }
@@ -6302,10 +6303,14 @@ public partial class Main : Node3D
             lookDir = new Vector3(rigPose.LookDir.X, rigPose.LookDir.Y, rigPose.LookDir.Z);
             camRight = new Vector3(rigPose.CamRight.X, rigPose.CamRight.Y, rigPose.CamRight.Z);
             if (_hamrHost is not null &&
-                _hamrHost.TryComputeCameraOverride(p, new Vector3(posInterp.X, posInterp.Y, posInterp.Z), out Vector3 hamrCamPos, out Vector3 hamrLookDir))
+                _hamrHost.TryComputeCameraOverride(
+                    p,
+                    new System.Numerics.Vector3(posInterp.X, posInterp.Y, posInterp.Z),
+                    out System.Numerics.Vector3 hamrCamPos,
+                    out System.Numerics.Vector3 hamrLookDir))
             {
-                camPos = hamrCamPos;
-                lookDir = hamrLookDir;
+                camPos = new Vector3(hamrCamPos.X, hamrCamPos.Y, hamrCamPos.Z);
+                lookDir = new Vector3(hamrLookDir.X, hamrLookDir.Y, hamrLookDir.Z);
                 Vector3 hamrRight = lookDir.Cross(Vector3.Up);
                 if (hamrRight.LengthSquared() > 1e-4f)
                 {

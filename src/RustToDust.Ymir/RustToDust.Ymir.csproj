@@ -14,6 +14,8 @@
     <PackageReference Include="GameCult.Ymir.Box3D" Version="$(RtdVendorPackageVersion)" Condition="'$(UsePackagedYmir)' == 'true'" />
     <ProjectReference Include="$(CultLibRoot)/src/GameCult.Einherjar/GameCult.Einherjar.csproj" Condition="'$(UsePackagedCultLib)' != 'true'" />
     <PackageReference Include="GameCult.Einherjar" Version="$(RtdVendorPackageVersion)" Condition="'$(UsePackagedCultLib)' == 'true'" />
+    <ProjectReference Include="$(CultLibRoot)/src/GameCult.Hamr/GameCult.Hamr.csproj" Condition="'$(UsePackagedCultLib)' != 'true'" />
+    <PackageReference Include="GameCult.Hamr" Version="$(RtdVendorPackageVersion)" Condition="'$(UsePackagedCultLib)' == 'true'" />
   </ItemGroup>
 
   <ItemGroup Condition="'$(UsePackagedYmir)' == 'true' and '$(OS)' == 'Windows_NT'">

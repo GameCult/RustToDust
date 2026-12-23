@@ -1,28 +1,25 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Numerics;
 using GameCult.Einherjar;
 using GameCult.Hamr;
-using Godot;
 using RustToDust.Core;
-using RustToDust.Ymir;
 using RustToDust.Ymir.Einheri;
 
-namespace RustToDust.Client;
+namespace RustToDust.Ymir.Hamr;
 
 /// <summary>
-/// Thin GameCult.Hamr host adapter over RustToDust's Godot client and <see cref="RustToDustEinheriAdapter"/>.
-/// Owns no video muxing, file-IPC polling, or bespoke steering; all session state and brain/intent
-/// execution is driven by <see cref="HamrSession"/>.
+/// Shared Godot-free GameCult.Hamr host adapter over <see cref="IHamrHostBackend"/> and
+/// <see cref="RustToDustEinheriAdapter"/>. Owns no video muxing, file-IPC polling, or
+/// bespoke steering; all session state and brain/intent execution is driven by <see cref="HamrSession"/>.
 /// </summary>
-internal sealed class RustToDustHamrHost : IHamrHost, IHamrRichTelemetryHost, IDisposable
+public sealed class RustToDustHamrHost : IHamrHost, IHamrRichTelemetryHost, IDisposable
 {
-    private const int DefaultCaptureWidth = 960;
-    private const int DefaultCaptureHeight = 540;
     private const int MaxBufferedCollisions = 128;
     private const int MaxBufferedEvents = 128;
 
-    private readonly Main _main;
+    private readonly IHamrHostBackend _backend;
     private readonly string _sessionDir;
     private readonly string? _initialHull;
     private readonly float? _initialSpawnX;
@@ -43,20 +40,24 @@ internal sealed class RustToDustHamrHost : IHamrHost, IHamrRichTelemetryHost, ID
 
     public string SessionDir => _sessionDir;
 
+    public bool QuitRequested { get; private set; }
+
+    public int ExitCode { get; private set; }
+
     public IEinheri Actor => _adapter
         ?? throw new InvalidOperationException("Hamr actor is not bound to an active LocalArenaSession.");
 
     public SmartObjectOntology? Ontology => RustToDustAffordances.Ontology;
 
     public RustToDustHamrHost(
-        Main main,
+        IHamrHostBackend backend,
         string sessionDir,
         string? initialHull,
         float? initialSpawnX,
         float? initialSpawnZ,
         bool headlessTelemetry = false)
     {
-        _main = main ?? throw new ArgumentNullException(nameof(main));
+        _backend = backend ?? throw new ArgumentNullException(nameof(backend));
         if (string.IsNullOrWhiteSpace(sessionDir))
         {
             throw new ArgumentException("Session directory cannot be empty.", nameof(sessionDir));
@@ -68,14 +69,14 @@ internal sealed class RustToDustHamrHost : IHamrHost, IHamrRichTelemetryHost, ID
         _initialSpawnX = initialSpawnX;
         _initialSpawnZ = initialSpawnZ;
         _headlessTelemetry = headlessTelemetry;
-        GD.Print($"[Hamr] SessionDir={_sessionDir} hull={_initialHull ?? "(default)"} headless_telemetry={_headlessTelemetry}");
+        _backend.LogInfo($"[Hamr] SessionDir={_sessionDir} hull={_initialHull ?? "(default)"} headless_telemetry={_headlessTelemetry}");
     }
 
-    public bool SetupSession(Main main)
+    public bool SetupSession()
     {
-        if (main.Session is not LocalArenaSession local)
+        if (_backend.Session is not LocalArenaSession local)
         {
-            GD.PrintErr("[Hamr] Expected LocalArenaSession.");
+            _backend.LogError("[Hamr] Expected LocalArenaSession.");
             RequestQuit(1);
             return false;
         }
@@ -88,7 +89,7 @@ internal sealed class RustToDustHamrHost : IHamrHost, IHamrRichTelemetryHost, ID
 
     public void RebindAfterReset()
     {
-        if (_main.Session is LocalArenaSession resetLocal)
+        if (_backend.Session is LocalArenaSession resetLocal)
         {
             ConfigureInitialActorPose(resetLocal);
             BindAdapter(resetLocal);
@@ -117,11 +118,11 @@ internal sealed class RustToDustHamrHost : IHamrHost, IHamrRichTelemetryHost, ID
             _pendingCollisions.Clear();
             _pendingStructuredEvents.Clear();
             AddEvent("dev_op:reset");
-            _main.ResetForHamr();
+            _backend.ResetSession();
             RebindAfterReset();
         }
 
-        if (_main.Session is not LocalArenaSession local)
+        if (_backend.Session is not LocalArenaSession local)
         {
             return;
         }
@@ -147,7 +148,7 @@ internal sealed class RustToDustHamrHost : IHamrHost, IHamrRichTelemetryHost, ID
             }
             else
             {
-                GD.PrintErr($"[Hamr] Unknown swap_archetype '{trimmed}'.");
+                _backend.LogError($"[Hamr] Unknown swap_archetype '{trimmed}'.");
                 AddEvent($"dev_op:unknown_archetype:{trimmed}");
             }
         }
@@ -199,7 +200,7 @@ internal sealed class RustToDustHamrHost : IHamrHost, IHamrRichTelemetryHost, ID
             };
             if (_cameraMode == "free" && !_hasFreeCamPos)
             {
-                _freeCamPos = _main.Camera.GlobalPosition;
+                _freeCamPos = _backend.CurrentCameraPosition;
                 _hasFreeCamPos = true;
             }
             else if (_cameraMode != "free")
@@ -211,13 +212,13 @@ internal sealed class RustToDustHamrHost : IHamrHost, IHamrRichTelemetryHost, ID
         _hasExplicitCameraOverride = yawDeg.HasValue || pitchDeg.HasValue;
 
         float yawRad = yawDeg.HasValue && float.IsFinite(yawDeg.Value)
-            ? Mathf.DegToRad(yawDeg.Value)
-            : _main.CameraYaw;
+            ? DegToRad(yawDeg.Value)
+            : _backend.CameraYaw;
         float pitchRad = pitchDeg.HasValue && float.IsFinite(pitchDeg.Value)
-            ? Math.Clamp(Mathf.DegToRad(pitchDeg.Value), Mathf.DegToRad(-78f), Mathf.DegToRad(62f))
-            : _main.CameraPitch;
+            ? Math.Clamp(DegToRad(pitchDeg.Value), DegToRad(-78f), DegToRad(62f))
+            : _backend.CameraPitch;
 
-        _main.ApplyHamrCameraState(yawRad, pitchRad, resetRig: false);
+        _backend.ApplyCameraState(yawRad, pitchRad, resetRig: false);
     }
 
     public bool TryComputeCameraOverride(
@@ -230,28 +231,33 @@ internal sealed class RustToDustHamrHost : IHamrHost, IHamrRichTelemetryHost, ID
         {
             case "top_down":
             {
-                float yaw = _main.CameraYaw;
+                float yaw = _backend.CameraYaw;
                 Vector3 offset = new(-MathF.Sin(yaw) * 10f, 55f, -MathF.Cos(yaw) * 10f);
                 camPos = posInterp + offset;
-                lookDir = (posInterp - camPos).Normalized();
+                lookDir = NormalizeOrFallback(posInterp - camPos, -Vector3.UnitY);
                 return true;
             }
 
             case "orbit":
             {
-                float yaw = _main.CameraYaw;
-                float pitch = Math.Clamp(_main.CameraPitch, Mathf.DegToRad(-78f), Mathf.DegToRad(62f));
+                float yaw = _backend.CameraYaw;
+                float pitch = Math.Clamp(_backend.CameraPitch, DegToRad(-78f), DegToRad(62f));
                 float dist = MathF.Max(14f, player.Grid.Spec.HalfLength * 4.5f);
                 float cosP = MathF.Cos(pitch);
                 float sinP = MathF.Sin(pitch);
-                Vector3 backDir = new Vector3(-MathF.Sin(yaw) * cosP, MathF.Max(0.15f, sinP), -MathF.Cos(yaw) * cosP).Normalized();
+                Vector3 backDir = NormalizeOrFallback(
+                    new Vector3(-MathF.Sin(yaw) * cosP, MathF.Max(0.15f, sinP), -MathF.Cos(yaw) * cosP),
+                    -Vector3.UnitZ);
                 camPos = posInterp + backDir * dist;
-                float minTerrainY = _main.Session.ViewState.Terrain.SampleHeight(camPos.X, camPos.Z) + 1.5f;
-                if (camPos.Y < minTerrainY)
+                if (_backend.Session is LocalArenaSession local)
                 {
-                    camPos.Y = minTerrainY;
+                    float minTerrainY = local.ViewState.Terrain.SampleHeight(camPos.X, camPos.Z) + 1.5f;
+                    if (camPos.Y < minTerrainY)
+                    {
+                        camPos.Y = minTerrainY;
+                    }
                 }
-                lookDir = (posInterp + Vector3.Up * 1.0f - camPos).Normalized();
+                lookDir = NormalizeOrFallback(posInterp + Vector3.UnitY * 1.0f - camPos, Vector3.UnitZ);
                 return true;
             }
 
@@ -259,14 +265,16 @@ internal sealed class RustToDustHamrHost : IHamrHost, IHamrRichTelemetryHost, ID
             {
                 if (!_hasFreeCamPos)
                 {
-                    _freeCamPos = _main.Camera.GlobalPosition;
+                    _freeCamPos = _backend.CurrentCameraPosition;
                     _hasFreeCamPos = true;
                 }
                 camPos = _freeCamPos;
-                float yaw = _main.CameraYaw;
-                float pitch = Math.Clamp(_main.CameraPitch, Mathf.DegToRad(-78f), Mathf.DegToRad(62f));
+                float yaw = _backend.CameraYaw;
+                float pitch = Math.Clamp(_backend.CameraPitch, DegToRad(-78f), DegToRad(62f));
                 float cosP = MathF.Cos(pitch);
-                lookDir = new Vector3(MathF.Sin(yaw) * cosP, -MathF.Sin(pitch), MathF.Cos(yaw) * cosP).Normalized();
+                lookDir = NormalizeOrFallback(
+                    new Vector3(MathF.Sin(yaw) * cosP, -MathF.Sin(pitch), MathF.Cos(yaw) * cosP),
+                    Vector3.UnitZ);
                 return true;
             }
 
@@ -279,7 +287,7 @@ internal sealed class RustToDustHamrHost : IHamrHost, IHamrRichTelemetryHost, ID
 
     public void SyncPauseState(bool paused)
     {
-        _main.SyncHamrPauseState(pausedRenderAlpha: 1f);
+        _backend.SyncPauseState(pausedRenderAlpha: 1f);
     }
 
     public void FlushRender()
@@ -288,46 +296,33 @@ internal sealed class RustToDustHamrHost : IHamrHost, IHamrRichTelemetryHost, ID
         {
             return;
         }
-        _main.FlushHamrWorldAndRender(alpha: 1f);
+        _backend.FlushRender(alpha: 1f);
     }
 
     public string? CaptureFramePng(string outPath)
     {
-        if (_headlessTelemetry || DisplayServer.GetName() == "headless")
+        if (_headlessTelemetry)
         {
             return null;
         }
 
-        Image? img = _main.GetViewport()?.GetTexture()?.GetImage();
-        if (img is null)
+        HamrCameraOverride? cameraOverride = null;
+        if (_backend.Session is LocalArenaSession local)
         {
-            return null;
+            ContenderState player = local.LocalContender;
+            var pos = new Vector3(player.X, player.Y, player.Z);
+            if (TryComputeCameraOverride(player, pos, out Vector3 camPos, out Vector3 lookDir))
+            {
+                cameraOverride = new HamrCameraOverride(camPos, lookDir);
+            }
         }
 
-        int w = img.GetWidth();
-        int h = img.GetHeight();
-        if (w > DefaultCaptureWidth || h > DefaultCaptureHeight)
-        {
-            img.Resize(DefaultCaptureWidth, DefaultCaptureHeight, Image.Interpolation.Bilinear);
-        }
-        else if ((w & 1) != 0 || (h & 1) != 0)
-        {
-            img.Resize(Math.Max(2, w & ~1), Math.Max(2, h & ~1), Image.Interpolation.Bilinear);
-        }
-
-        Error err = img.SavePng(outPath);
-        if (err != Error.Ok)
-        {
-            GD.PrintErr($"[Hamr] Failed saving PNG '{outPath}': {err}");
-            return null;
-        }
-
-        return outPath;
+        return _backend.CaptureFramePng(outPath, in cameraOverride);
     }
 
     public void CollectAfterPhysicsStep()
     {
-        if (_main.Session is not LocalArenaSession local)
+        if (_backend.Session is not LocalArenaSession local)
         {
             return;
         }
@@ -356,7 +351,7 @@ internal sealed class RustToDustHamrHost : IHamrHost, IHamrRichTelemetryHost, ID
 
     public HamrContactDescriptor? DescribeSelf()
     {
-        if (_main.Session is not LocalArenaSession local)
+        if (_backend.Session is not LocalArenaSession local)
         {
             return null;
         }
@@ -399,7 +394,7 @@ internal sealed class RustToDustHamrHost : IHamrHost, IHamrRichTelemetryHost, ID
 
     public HamrContactDescriptor? DescribeContact(ulong handleId)
     {
-        if (_main.Session is not LocalArenaSession local)
+        if (_backend.Session is not LocalArenaSession local)
         {
             return null;
         }
@@ -624,19 +619,37 @@ internal sealed class RustToDustHamrHost : IHamrHost, IHamrRichTelemetryHost, ID
 
     public void RecordSimEvents(IReadOnlyList<ISimEvent> events, int startIndex = 0)
     {
-        LocalArenaSession? local = _main.Session as LocalArenaSession;
+        int clampedStart = Math.Max(0, startIndex);
+        if (clampedStart < events.Count)
+        {
+            if (clampedStart == 0)
+            {
+                _backend.BufferRenderEvents(events);
+            }
+            else
+            {
+                var slice = new List<ISimEvent>(events.Count - clampedStart);
+                for (int i = clampedStart; i < events.Count; i++)
+                {
+                    slice.Add(events[i]);
+                }
+                _backend.BufferRenderEvents(slice);
+            }
+        }
+
+        LocalArenaSession? local = _backend.Session;
         MatchState? state = local?.ViewState;
         ContenderState? self = local?.LocalContender;
         int localId = local?.LocalContenderId ?? -1;
         double simTimeS = state is not null ? Math.Round(state.Time, 4) : 0.0;
-        System.Numerics.Vector3 selfPos = self is not null
-            ? new System.Numerics.Vector3(self.X, self.Y, self.Z)
-            : System.Numerics.Vector3.Zero;
-        System.Numerics.Vector3 selfFwd = self is not null
-            ? new System.Numerics.Vector3(MathF.Sin(self.Yaw), 0f, MathF.Cos(self.Yaw))
-            : System.Numerics.Vector3.UnitZ;
+        Vector3 selfPos = self is not null
+            ? new Vector3(self.X, self.Y, self.Z)
+            : Vector3.Zero;
+        Vector3 selfFwd = self is not null
+            ? new Vector3(MathF.Sin(self.Yaw), 0f, MathF.Cos(self.Yaw))
+            : Vector3.UnitZ;
 
-        for (int i = Math.Max(0, startIndex); i < events.Count; i++)
+        for (int i = clampedStart; i < events.Count; i++)
         {
             switch (events[i])
             {
@@ -727,7 +740,7 @@ internal sealed class RustToDustHamrHost : IHamrHost, IHamrRichTelemetryHost, ID
                     AddEvent($"wall_breach:bldg={w.BuildingId},zone={w.ZoneIndex}");
                     if (self is not null)
                     {
-                        var toHit = new System.Numerics.Vector3(w.HitX - selfPos.X, 0f, w.HitZ - selfPos.Z);
+                        var toHit = new Vector3(w.HitX - selfPos.X, 0f, w.HitZ - selfPos.Z);
                         float? bearingDeg = toHit.LengthSquared() > 1e-4f
                             ? MathF.Round(HamrWindowAccumulator.ComputeBearingDeg(selfFwd, toHit, leftHanded: false), 1)
                             : null;
@@ -746,7 +759,7 @@ internal sealed class RustToDustHamrHost : IHamrHost, IHamrRichTelemetryHost, ID
                     AddEvent($"stadium_goal:scorer={g.ScorerContenderId},sign={g.GoalSign}");
                     if (self is not null)
                     {
-                        var toGoal = new System.Numerics.Vector3(g.GoalX - selfPos.X, 0f, g.GoalZ - selfPos.Z);
+                        var toGoal = new Vector3(g.GoalX - selfPos.X, 0f, g.GoalZ - selfPos.Z);
                         float? bearingDeg = toGoal.LengthSquared() > 1e-4f
                             ? MathF.Round(HamrWindowAccumulator.ComputeBearingDeg(selfFwd, toGoal, leftHanded: false), 1)
                             : null;
@@ -793,8 +806,10 @@ internal sealed class RustToDustHamrHost : IHamrHost, IHamrRichTelemetryHost, ID
 
     public void RequestQuit(int exitCode)
     {
+        QuitRequested = true;
+        ExitCode = exitCode;
         Dispose();
-        _main.GetTree().Quit(exitCode);
+        _backend.RequestQuit(exitCode);
     }
 
     public void Dispose()
@@ -826,7 +841,7 @@ internal sealed class RustToDustHamrHost : IHamrHost, IHamrRichTelemetryHost, ID
             }
             else
             {
-                GD.PrintErr($"[Hamr] Unknown --hull '{_initialHull}', keeping '{player.Grid.Spec.Id}'.");
+                _backend.LogError($"[Hamr] Unknown --hull '{_initialHull}', keeping '{player.Grid.Spec.Id}'.");
             }
         }
 
@@ -846,13 +861,13 @@ internal sealed class RustToDustHamrHost : IHamrHost, IHamrRichTelemetryHost, ID
         _cameraMode = "chase";
         _hasFreeCamPos = false;
         _hasExplicitCameraOverride = false;
-        _main.ApplyHamrCameraState(player.Yaw, initPitch, resetRig: true);
+        _backend.ApplyCameraState(player.Yaw, initPitch, resetRig: true);
     }
 
     private float ComputeDefaultChasePitch(ContenderState player) =>
         player.Grid.Spec.IsVtol
-            ? Mathf.DegToRad(5f)
-            : (_main.MapKind == ArenaMapKind.Sion ? Mathf.DegToRad(5f) : Mathf.DegToRad(12f));
+            ? DegToRad(5f)
+            : (_backend.MapKind == ArenaMapKind.Sion ? DegToRad(5f) : DegToRad(12f));
 
     private void UpdateChaseCameraAutoTrack(LocalArenaSession local)
     {
@@ -871,7 +886,7 @@ internal sealed class RustToDustHamrHost : IHamrHost, IHamrRichTelemetryHost, ID
 
         if (_adapter.HasActiveAimTarget)
         {
-            System.Numerics.Vector3 aimPos = _adapter.LastAimWorldPos;
+            Vector3 aimPos = _adapter.LastAimWorldPos;
             float eyeY = MatchRules.GetObserverEyeY(player.Y, player.Grid.Spec);
             float dx = aimPos.X - player.X;
             float dy = aimPos.Y - eyeY;
@@ -881,7 +896,7 @@ internal sealed class RustToDustHamrHost : IHamrHost, IHamrRichTelemetryHost, ID
             {
                 targetYaw = MathF.Atan2(dx, dz);
                 float aimPitchDown = MathF.Atan2(-dy, horizDist);
-                targetPitch = Math.Clamp(aimPitchDown, Mathf.DegToRad(5f), Mathf.DegToRad(22f));
+                targetPitch = Math.Clamp(aimPitchDown, DegToRad(5f), DegToRad(22f));
             }
         }
 
@@ -894,12 +909,12 @@ internal sealed class RustToDustHamrHost : IHamrHost, IHamrRichTelemetryHost, ID
             targetPitch = ComputeDefaultChasePitch(player);
         }
 
-        float curYaw = float.IsFinite(_main.CameraYaw) ? _main.CameraYaw : targetYaw;
-        float curPitch = float.IsFinite(_main.CameraPitch) ? _main.CameraPitch : targetPitch;
+        float curYaw = float.IsFinite(_backend.CameraYaw) ? _backend.CameraYaw : targetYaw;
+        float curPitch = float.IsFinite(_backend.CameraPitch) ? _backend.CameraPitch : targetPitch;
         float yawDelta = WrapAngleRad(targetYaw - curYaw);
         float pitchDelta = targetPitch - curPitch;
         if (MathF.Abs(yawDelta) <= 1e-4f && MathF.Abs(pitchDelta) <= 1e-4f &&
-            float.IsFinite(_main.CameraYaw) && float.IsFinite(_main.CameraPitch))
+            float.IsFinite(_backend.CameraYaw) && float.IsFinite(_backend.CameraPitch))
         {
             return;
         }
@@ -907,7 +922,15 @@ internal sealed class RustToDustHamrHost : IHamrHost, IHamrRichTelemetryHost, ID
         float alpha = 1f - MathF.Exp(-6.0f * ArenaSession.FixedDt);
         float newYaw = WrapAngleRad(curYaw + yawDelta * alpha);
         float newPitch = curPitch + pitchDelta * alpha;
-        _main.ApplyHamrCameraState(newYaw, newPitch, resetRig: false);
+        _backend.ApplyCameraState(newYaw, newPitch, resetRig: false);
+    }
+
+    private static float DegToRad(float degrees) => degrees * (MathF.PI / 180f);
+
+    private static Vector3 NormalizeOrFallback(Vector3 v, Vector3 fallback)
+    {
+        float lenSq = v.LengthSquared();
+        return lenSq > 1e-8f ? v / MathF.Sqrt(lenSq) : fallback;
     }
 
     private static float WrapAngleRad(float angle)
@@ -974,8 +997,8 @@ internal sealed class RustToDustHamrHost : IHamrHost, IHamrRichTelemetryHost, ID
 
     private static void TryComputeEntityBearingAndDistance(
         MatchState state,
-        System.Numerics.Vector3 selfPos,
-        System.Numerics.Vector3 selfFwd,
+        Vector3 selfPos,
+        Vector3 selfFwd,
         int entityId,
         bool isSpectator,
         out float? bearingDeg,
@@ -1019,7 +1042,7 @@ internal sealed class RustToDustHamrHost : IHamrHost, IHamrRichTelemetryHost, ID
             return;
         }
 
-        var delta = new System.Numerics.Vector3(tx - selfPos.X, 0f, tz - selfPos.Z);
+        var delta = new Vector3(tx - selfPos.X, 0f, tz - selfPos.Z);
         float lenSq = delta.LengthSquared();
         distanceM = MathF.Round(MathF.Sqrt(lenSq), 1);
         if (lenSq > 1e-4f)

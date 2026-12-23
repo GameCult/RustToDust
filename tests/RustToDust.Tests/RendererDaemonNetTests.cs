@@ -6,11 +6,13 @@ using System.Numerics;
 using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
+using GameCult.Hamr;
 using GameCult.Networking.Quic;
 using RustToDust.Core;
 using RustToDust.Net;
 using RustToDust.Net.Renderer;
 using RustToDust.Ymir;
+using RustToDust.Ymir.Hamr;
 using Xunit;
 
 namespace RustToDust.Tests
@@ -359,6 +361,235 @@ namespace RustToDust.Tests
             };
             Assert.True(validReq.TryValidate(out string? okErr));
             Assert.Null(okErr);
+        }
+
+        [Fact]
+        public void NullHamrHostBackend_VisionlessStepping_StepsSimulationWithoutDaemonOrPngs()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), $"rtd-hamr-null-{Guid.NewGuid():N}");
+            Directory.CreateDirectory(tempDir);
+            try
+            {
+                using var backend = new NullHamrHostBackend(
+                    seed: 42,
+                    mapKind: ArenaMapKind.Desert,
+                    logInfo: _ => { },
+                    logError: _ => { });
+                using var host = new RustToDustHamrHost(
+                    backend,
+                    tempDir,
+                    initialHull: "jackal",
+                    initialSpawnX: null,
+                    initialSpawnZ: null,
+                    headlessTelemetry: true);
+
+                var options = new HamrSessionOptions(host.SessionDir)
+                {
+                    DefaultCaptureMode = HamrCaptureMode.None,
+                    LeftHandedCoordinates = false,
+                    InitialSettleFrames = 0,
+                    WindowEndSettleFrames = 0
+                };
+                var session = new HamrSession(host, options);
+                Assert.True(host.SetupSession());
+                session.BeginSession();
+
+                // Pump until ready.json is written.
+                string readyPath = Path.Combine(tempDir, "ready.json");
+                for (int i = 0; i < 20 && !File.Exists(readyPath); i++)
+                {
+                    session.StepProcessFrame(ArenaSession.FixedDt);
+                }
+                Assert.True(File.Exists(readyPath));
+                Assert.True(session.IsSimulationPaused);
+
+                float t0 = backend.Session!.ViewState.Time;
+
+                // Issue a 0.25s step command via cmd_0001.json.
+                string cmd1Path = Path.Combine(tempDir, "cmd_0001.json");
+                string state1Path = Path.Combine(tempDir, "state_0001.json");
+                File.WriteAllText(cmd1Path, "{\"duration_s\": 0.25}");
+
+                var events = new List<ISimEvent>(32);
+                var zeroInput = new PlayerInput(0f, 0f, 0f, 0f, false, false, false);
+                bool stepped = false;
+                for (int iter = 0; iter < 400; iter++)
+                {
+                    if (!session.IsSimulationPaused)
+                    {
+                        session.StepSimulationTick(ArenaSession.FixedDt);
+                        backend.Session.SubmitLocalInput(in zeroInput, isPhysicsTick: true);
+                        events.Clear();
+                        backend.Session.DrainSimEvents(events);
+                        if (events.Count > 0)
+                        {
+                            host.RecordSimEvents(events);
+                        }
+                        host.CollectAfterPhysicsStep();
+                        stepped = true;
+                    }
+                    session.StepProcessFrame(ArenaSession.FixedDt);
+                    if (stepped && File.Exists(state1Path) && session.IsSimulationPaused)
+                    {
+                        break;
+                    }
+                }
+
+                Assert.True(stepped);
+                Assert.True(File.Exists(state1Path));
+                Assert.True(session.IsSimulationPaused);
+                Assert.True(backend.Session.ViewState.Time > t0 + 0.1f);
+                Assert.Equal("jackal", backend.Session.LocalContender.Grid.Spec.Id);
+                Assert.Empty(Directory.GetFiles(tempDir, "*.png", SearchOption.AllDirectories));
+
+                // Issue quit command via cmd_0002.json.
+                File.WriteAllText(Path.Combine(tempDir, "cmd_0002.json"), "{\"duration_s\": 0.0, \"quit\": true}");
+                for (int i = 0; i < 40 && !host.QuitRequested; i++)
+                {
+                    session.StepProcessFrame(ArenaSession.FixedDt);
+                }
+
+                Assert.True(host.QuitRequested);
+                Assert.Equal(0, host.ExitCode);
+                Assert.True(backend.QuitRequested);
+            }
+            finally
+            {
+                try { Directory.Delete(tempDir, recursive: true); } catch { }
+            }
+        }
+
+        [Fact]
+        public async Task RendererDaemonHamrBackend_CaptureFramePng_StreamsToLoopbackDaemonAndWritesAtomicPng()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), $"rtd-hamr-daemon-{Guid.NewGuid():N}");
+            Directory.CreateDirectory(tempDir);
+
+            using var serverRuntime = new QuicRuntime();
+            using var serverIdentity = QuicRpkIdentity.Generate();
+            using var serverEndpoint = QuicEndpoint.BindServer(
+                serverRuntime,
+                new IPEndPoint(IPAddress.Loopback, 0),
+                serverIdentity,
+                QuicTrustPolicy.AllowAnyRpkInsecureOptIn());
+
+            var receivedCameraKinds = new List<RenderCameraKind>();
+            byte[] fakePng1 = new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x01 };
+            byte[] fakePng2 = new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x02 };
+
+            using var serverCts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            Task serverTask = Task.Run(async () =>
+            {
+                try
+                {
+                    using QuicConnection? conn = await serverEndpoint.AcceptAsync(serverCts.Token).ConfigureAwait(false);
+                    if (conn is null)
+                    {
+                        return;
+                    }
+
+                    int reqNum = 0;
+                    while (!serverCts.IsCancellationRequested && !conn.IsClosed)
+                    {
+                        QuicStream? rpcStream = await conn.AcceptStreamAsync(serverCts.Token).ConfigureAwait(false);
+                        if (rpcStream is null)
+                        {
+                            break;
+                        }
+
+                        using (rpcStream)
+                        {
+                            var incoming = await RenderStreamFraming.ReadMessageAsync(rpcStream, serverCts.Token).ConfigureAwait(false);
+                            if (!incoming.HasValue)
+                            {
+                                continue;
+                            }
+
+                            RenderBatchRequest req = RendererDaemonCodec.DeserializeRequest(incoming.Value.Payload);
+                            Assert.True(req.TryValidate(out _));
+                            reqNum++;
+                            receivedCameraKinds.Add(req.Cameras[0].Kind);
+
+                            var resp = new RenderBatchResponse
+                            {
+                                Status = RenderStatus.Ok,
+                                WorldSyncMs = 0.4f,
+                                Frames = new List<RenderedFrameDto>
+                                {
+                                    new()
+                                    {
+                                        CameraSlot = 0,
+                                        Width = req.Output.Width,
+                                        Height = req.Output.Height,
+                                        Format = RenderOutputFormat.Png,
+                                        Payload = reqNum == 1 ? fakePng1 : fakePng2,
+                                        RenderMs = 2.1f,
+                                        EncodeMs = 0.7f
+                                    }
+                                }
+                            };
+                            byte[] respBytes = RendererDaemonCodec.SerializeResponse(resp);
+                            await RenderStreamFraming.WriteMessageAsync(rpcStream, incoming.Value.MsgSeq, respBytes, fin: true, serverCts.Token).ConfigureAwait(false);
+                        }
+                    }
+                }
+                catch (OperationCanceledException)
+                {
+                }
+            });
+
+            try
+            {
+                string connectUri = $"127.0.0.1:{serverEndpoint.BoundPort}@{serverIdentity.PeerId.ToHex()}";
+                var clientOpts = RendererDaemonClientOptions.FromEndpoint(connectUri, requestTimeout: TimeSpan.FromSeconds(20));
+                await using var client = new RendererDaemonClient(clientOpts);
+                RendererStreamHandle streamHandle = client.OpenStream(StreamId.FromName("hamr-backend-test"));
+
+                var outputSpec = new RenderOutputSpec { Width = 320, Height = 180, Format = RenderOutputFormat.Png };
+                using var backend = new RendererDaemonHamrBackend(
+                    seed: 42,
+                    mapKind: ArenaMapKind.Desert,
+                    streamHandle,
+                    outputSpec,
+                    overlayMode: RenderOverlayMode.Clean,
+                    ct: serverCts.Token,
+                    logInfo: _ => { },
+                    logError: _ => { });
+                using var host = new RustToDustHamrHost(
+                    backend,
+                    tempDir,
+                    initialHull: "bastion",
+                    initialSpawnX: null,
+                    initialSpawnZ: null,
+                    headlessTelemetry: false);
+
+                Assert.True(host.SetupSession());
+
+                // 1. Default Chase camera capture
+                string png1Path = Path.Combine(tempDir, "frame_chase.png");
+                string? result1 = host.CaptureFramePng(png1Path);
+                Assert.Equal(png1Path, result1);
+                Assert.True(File.Exists(png1Path));
+                Assert.Equal(fakePng1, File.ReadAllBytes(png1Path));
+
+                // 2. Top-down override -> FreePose capture
+                host.SetCamera(yawDeg: 45f, pitchDeg: 10f, mode: "top_down");
+                string png2Path = Path.Combine(tempDir, "frame_topdown.png");
+                string? result2 = host.CaptureFramePng(png2Path);
+                Assert.Equal(png2Path, result2);
+                Assert.True(File.Exists(png2Path));
+                Assert.Equal(fakePng2, File.ReadAllBytes(png2Path));
+
+                Assert.Equal(2, backend.TotalFramesCaptured);
+                Assert.Equal(new[] { RenderCameraKind.Chase, RenderCameraKind.FreePose }, receivedCameraKinds);
+                Assert.Empty(Directory.GetFiles(tempDir, "*.tmp"));
+            }
+            finally
+            {
+                serverCts.Cancel();
+                await serverTask;
+                try { Directory.Delete(tempDir, recursive: true); } catch { }
+            }
         }
     }
 }

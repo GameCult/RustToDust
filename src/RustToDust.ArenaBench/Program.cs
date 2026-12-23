@@ -39,6 +39,8 @@ namespace RustToDust.ArenaBench
                         return MapAuditCommand.Run(args[1..]);
                     case "nav-crossings":
                         return NavCrossingsCommand.Run(args[1..]);
+                    case "hamr":
+                        return HamrCommand.Run(args[1..]);
                 }
             }
 
