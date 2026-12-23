@@ -129,6 +129,7 @@ namespace RustToDust.Ymir
         private bool _inSecondaryPropBlast;
         private readonly List<DroneDestroyedNotice> _droneDestroyedScratch = new(8);
         private readonly List<OrdnanceNetEvent> _ordnanceNetScratch = new(64);
+        private readonly List<MountedModule> _mountedFireScratch = new(16);
         private readonly Func<float, float, float, float, float, float, bool> _hasLineOfSightFunc;
         private readonly Func<int, IBotBrain>? _botBrainFactory;
         private long _forwardedPodEventId;
@@ -7372,7 +7373,7 @@ namespace RustToDust.Ymir
                         view: view);
                 }
 
-                if (!c.Grid.Spec.IsVtol)
+                if (c.IsGroundedActive && !c.Grid.Spec.IsVtol)
                 {
                     TryAutoPointDefenseFire(c, shooterSpectator: null, shooterStableId, shooterQuat, view);
                 }
@@ -7413,7 +7414,7 @@ namespace RustToDust.Ymir
                         shooterSpectator: s);
                 }
 
-                if (!s.Grid.Spec.IsVtol)
+                if (s.Alive && !s.Grid.Spec.IsVtol)
                 {
                     TryAutoPointDefenseFire(shooterContender: null, shooterSpectator: s, shooterStableId, specQuat, view);
                 }
@@ -7533,8 +7534,17 @@ namespace RustToDust.Ymir
                 return;
             }
 
+            if (!IsShooterAlive(shooterContender, shooterSpectator))
+            {
+                return;
+            }
+
             bool isSpectator = shooterSpectator is not null;
             ChassisGrid grid = isSpectator ? shooterSpectator!.Grid : shooterContender!.Grid;
+            if (grid.Mounted.Count == 0)
+            {
+                return;
+            }
             Vector3 shooterPos = isSpectator
                 ? new Vector3(shooterSpectator!.X, shooterSpectator.Y, shooterSpectator.Z)
                 : new Vector3(shooterContender!.X, shooterContender.Y, shooterContender.Z);
@@ -7542,128 +7552,121 @@ namespace RustToDust.Ymir
             string shooterLabel = isSpectator ? $"{shooterSpectator!.Tier} Spectator" : shooterContender!.Name;
             const float maxPdTrackRange = 140f;
 
+            _mountedFireScratch.Clear();
             for (int m = 0; m < grid.Mounted.Count; m++)
             {
-                var mod = grid.Mounted[m];
-                if (mod.Spec.Kind != HardpointKind.Weapon ||
-                    !mod.Spec.IsWideArc ||
-                    mod.Cooldown > 0f ||
-                    mod.ThermalLocked ||
-                    mod.CurrentPerformance <= 0.05f)
+                _mountedFireScratch.Add(grid.Mounted[m]);
+            }
+            int mountedSnapshotCount = _mountedFireScratch.Count;
+
+            try
+            {
+                for (int m = 0; m < mountedSnapshotCount; m++)
                 {
-                    continue;
-                }
-
-                // Avoid self-cooking on auto-PD if close to thermal ceiling
-                if (mod.CurrentTemp > mod.Spec.OptimalTemp + mod.Spec.PlateauWidth * 0.45f)
-                {
-                    continue;
-                }
-
-                var hp = grid.ResolveHardpoint(mod);
-                if (hp is null || !grid.IsHardpointOperational(hp))
-                {
-                    continue;
-                }
-
-                var (minPitch, maxPitch) = MatchRules.GetEffectivePitchArc(hp, mod.Spec);
-                float range = MathF.Min(maxPdTrackRange, MathF.Max(5f, mod.Spec.WeaponRange));
-                float rangeSq = range * range;
-
-                ContenderState? bestVtol = null;
-                float bestDistSq = rangeSq;
-
-                for (int j = 0; j < State.Contenders.Count; j++)
-                {
-                    var other = State.Contenders[j];
-                    if (!other.IsGroundedActive || !other.Grid.Spec.IsVtol)
+                    if (!IsShooterAlive(shooterContender, shooterSpectator))
+                    {
+                        break;
+                    }
+                    ChassisGrid liveGrid = isSpectator ? shooterSpectator!.Grid : shooterContender!.Grid;
+                    if (!ReferenceEquals(liveGrid, grid) || grid.Mounted.Count == 0)
+                    {
+                        break;
+                    }
+                    var mod = _mountedFireScratch[m];
+                    if (!ContainsMountedModule(grid.Mounted, mod))
                     {
                         continue;
                     }
-                    if (!isSpectator && (other.Id == shooterContender!.Id || State.AreAllies(shooterContender.Id, other.Id)))
+                    if (mod.Spec.Kind != HardpointKind.Weapon ||
+                        !mod.Spec.IsWideArc ||
+                        mod.Cooldown > 0f ||
+                        mod.ThermalLocked ||
+                        mod.CurrentPerformance <= 0.05f)
                     {
                         continue;
                     }
 
-                    float groundH = State.Terrain.SampleHeight(other.X, other.Z);
-                    float agl = (other.Y - other.Grid.Spec.HalfHeight) - groundH;
-                    if (agl <= 2.0f)
+                    // Avoid self-cooking on auto-PD if close to thermal ceiling
+                    if (mod.CurrentTemp > mod.Spec.OptimalTemp + mod.Spec.PlateauWidth * 0.45f)
                     {
                         continue;
                     }
 
-                    float targetY = MatchRules.GetTargetAimY(other.Y, other.Grid.Spec);
-                    Vector3 muzzle = ComputeWeaponMuzzle(shooterPos, shooterYaw, grid.Spec, other.X, other.Z);
-                    Vector3 delta = new Vector3(other.X - muzzle.X, targetY - muzzle.Y, other.Z - muzzle.Z);
-                    float d2 = delta.LengthSquared();
-                    if (d2 > bestDistSq)
+                    var hp = grid.ResolveHardpoint(mod);
+                    if (hp is null || !grid.IsHardpointOperational(hp))
                     {
                         continue;
                     }
 
-                    float pitchDeg = MatchRules.ComputeLocalPitchDeg(delta, shooterQuat);
-                    if (pitchDeg < minPitch || pitchDeg > maxPitch)
+                    var (minPitch, maxPitch) = MatchRules.GetEffectivePitchArc(hp, mod.Spec);
+                    float range = MathF.Min(maxPdTrackRange, MathF.Max(5f, mod.Spec.WeaponRange));
+                    float rangeSq = range * range;
+
+                    ContenderState? bestVtol = null;
+                    float bestDistSq = rangeSq;
+
+                    for (int j = 0; j < State.Contenders.Count; j++)
                     {
-                        continue;
+                        var other = State.Contenders[j];
+                        if (!other.IsGroundedActive || !other.Grid.Spec.IsVtol)
+                        {
+                            continue;
+                        }
+                        if (!isSpectator && (other.Id == shooterContender!.Id || State.AreAllies(shooterContender.Id, other.Id)))
+                        {
+                            continue;
+                        }
+
+                        float groundH = State.Terrain.SampleHeight(other.X, other.Z);
+                        float agl = (other.Y - other.Grid.Spec.HalfHeight) - groundH;
+                        if (agl <= 2.0f)
+                        {
+                            continue;
+                        }
+
+                        float targetY = MatchRules.GetTargetAimY(other.Y, other.Grid.Spec);
+                        Vector3 muzzle = ComputeWeaponMuzzle(shooterPos, shooterYaw, grid.Spec, other.X, other.Z);
+                        Vector3 delta = new Vector3(other.X - muzzle.X, targetY - muzzle.Y, other.Z - muzzle.Z);
+                        float d2 = delta.LengthSquared();
+                        if (d2 > bestDistSq)
+                        {
+                            continue;
+                        }
+
+                        float pitchDeg = MatchRules.ComputeLocalPitchDeg(delta, shooterQuat);
+                        if (pitchDeg < minPitch || pitchDeg > maxPitch)
+                        {
+                            continue;
+                        }
+
+                        if (!HasLineOfSight(muzzle.X, muzzle.Y, muzzle.Z, other.X, targetY, other.Z))
+                        {
+                            continue;
+                        }
+
+                        bestDistSq = d2;
+                        bestVtol = other;
                     }
 
-                    if (!HasLineOfSight(muzzle.X, muzzle.Y, muzzle.Z, other.X, targetY, other.Z))
+                    if (bestVtol is not null)
                     {
-                        continue;
-                    }
-
-                    bestDistSq = d2;
-                    bestVtol = other;
-                }
-
-                if (bestVtol is not null)
-                {
-                    float aimY = MatchRules.GetTargetAimY(bestVtol.Y, bestVtol.Grid.Spec);
-                    Vector3 vtolMuzzle = ComputeWeaponMuzzle(shooterPos, shooterYaw, grid.Spec, bestVtol.X, bestVtol.Z);
-                    Vector3 toVtol = new Vector3(bestVtol.X - vtolMuzzle.X, aimY - vtolMuzzle.Y, bestVtol.Z - vtolMuzzle.Z);
-                    float toVtolDist = toVtol.Length();
-                    Vector3 vtolVel = new Vector3(bestVtol.VelX, bestVtol.VelY, bestVtol.VelZ);
-                    float vtolLatSpeed;
-                    if (toVtolDist > 1e-3f)
-                    {
-                        Vector3 losDir = toVtol / toVtolDist;
-                        Vector3 latVel = vtolVel - losDir * Vector3.Dot(vtolVel, losDir);
-                        vtolLatSpeed = latVel.Length();
-                    }
-                    else
-                    {
-                        vtolLatSpeed = MathF.Sqrt(bestVtol.VelX * bestVtol.VelX + bestVtol.VelZ * bestVtol.VelZ);
-                    }
-                    float vtolSpread = Math.Clamp(0.018f + vtolLatSpeed * 0.0012f, 0.018f, 0.075f);
-                    FireSingleWeapon(
-                        mod,
-                        shooterStableId,
-                        shooterContender,
-                        shooterLabel,
-                        isSpectatorShooter: isSpectator,
-                        grid,
-                        shooterPos,
-                        shooterYaw,
-                        shooterQuat,
-                        bestVtol.X,
-                        aimY,
-                        bestVtol.Z,
-                        extraSpread: vtolSpread,
-                        view: view);
-                }
-                else
-                {
-                    Vector3 pdMuzzle = ComputeWeaponMuzzle(shooterPos, shooterYaw, grid.Spec, shooterPos.X, shooterPos.Z + 10f);
-                    if (Ordnance.TryFindBestHostileAirborneOrdnance(
-                            pdMuzzle,
-                            shooterStableId,
-                            shooterQuat,
-                            minPitch,
-                            maxPitch,
-                            range,
-                            out _,
-                            out Vector3 ordPos))
-                    {
+                        float aimY = MatchRules.GetTargetAimY(bestVtol.Y, bestVtol.Grid.Spec);
+                        Vector3 vtolMuzzle = ComputeWeaponMuzzle(shooterPos, shooterYaw, grid.Spec, bestVtol.X, bestVtol.Z);
+                        Vector3 toVtol = new Vector3(bestVtol.X - vtolMuzzle.X, aimY - vtolMuzzle.Y, bestVtol.Z - vtolMuzzle.Z);
+                        float toVtolDist = toVtol.Length();
+                        Vector3 vtolVel = new Vector3(bestVtol.VelX, bestVtol.VelY, bestVtol.VelZ);
+                        float vtolLatSpeed;
+                        if (toVtolDist > 1e-3f)
+                        {
+                            Vector3 losDir = toVtol / toVtolDist;
+                            Vector3 latVel = vtolVel - losDir * Vector3.Dot(vtolVel, losDir);
+                            vtolLatSpeed = latVel.Length();
+                        }
+                        else
+                        {
+                            vtolLatSpeed = MathF.Sqrt(bestVtol.VelX * bestVtol.VelX + bestVtol.VelZ * bestVtol.VelZ);
+                        }
+                        float vtolSpread = Math.Clamp(0.018f + vtolLatSpeed * 0.0012f, 0.018f, 0.075f);
                         FireSingleWeapon(
                             mod,
                             shooterStableId,
@@ -7674,14 +7677,73 @@ namespace RustToDust.Ymir
                             shooterPos,
                             shooterYaw,
                             shooterQuat,
-                            ordPos.X,
-                            ordPos.Y,
-                            ordPos.Z,
-                            extraSpread: 0f,
+                            bestVtol.X,
+                            aimY,
+                            bestVtol.Z,
+                            extraSpread: vtolSpread,
                             view: view);
+                    }
+                    else
+                    {
+                        Vector3 pdMuzzle = ComputeWeaponMuzzle(shooterPos, shooterYaw, grid.Spec, shooterPos.X, shooterPos.Z + 10f);
+                        if (Ordnance.TryFindBestHostileAirborneOrdnance(
+                                pdMuzzle,
+                                shooterStableId,
+                                shooterQuat,
+                                minPitch,
+                                maxPitch,
+                                range,
+                                out _,
+                                out Vector3 ordPos))
+                        {
+                            FireSingleWeapon(
+                                mod,
+                                shooterStableId,
+                                shooterContender,
+                                shooterLabel,
+                                isSpectatorShooter: isSpectator,
+                                grid,
+                                shooterPos,
+                                shooterYaw,
+                                shooterQuat,
+                                ordPos.X,
+                                ordPos.Y,
+                                ordPos.Z,
+                                extraSpread: 0f,
+                                view: view);
+                        }
                     }
                 }
             }
+            finally
+            {
+                _mountedFireScratch.Clear();
+            }
+        }
+
+        private static bool IsShooterAlive(ContenderState? shooterContender, SpectatorState? shooterSpectator)
+        {
+            if (shooterContender is not null && !shooterContender.Alive)
+            {
+                return false;
+            }
+            if (shooterSpectator is not null && !shooterSpectator.Alive)
+            {
+                return false;
+            }
+            return true;
+        }
+
+        private static bool ContainsMountedModule(List<MountedModule> mounted, MountedModule target)
+        {
+            for (int i = 0; i < mounted.Count; i++)
+            {
+                if (ReferenceEquals(mounted[i], target))
+                {
+                    return true;
+                }
+            }
+            return false;
         }
 
         private void FireMountedWeapons(
@@ -7718,7 +7780,7 @@ namespace RustToDust.Ymir
                 cmdMask = WeaponGroupRules.AllGroupsMask;
             }
 
-            if (cmdMask == 0 || shooterGrid.Mounted.Count == 0)
+            if (!IsShooterAlive(shooterContender, shooterSpectator) || cmdMask == 0 || shooterGrid.Mounted.Count == 0)
             {
                 return;
             }
@@ -7726,138 +7788,195 @@ namespace RustToDust.Ymir
             float targetY = !float.IsNaN(aimY) ? aimY : ResolveAimTargetY(aimX, aimZ, shooterStableId);
             bool isAlpha = (cmdMask & WeaponGroupRules.AlphaStrikeBit) != 0;
             ulong firedModuleMask = 0;
-            int mountedCount = shooterGrid.Mounted.Count;
 
-            // 1. Chain-fire groups (staggered round-robin one weapon per active chain group)
-            if (shooterContender is not null && !isAlpha && (cmdMask & shooterContender.ChainFireGroupMask) != 0)
+            _mountedFireScratch.Clear();
+            for (int m = 0; m < shooterGrid.Mounted.Count; m++)
             {
-                for (int g = 0; g < WeaponGroupRules.GroupCount; g++)
+                _mountedFireScratch.Add(shooterGrid.Mounted[m]);
+            }
+            int snapshotCount = _mountedFireScratch.Count;
+
+            try
+            {
+                // 1. Chain-fire groups (staggered round-robin one weapon per active chain group)
+                if (shooterContender is not null && !isAlpha && (cmdMask & shooterContender.ChainFireGroupMask) != 0)
                 {
-                    byte gBit = (byte)(1 << g);
-                    if ((cmdMask & gBit) == 0 || (shooterContender.ChainFireGroupMask & gBit) == 0)
+                    for (int g = 0; g < WeaponGroupRules.GroupCount; g++)
                     {
-                        continue;
-                    }
-                    if (shooterContender.ChainFireCooldowns[g] > 0f)
-                    {
-                        continue;
-                    }
-
-                    int groupWeaponCount = 0;
-                    for (int m = 0; m < mountedCount; m++)
-                    {
-                        var mod = shooterGrid.Mounted[m];
-                        if (mod.Spec.Kind == HardpointKind.Weapon &&
-                            (mod.FireGroupMask & gBit) != 0 &&
-                            shooterGrid.ResolveHardpoint(mod) is { } grpHp &&
-                            shooterGrid.IsHardpointOperational(grpHp))
+                        if (!shooterContender.Alive ||
+                            !ReferenceEquals(shooterContender.Grid, shooterGrid) ||
+                            shooterGrid.Mounted.Count == 0)
                         {
-                            groupWeaponCount++;
-                        }
-                    }
-                    if (groupWeaponCount == 0)
-                    {
-                        continue;
-                    }
-
-                    int startCursor = shooterContender.ChainFireCursors[g] % mountedCount;
-                    for (int step = 0; step < mountedCount; step++)
-                    {
-                        int idx = (startCursor + step) % mountedCount;
-                        if (idx < 64 && (firedModuleMask & (1UL << idx)) != 0)
-                        {
-                            continue;
-                        }
-
-                        var mod = shooterGrid.Mounted[idx];
-                        var hp = shooterGrid.ResolveHardpoint(mod);
-                        if (mod.Spec.Kind != HardpointKind.Weapon ||
-                            (mod.FireGroupMask & gBit) == 0 ||
-                            mod.Cooldown > 0f ||
-                            mod.ThermalLocked ||
-                            mod.CurrentPerformance <= 0.05f ||
-                            hp is null ||
-                            !shooterGrid.IsHardpointOperational(hp))
-                        {
-                            continue;
-                        }
-
-                        if (FireSingleWeapon(
-                            mod,
-                            shooterStableId,
-                            shooterContender,
-                            shooterLabel,
-                            isSpectatorShooter,
-                            shooterGrid,
-                            shooterPos,
-                            shooterYaw,
-                            shooterQuat,
-                            aimX,
-                            targetY,
-                            aimZ,
-                            extraSpread,
-                            view))
-                        {
-                            if (idx < 64)
-                            {
-                                firedModuleMask |= 1UL << idx;
-                            }
-                            shooterContender.ChainFireCursors[g] = (byte)((idx + 1) % mountedCount);
-                            shooterContender.ChainFireCooldowns[g] = Math.Clamp(mod.Spec.FireCooldown / Math.Max(1, groupWeaponCount), 0.12f, 0.35f);
                             break;
                         }
+
+                        byte gBit = (byte)(1 << g);
+                        if ((cmdMask & gBit) == 0 || (shooterContender.ChainFireGroupMask & gBit) == 0)
+                        {
+                            continue;
+                        }
+                        if (shooterContender.ChainFireCooldowns[g] > 0f)
+                        {
+                            continue;
+                        }
+
+                        int groupWeaponCount = 0;
+                        for (int m = 0; m < shooterGrid.Mounted.Count; m++)
+                        {
+                            var mod = shooterGrid.Mounted[m];
+                            if (mod.Spec.Kind == HardpointKind.Weapon &&
+                                (mod.FireGroupMask & gBit) != 0 &&
+                                shooterGrid.ResolveHardpoint(mod) is { } grpHp &&
+                                shooterGrid.IsHardpointOperational(grpHp))
+                            {
+                                groupWeaponCount++;
+                            }
+                        }
+                        if (groupWeaponCount == 0)
+                        {
+                            continue;
+                        }
+
+                        int startCursor = shooterContender.ChainFireCursors[g] % snapshotCount;
+                        for (int step = 0; step < snapshotCount; step++)
+                        {
+                            if (!shooterContender.Alive ||
+                                !ReferenceEquals(shooterContender.Grid, shooterGrid) ||
+                                shooterGrid.Mounted.Count == 0)
+                            {
+                                break;
+                            }
+
+                            int idx = (startCursor + step) % snapshotCount;
+                            if (idx < 64 && (firedModuleMask & (1UL << idx)) != 0)
+                            {
+                                continue;
+                            }
+
+                            var mod = _mountedFireScratch[idx];
+                            if (!ContainsMountedModule(shooterGrid.Mounted, mod))
+                            {
+                                continue;
+                            }
+                            var hp = shooterGrid.ResolveHardpoint(mod);
+                            if (mod.Spec.Kind != HardpointKind.Weapon ||
+                                (mod.FireGroupMask & gBit) == 0 ||
+                                mod.Cooldown > 0f ||
+                                mod.ThermalLocked ||
+                                mod.CurrentPerformance <= 0.05f ||
+                                hp is null ||
+                                !shooterGrid.IsHardpointOperational(hp))
+                            {
+                                continue;
+                            }
+
+                            if (FireSingleWeapon(
+                                mod,
+                                shooterStableId,
+                                shooterContender,
+                                shooterLabel,
+                                isSpectatorShooter,
+                                shooterGrid,
+                                shooterPos,
+                                shooterYaw,
+                                shooterQuat,
+                                aimX,
+                                targetY,
+                                aimZ,
+                                extraSpread,
+                                view))
+                            {
+                                if (idx < 64)
+                                {
+                                    firedModuleMask |= 1UL << idx;
+                                }
+                                int liveMountedCount = shooterGrid.Mounted.Count;
+                                shooterContender.ChainFireCursors[g] = liveMountedCount > 0
+                                    ? (byte)((idx + 1) % liveMountedCount)
+                                    : (byte)0;
+                                shooterContender.ChainFireCooldowns[g] = Math.Clamp(mod.Spec.FireCooldown / Math.Max(1, groupWeaponCount), 0.12f, 0.35f);
+                                break;
+                            }
+                        }
                     }
                 }
+
+                // 2. Non-chain active groups + Alpha Strike
+                if (!IsShooterAlive(shooterContender, shooterSpectator) || shooterGrid.Mounted.Count == 0)
+                {
+                    return;
+                }
+                ChassisGrid activeGridAfterChain = shooterContender?.Grid ?? shooterSpectator?.Grid ?? shooterGrid;
+                if (!ReferenceEquals(activeGridAfterChain, shooterGrid))
+                {
+                    return;
+                }
+
+                byte nonChainMask = isAlpha
+                    ? WeaponGroupRules.AlphaStrikeBit
+                    : (byte)(cmdMask & ~(shooterContender?.ChainFireGroupMask ?? (byte)0));
+                if (nonChainMask == 0)
+                {
+                    return;
+                }
+
+                for (int m = 0; m < snapshotCount; m++)
+                {
+                    if (!IsShooterAlive(shooterContender, shooterSpectator))
+                    {
+                        break;
+                    }
+                    ChassisGrid liveGrid = shooterContender?.Grid ?? shooterSpectator?.Grid ?? shooterGrid;
+                    if (!ReferenceEquals(liveGrid, shooterGrid) || shooterGrid.Mounted.Count == 0)
+                    {
+                        break;
+                    }
+                    if (m < 64 && (firedModuleMask & (1UL << m)) != 0)
+                    {
+                        continue;
+                    }
+
+                    var mod = _mountedFireScratch[m];
+                    if (!ContainsMountedModule(shooterGrid.Mounted, mod))
+                    {
+                        continue;
+                    }
+                    var hp = shooterGrid.ResolveHardpoint(mod);
+                    if (mod.Spec.Kind != HardpointKind.Weapon ||
+                        mod.Cooldown > 0f ||
+                        mod.ThermalLocked ||
+                        mod.CurrentPerformance <= 0.05f ||
+                        hp is null ||
+                        !shooterGrid.IsHardpointOperational(hp))
+                    {
+                        continue;
+                    }
+
+                    if (!isAlpha && (mod.FireGroupMask & nonChainMask) == 0)
+                    {
+                        continue;
+                    }
+
+                    FireSingleWeapon(
+                        mod,
+                        shooterStableId,
+                        shooterContender,
+                        shooterLabel,
+                        isSpectatorShooter,
+                        shooterGrid,
+                        shooterPos,
+                        shooterYaw,
+                        shooterQuat,
+                        aimX,
+                        targetY,
+                        aimZ,
+                        extraSpread,
+                        view);
+                }
             }
-
-            // 2. Non-chain active groups + Alpha Strike
-            byte nonChainMask = isAlpha
-                ? WeaponGroupRules.AlphaStrikeBit
-                : (byte)(cmdMask & ~(shooterContender?.ChainFireGroupMask ?? (byte)0));
-            if (nonChainMask == 0)
+            finally
             {
-                return;
-            }
-
-            for (int m = 0; m < mountedCount; m++)
-            {
-                if (m < 64 && (firedModuleMask & (1UL << m)) != 0)
-                {
-                    continue;
-                }
-
-                var mod = shooterGrid.Mounted[m];
-                var hp = shooterGrid.ResolveHardpoint(mod);
-                if (mod.Spec.Kind != HardpointKind.Weapon ||
-                    mod.Cooldown > 0f ||
-                    mod.ThermalLocked ||
-                    mod.CurrentPerformance <= 0.05f ||
-                    hp is null ||
-                    !shooterGrid.IsHardpointOperational(hp))
-                {
-                    continue;
-                }
-
-                if (!isAlpha && (mod.FireGroupMask & nonChainMask) == 0)
-                {
-                    continue;
-                }
-
-                FireSingleWeapon(
-                    mod,
-                    shooterStableId,
-                    shooterContender,
-                    shooterLabel,
-                    isSpectatorShooter,
-                    shooterGrid,
-                    shooterPos,
-                    shooterYaw,
-                    shooterQuat,
-                    aimX,
-                    targetY,
-                    aimZ,
-                    extraSpread,
-                    view);
+                _mountedFireScratch.Clear();
             }
         }
 

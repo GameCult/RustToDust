@@ -321,5 +321,160 @@ namespace RustToDust.Tests
             Assert.Equal((byte)0x08, client.LocalContender.Grid.GetMountedOn("hp.weapon.sh_l")!.FireGroupMask);
             Assert.Equal((byte)0x02, client.LocalContender.ChainFireGroupMask);
         }
+
+        private static void StripAllCellArmor(ChassisGrid grid, float cellArmor)
+        {
+            for (int y = 0; y < grid.Spec.Height; y++)
+            {
+                for (int x = 0; x < grid.Spec.Width; x++)
+                {
+                    if (grid.Spec.IsActive(x, y))
+                    {
+                        grid.Armor[x, y] = cellArmor;
+                    }
+                }
+            }
+        }
+
+        private static void IsolateChestEngineToCenterHitCell(ChassisGrid grid, float cellArmor)
+        {
+            var chestHp = grid.ResolveHardpoint(grid.GetMountedOn("hp.engine.chest")!)!;
+            int keepX = chestHp.X;
+            int keepY = chestHp.Y;
+
+            for (int dy = 0; dy < chestHp.Height; dy++)
+            {
+                for (int dx = 0; dx < chestHp.Width; dx++)
+                {
+                    int cx = chestHp.X + dx;
+                    int cy = chestHp.Y + dy;
+                    if (grid.Spec.IsActive(cx, cy))
+                    {
+                        grid.Armor[cx, cy] = (cx == keepX && cy == keepY) ? cellArmor : 0f;
+                    }
+                }
+            }
+        }
+
+        [Fact]
+        public void FireMountedWeapons_PointBlankSplashDestroysMountedModuleMidVolley_DoesNotThrowOob()
+        {
+            using var session = new ArenaSession(seed: 303, slot0Human: true, skipInitialDrop: true);
+            var player = session.State.Contenders[0];
+            var enemy = session.State.Contenders[1];
+
+            session.State.SpawnChassisDrop(player.X, player.Z, Catalog.Paladin);
+            Assert.True(session.TrySwapNearbyChassis(0));
+            session.State.SpawnChassisDrop(enemy.X, enemy.Z, Catalog.Paladin);
+            Assert.True(session.TrySwapNearbyChassis(enemy.Id));
+            player.Grid.Mounted.Clear();
+            // Mount NobleCore FIRST (index 0) so destroying it mid-volley shifts all remaining weapons down.
+            Assert.True(player.Grid.TryMount(Catalog.NobleCore, "hp.engine.chest"));
+            Assert.True(player.Grid.TryMount(Catalog.Flak, "hp.weapon.sh_l"));
+            Assert.True(player.Grid.TryMount(Catalog.Flak, "hp.weapon.sh_r"));
+            Assert.True(player.Grid.TryMount(Catalog.GildedLance, "hp.weapon.arm_l"));
+            Assert.True(player.Grid.TryMount(Catalog.Autocannon, "hp.weapon.arm_r"));
+            WeaponGroupRules.GenerateWeaponGroups(player.Grid);
+
+            session.SetContenderPose(0, 0f, 0f, 0f);
+            float enemyZ = player.Grid.Spec.HalfLength + enemy.Grid.Spec.HalfLength + 0.55f;
+            session.SetContenderPose(enemy.Id, 0f, enemyZ, MathF.PI);
+
+            IsolateChestEngineToCenterHitCell(player.Grid, 0.2f);
+            int mountedBefore = player.Grid.Mounted.Count;
+
+            float aimY = player.Y + player.Grid.Spec.HalfHeight * 0.25f;
+            session.SetHumanInput(0, new PlayerInput(
+                Throttle: 0f, Steer: 0f, AimWorldX: enemy.X, AimWorldZ: enemy.Z,
+                Fire: true, InteractPickup: false, Brake: true, AimWorldY: aimY, FireGroupMask: 0));
+            session.Step();
+
+            Assert.True(player.Alive);
+            Assert.Null(player.Grid.GetMountedOn("hp.engine.chest"));
+            Assert.True(player.Grid.Mounted.Count < mountedBefore,
+                $"Expected point-blank splash to destroy at least one mounted module mid-volley (before={mountedBefore}, after={player.Grid.Mounted.Count}).");
+
+            var lance = player.Grid.GetMountedOn("hp.weapon.arm_l");
+            Assert.NotNull(lance);
+            Assert.True(lance!.Cooldown > 0f, "Surviving later weapon in alpha volley should still fire after earlier module removal.");
+        }
+
+        [Fact]
+        public void FireMountedWeapons_PointBlankSplashKillsShooterAndShrinksChainGroups_DoesNotThrowOob()
+        {
+            // 1. Chain-fire across two groups where group 1 destroys modules mid-volley before group 2 runs.
+            using (var chainSession = new ArenaSession(seed: 304, slot0Human: true, skipInitialDrop: true))
+            {
+                var player = chainSession.State.Contenders[0];
+                var enemy = chainSession.State.Contenders[1];
+
+                chainSession.State.SpawnChassisDrop(player.X, player.Z, Catalog.Paladin);
+                Assert.True(chainSession.TrySwapNearbyChassis(0));
+                chainSession.State.SpawnChassisDrop(enemy.X, enemy.Z, Catalog.Paladin);
+                Assert.True(chainSession.TrySwapNearbyChassis(enemy.Id));
+                player.Grid.Mounted.Clear();
+                Assert.True(player.Grid.TryMount(Catalog.NobleCore, "hp.engine.chest"));
+                Assert.True(player.Grid.TryMount(Catalog.Flak, "hp.weapon.sh_l"));
+                Assert.True(player.Grid.TryMount(Catalog.GildedLance, "hp.weapon.arm_l"));
+                player.Grid.GetMountedOn("hp.weapon.sh_l")!.FireGroupMask = 0x01;
+                player.Grid.GetMountedOn("hp.weapon.arm_l")!.FireGroupMask = 0x02;
+                player.ChainFireGroupMask = 0x03;
+
+                chainSession.SetContenderPose(0, 0f, 0f, 0f);
+                float enemyZ = player.Grid.Spec.HalfLength + enemy.Grid.Spec.HalfLength + 0.55f;
+                chainSession.SetContenderPose(enemy.Id, 0f, enemyZ, MathF.PI);
+
+                IsolateChestEngineToCenterHitCell(player.Grid, 0.2f);
+                int mountedBefore = player.Grid.Mounted.Count;
+
+                float aimY = player.Y + player.Grid.Spec.HalfHeight * 0.25f;
+                chainSession.SetHumanInput(0, new PlayerInput(
+                    Throttle: 0f, Steer: 0f, AimWorldX: enemy.X, AimWorldZ: enemy.Z,
+                    Fire: true, InteractPickup: false, Brake: true, AimWorldY: aimY, FireGroupMask: 0x03));
+                chainSession.Step();
+
+                Assert.Null(player.Grid.GetMountedOn("hp.engine.chest"));
+                Assert.True(player.Grid.Mounted.Count < mountedBefore,
+                    "Expected chain-fire group 1 splash to remove a mounted module before group 2 ran.");
+                Assert.True(player.Grid.GetMountedOn("hp.weapon.arm_l")!.Cooldown > 0f);
+            }
+
+            // 2. Lethal point-blank splash kills shooter mid-alpha volley without throwing OOB or firing subsequent weapons.
+            using (var lethalSession = new ArenaSession(seed: 305, slot0Human: true, skipInitialDrop: true))
+            {
+                var player = lethalSession.State.Contenders[0];
+                var enemy = lethalSession.State.Contenders[1];
+
+                lethalSession.State.SpawnChassisDrop(player.X, player.Z, Catalog.Paladin);
+                Assert.True(lethalSession.TrySwapNearbyChassis(0));
+                lethalSession.State.SpawnChassisDrop(enemy.X, enemy.Z, Catalog.Paladin);
+                Assert.True(lethalSession.TrySwapNearbyChassis(enemy.Id));
+                player.Grid.Mounted.Clear();
+                Assert.True(player.Grid.TryMount(Catalog.Flak, "hp.weapon.sh_l"));
+                Assert.True(player.Grid.TryMount(Catalog.GildedLance, "hp.weapon.arm_l"));
+                Assert.True(player.Grid.TryMount(Catalog.Autocannon, "hp.weapon.arm_r"));
+                WeaponGroupRules.GenerateWeaponGroups(player.Grid);
+
+                lethalSession.SetContenderPose(0, 0f, 0f, 0f);
+                float enemyZ = player.Grid.Spec.HalfLength + enemy.Grid.Spec.HalfLength + 0.55f;
+                lethalSession.SetContenderPose(enemy.Id, 0f, enemyZ, MathF.PI);
+
+                StripAllCellArmor(player.Grid, 0.1f);
+                player.Grid.ApplyReplicatedDamage(0, 0, 0f, 0f, 1f, player.Grid.HitSequence + 1);
+
+                float aimY = player.Y + player.Grid.Spec.HalfHeight * 0.25f;
+                lethalSession.SetHumanInput(0, new PlayerInput(
+                    Throttle: 0f, Steer: 0f, AimWorldX: enemy.X, AimWorldZ: enemy.Z,
+                    Fire: true, InteractPickup: false, Brake: true, AimWorldY: aimY, FireGroupMask: 0));
+                lethalSession.Step();
+
+                Assert.False(player.Alive);
+                var lance = player.Grid.GetMountedOn("hp.weapon.arm_l");
+                if (lance is not null)
+                {
+                    Assert.Equal(0f, lance.Cooldown);
+                }
+            }
+        }
     }
 }
