@@ -1676,6 +1676,7 @@ namespace RustToDust.Ymir.Einheri
             }
 
             bool found = false;
+            bool bestPositive = false;
             for (int i = 0; i < obs.VisibleDrops.Length; i++)
             {
                 ref readonly BotVisibleDrop d = ref obs.VisibleDrops[i];
@@ -1689,9 +1690,11 @@ namespace RustToDust.Ymir.Einheri
                 }
 
                 float dist = HorizontalDist(obs.Self.Position.X, obs.Self.Position.Z, d.X, d.Z);
-                if (!found || dist < bestDist)
+                bool dPositive = BotLoadoutHelpers.EvaluateDropUtility(in obs, in d, 1.15f, pref) > 0f;
+                if (!found || (dPositive && !bestPositive) || (dPositive == bestPositive && dist < bestDist))
                 {
                     found = true;
+                    bestPositive = dPositive;
                     bestDist = dist;
                     bestDrop = d;
                 }
