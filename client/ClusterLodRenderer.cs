@@ -1388,6 +1388,12 @@ public sealed partial class ClusterLodRenderer : Node3D
             return;
         }
 
+        // Organic foliage crowns tolerate slightly higher pixel-error than hard architectural edges,
+        // avoiding sub-pixel micro-triangle rasterization overdraw on Pascal/Turing GPUs.
+        float foliageMainErrPx = p.MainErrorBudgetPx * 2.4f;
+        float foliageShadowErrPx = MathF.Max(p.ShadowErrorBudgetPx * 1.5f, 6.0f);
+        float foliageShadowMaxDistM = MathF.Min(p.ShadowMaxDistM, 260f);
+
         var ubo = new FoliageCullUbo
         {
             Frustum0 = p.Frustum0,
@@ -1397,7 +1403,7 @@ public sealed partial class ClusterLodRenderer : Node3D
             Frustum4 = p.Frustum4,
             Frustum5 = p.Frustum5,
             CamPosAndNear = new Vector4(p.CamPos.X, p.CamPos.Y, p.CamPos.Z, p.NearM),
-            LodParams = new Vector4(p.PxPerMeterAtUnitDist, p.MainErrorBudgetPx, p.ShadowErrorBudgetPx, p.ShadowMaxDistM),
+            LodParams = new Vector4(p.PxPerMeterAtUnitDist, foliageMainErrPx, foliageShadowErrPx, foliageShadowMaxDistM),
             TreeCount = (uint)_foliageUploadedTreeCount,
             MaxMainInstances = (uint)stream.MaxMainInstances,
             MaxShadowInstances = (uint)stream.MaxShadowInstances,

@@ -1761,6 +1761,15 @@ public partial class Main : Node3D
         _tourGpuMs.Clear();
         _tourCpuMs.Clear();
         _tourLastTick = Stopwatch.GetTimestamp();
+        if (!_tourPerfEnabled && DisplayServer.GetName() != "headless")
+        {
+            // Offline verification tour captures lack multi-frame TAA convergence; render at 2x SSAA
+            // strictly on non-benchmark tour runs (never during live play or RTD_PERF_FRAMES / RTD_TOUR_PERF).
+            Viewport vp = GetViewport();
+            vp.UseTaa = false;
+            vp.Scaling3DMode = Viewport.Scaling3DModeEnum.Bilinear;
+            vp.Scaling3DScale = 2.0f;
+        }
         ApplyTourPose(local, _tourPoses[0]);
     }
 

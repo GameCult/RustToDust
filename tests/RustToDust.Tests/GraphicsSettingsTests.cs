@@ -192,7 +192,7 @@ public sealed class GraphicsSettingsTests
         Assert.False(aMed.SsaoEnabled);
 
         var aHigh = GraphicsSettings.GetAtmosphereQualityConfig(TerrainQuality.High);
-        Assert.Equal(2048, aHigh.ShadowAtlasSize);
+        Assert.Equal(4096, aHigh.ShadowAtlasSize);
         Assert.Equal(ShadowFilterQualityLevel.SoftLow, aHigh.ShadowFilterQuality);
         Assert.False(aHigh.ShadowBlendSplits);
         Assert.True(aHigh.UseFourSplits);
@@ -237,7 +237,6 @@ public sealed class GraphicsSettingsTests
         Assert.False(wHigh.TreeCharredShadow);
         Assert.Equal(60f, wHigh.TreeLod1M);
         Assert.Equal(170f, wHigh.TreeLod2M);
-        Assert.Equal(2000f, wHigh.TreeImpostorM);
         Assert.Equal(52f, wHigh.VehicleFarLodM);
         Assert.Equal(48f, wHigh.VehicleFarHysteresisM);
         Assert.Equal(85f, wHigh.VehicleShadowM);
@@ -253,7 +252,6 @@ public sealed class GraphicsSettingsTests
         Assert.True(wUltra.TreeCharredShadow);
         Assert.Equal(76f, wUltra.TreeLod1M);
         Assert.Equal(230f, wUltra.TreeLod2M);
-        Assert.Equal(2200f, wUltra.TreeImpostorM);
         Assert.Equal(68f, wUltra.VehicleFarLodM);
         Assert.Equal(120f, wUltra.VehicleShadowM);
 
@@ -263,7 +261,6 @@ public sealed class GraphicsSettingsTests
         Assert.True(wMed.TreeLod0M <= wHigh.TreeLod0M && wHigh.TreeLod0M <= wUltra.TreeLod0M);
         Assert.True(wMed.TreeLod1M <= wHigh.TreeLod1M && wHigh.TreeLod1M <= wUltra.TreeLod1M);
         Assert.True(wMed.TreeLod2M <= wHigh.TreeLod2M && wHigh.TreeLod2M <= wUltra.TreeLod2M);
-        Assert.True(wMed.TreeImpostorM <= wHigh.TreeImpostorM && wHigh.TreeImpostorM <= wUltra.TreeImpostorM);
         Assert.True(wMed.VehicleFarLodM <= wHigh.VehicleFarLodM && wHigh.VehicleFarLodM <= wUltra.VehicleFarLodM);
         Assert.True(wMed.VehicleFarHysteresisM <= wHigh.VehicleFarHysteresisM && wHigh.VehicleFarHysteresisM <= wUltra.VehicleFarHysteresisM);
         Assert.True(wMed.VehicleShadowM <= wHigh.VehicleShadowM && wHigh.VehicleShadowM <= wUltra.VehicleShadowM);

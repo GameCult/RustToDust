@@ -183,9 +183,9 @@ void main() {
     bool inFrustum = sphereInFrustum(worldCenter, worldRadius);
     uint queueMask = 0u;
 
-    // 1. Main view test: trees beyond 900m direct-emit roots so Stage B worklist covers
-    // all foreground + mid-distance hillsides (Valere ridge, Tourbillon, Old Town) crisply.
-    const float kStageBMaxDistM = 900.0;
+    // 1. Main view test: trees beyond 420m direct-emit roots (248 tris/tree > 10 tris/px at 420m)
+    // so Stage B worklist focuses on foreground + mid-distance trees without sub-pixel micro-triangle overdraw.
+    const float kStageBMaxDistM = 420.0;
     if (inFrustum) {
         if (rootErrPx <= u_cull.lodParams.y || dist > kStageBMaxDistM) {
             for (uint r = 0u; r < arch.slices.y; ++r) {
@@ -207,7 +207,7 @@ void main() {
     // 2. Shadow distance test (Soul Fix 2C: NO camera frustum reject so behind-camera trees still cast shadows!)
     float shadowDist = distance(camPos, worldCenter) - worldRadius;
     if (shadowDist <= u_cull.lodParams.w) {
-        if (rootErrPx <= u_cull.lodParams.z || !inFrustum || shadowDist > 180.0) {
+        if (rootErrPx <= u_cull.lodParams.z || !inFrustum || shadowDist > 110.0) {
             for (uint r = 0u; r < arch.slices.y; ++r) {
                 GpuClodCluster c = b_clusters.clusters[arch.slices.x + r];
                 uint pageId = c.meta.x;

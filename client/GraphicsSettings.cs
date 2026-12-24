@@ -66,7 +66,6 @@ public readonly record struct WorldLodBudget(
     bool TreeCharredShadow,
     float TreeLod1M,
     float TreeLod2M,
-    float TreeImpostorM,
     float VehicleFarLodM,
     float VehicleFarHysteresisM,
     float VehicleShadowM)
@@ -441,7 +440,6 @@ public sealed class GraphicsSettings
             TreeCharredShadow: false,
             TreeLod1M: 50f,
             TreeLod2M: 150f,
-            TreeImpostorM: 1600f,
             VehicleFarLodM: 45f,
             VehicleFarHysteresisM: 42f,
             VehicleShadowM: 75f),
@@ -456,7 +454,6 @@ public sealed class GraphicsSettings
             TreeCharredShadow: true,
             TreeLod1M: 76f,
             TreeLod2M: 230f,
-            TreeImpostorM: 2200f,
             VehicleFarLodM: 68f,
             VehicleFarHysteresisM: 64f,
             VehicleShadowM: 120f),
@@ -471,7 +468,6 @@ public sealed class GraphicsSettings
             TreeCharredShadow: false,
             TreeLod1M: 60f,
             TreeLod2M: 170f,
-            TreeImpostorM: 2000f,
             VehicleFarLodM: 52f,
             VehicleFarHysteresisM: 48f,
             VehicleShadowM: 85f)

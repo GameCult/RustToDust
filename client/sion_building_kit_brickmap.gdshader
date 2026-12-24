@@ -1,12 +1,12 @@
 shader_type spatial;
-render_mode cull_front, depth_draw_opaque, depth_greater;
+render_mode cull_back, depth_draw_opaque, depth_less;
 
-// Instanced Sion Brokkr 2-level sparse 8^3 + horizon prefiltered brickmap shader (cut-vg1).
-// Raycasts per-bay 12-triangle CW proxy AABBs (back-faces via cull_front to halve invocations
-// and eliminate front-vs-back self-z-fighting):
-//   - px_world < 0.12m (~0..130m):   2-level DDA (mip0 2cm / mip1 4cm / mip2 8cm)
-//   - px_world < 0.24m (~130..250m): 1-level coarse DDA on 16cm coarse_vox_tex
-//   - px_world >= 0.24m (~250..1550m): 2-tap front-to-back trilinear on full-mip prefiltered volumes
+// Instanced Sion Brokkr 2-level sparse 8^3 + horizon prefiltered brickmap shader (cut-vg1 / cut-nat4).
+// Raycasts per-bay 12-triangle CW proxy AABBs via front-faces (cull_back + depth_less in Reverse-Z)
+// so hardware Early-Z rejects all occluded city building bays behind foreground blocks before raymarching:
+//   - px_world < 0.09m (~0..70m):    2-level DDA (mip0 2cm / mip1 4cm / mip2 8cm)
+//   - px_world < 0.16m (~70..120m):  1-level coarse DDA on 16cm coarse_vox_tex
+//   - px_world >= 0.16m (~120..1550m): 1..2-tap front-to-back trilinear on full-mip prefiltered volumes
 // Writes exact Reverse-Z DEPTH and delegates near/mid shading to res://sion_building_common.gdshaderinc.
 
 uniform sampler3D coarse_grid_tex : filter_nearest, repeat_disable;
@@ -144,13 +144,13 @@ void fragment() {
 		float entry_dist = length(approx_world - CAMERA_POSITION_WORLD);
 		entry_px_world = entry_dist * (2.0 / max(1e-4, abs(PROJECTION_MATRIX[1][1]))) / max(1.0, VIEWPORT_SIZE.y);
 
-		if (entry_px_world >= 0.24) {
+		if (entry_px_world >= 0.16) {
 			use_horizon_prefilt = true;
-		} else if (entry_px_world >= 0.12) {
+		} else if (entry_px_world >= 0.09) {
 			use_coarse_dda = true;
-		} else if (entry_px_world < 0.03) {
+		} else if (entry_px_world < 0.022) {
 			mip = 0;
-		} else if (entry_px_world < 0.06) {
+		} else if (entry_px_world < 0.048) {
 			mip = 1;
 		} else {
 			mip = 2;
@@ -158,24 +158,29 @@ void fragment() {
 	}
 
 	if (use_horizon_prefilt) {
-		// Horizon tier (~250..1550m): 2-tap front-to-back trilinear on full-mip prefiltered coarse volumes.
+		// Horizon tier (~120..1550m): 1-tap (>300m) or 2-tap (120..300m) front-to-back trilinear on prefiltered coarse volumes.
 		vec3 box_extent = max(brick_bounds_max - brick_bounds_min, vec3(0.01));
-		float t_tap0 = mix(t_start, t_far, 0.25);
-		float t_tap1 = mix(t_start, t_far, 0.65);
-		vec3 uvw0 = clamp((ro + rd * t_tap0 - brick_bounds_min) / box_extent, vec3(0.001), vec3(0.999));
-		vec3 uvw1 = clamp((ro + rd * t_tap1 - brick_bounds_min) / box_extent, vec3(0.001), vec3(0.999));
 		float lod = log2(max(1.0, entry_px_world / coarse_size));
+		bool single_tap = entry_px_world >= 0.40;
+		float t_tap0 = mix(t_start, t_far, single_tap ? 0.40 : 0.25);
+		vec3 uvw0 = clamp((ro + rd * t_tap0 - brick_bounds_min) / box_extent, vec3(0.001), vec3(0.999));
 
 		vec4 n0 = textureLod(coarse_prefilt_nrm_tex, uvw0, lod);
 		vec4 w0 = textureLod(coarse_prefilt_weights_tex, uvw0, lod);
 		vec4 f0 = textureLod(coarse_prefilt_fixed_tex, uvw0, lod);
 
-		vec4 n1 = textureLod(coarse_prefilt_nrm_tex, uvw1, lod);
-		vec4 w1 = textureLod(coarse_prefilt_weights_tex, uvw1, lod);
-		vec4 f1 = textureLod(coarse_prefilt_fixed_tex, uvw1, lod);
-
 		float occ0 = n0.a;
 		float rem0 = 1.0 - occ0;
+		vec4 n1 = vec4(0.0);
+		vec4 w1 = vec4(0.0);
+		vec4 f1 = vec4(0.0);
+		float t_tap1 = mix(t_start, t_far, 0.65);
+		if (!single_tap && rem0 > 0.05) {
+			vec3 uvw1 = clamp((ro + rd * t_tap1 - brick_bounds_min) / box_extent, vec3(0.001), vec3(0.999));
+			n1 = textureLod(coarse_prefilt_nrm_tex, uvw1, lod);
+			w1 = textureLod(coarse_prefilt_weights_tex, uvw1, lod);
+			f1 = textureLod(coarse_prefilt_fixed_tex, uvw1, lod);
+		}
 		float occ1 = n1.a;
 		float w_tap1 = rem0 * occ1;
 		float occ_total = occ0 + w_tap1;

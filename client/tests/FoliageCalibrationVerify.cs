@@ -9,13 +9,13 @@ namespace RustToDust.Client.Tests;
 
 /// <summary>
 /// Standalone Cut 21b calibration verifier for Sion trees, furrowed bark PBR,
-/// 1152x1152 linear octahedral impostors, and clumped meadow ground cover.
+/// topple meshes, and clumped meadow ground cover.
 /// Strictly disjoint from <see cref="Smoke"/>.
 /// </summary>
 public partial class FoliageCalibrationVerify : Node
 {
     private const double WatchdogSeconds = 120.0;
-    private const long MaxTreesDirBytes = 37_748_736L; // Cut F3 budget: trees/ + trees_sion.bin <= 36.0 MiB (14x2 1152px impostors + enriched 21 GLBs)
+    private const long MaxTreesDirBytes = 37_748_736L; // Cut F3 budget: trees/ + trees_sion.bin <= 36.0 MiB (enriched 21 topple GLBs + tree catalog)
 
     private readonly List<string> _failures = new();
     private Main _main = null!;

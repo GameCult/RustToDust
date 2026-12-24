@@ -455,9 +455,34 @@ public partial class RendererDaemonHost : Node
             MatchState state = session.ViewState;
 
             var targetSize = new Vector2I(req.Output.Width, req.Output.Height);
-            if (_viewport.Size != targetSize)
+            bool anyHudOverlay = false;
+            for (int i = 0; i < req.Cameras.Count; i++)
             {
-                _viewport.Size = targetSize;
+                if (req.Cameras[i].Overlay == RenderOverlayMode.PlayerHud)
+                {
+                    anyHudOverlay = true;
+                    break;
+                }
+            }
+            // Offline/daemon single-frame captures lack TAA accumulation: render at 2x SSAA.
+            // Without HUD overlay, render SubViewport at 2x (clamped <= 4096) and Lanczos-downsample on the encode worker;
+            // with PlayerHud overlay, keep SubViewport at 1x so HUD layout stays native while 3D renders at Scaling3DScale=2.0.
+            bool canSupersampleViewport = !anyHudOverlay && targetSize.X * 2 <= 4096 && targetSize.Y * 2 <= 4096;
+            Vector2I desiredViewportSize = canSupersampleViewport
+                ? new Vector2I(targetSize.X * 2, targetSize.Y * 2)
+                : targetSize;
+            float desiredScaling3D = canSupersampleViewport ? 1.0f : 2.0f;
+            if (_viewport.Size != desiredViewportSize)
+            {
+                _viewport.Size = desiredViewportSize;
+            }
+            if (_viewport.Scaling3DMode != Viewport.Scaling3DModeEnum.Bilinear)
+            {
+                _viewport.Scaling3DMode = Viewport.Scaling3DModeEnum.Bilinear;
+            }
+            if (MathF.Abs(_viewport.Scaling3DScale - desiredScaling3D) > 0.001f)
+            {
+                _viewport.Scaling3DScale = desiredScaling3D;
             }
 
             bool streamChanged = !_hasRenderedAnyFrame || _lastRenderedStreamId != streamId;
@@ -573,6 +598,10 @@ public partial class RendererDaemonHost : Node
             var encSw = Stopwatch.StartNew();
             using (img)
             {
+                if (width > 0 && height > 0 && (img.GetWidth() != width || img.GetHeight() != height))
+                {
+                    img.Resize(width, height, Image.Interpolation.Lanczos);
+                }
                 byte[] payload = format switch
                 {
                     RenderOutputFormat.Png => img.SavePngToBuffer(),

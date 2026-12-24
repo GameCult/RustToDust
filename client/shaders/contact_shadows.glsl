@@ -66,6 +66,8 @@ void main() {
         return;
     }
 
+    float farT = smoothstep(220.0, 340.0, linearZ);
+
     vec3 sunRaw = u_frame.sunDirViewEnergy.xyz;
     float sunLen2 = dot(sunRaw, sunRaw);
     if (sunLen2 < 1e-6) {
@@ -73,13 +75,13 @@ void main() {
     }
     vec3 sunDirView = sunRaw * inversesqrt(sunLen2);
 
-    // Calibrate view-space ray length to a constant ~36 px at 720p (scaled with fullRes.y)
-    // so near-field grass/trellis wires and 60-300 m trees/walls both receive ~1.8 px/step coverage.
+    // Calibrate view-space ray length from ~36 px (near) to ~56 px (far past CSM) at 720p
+    // so near-field grass/trellis wires and distant Sion boulevards both receive crisp street-width cast shadows.
     float eps = max(0.02, linearZ * 0.01);
     vec4 clipTest = u_frame.proj * vec4(viewPos + sunDirView * eps, 1.0);
     vec2 uvTest = (clipTest.xy / max(1e-5, clipTest.w)) * 0.5 + 0.5;
     float pxPerMeter = length((uvTest - fullUv) * vec2(fullRes)) / eps;
-    float targetPx = 36.0 * (float(fullRes.y) / 720.0);
+    float targetPx = mix(36.0, 56.0, farT) * (float(fullRes.y) / 720.0);
     float minRayM = max(0.16, u_frame.params0.x * 0.32);
     float maxRayM = clamp(linearZ * 0.09, 0.35, 65.0);
     float rayLen = clamp(targetPx / max(pxPerMeter, 1e-3), minRayM, maxRayM);
@@ -91,7 +93,7 @@ void main() {
     float maxThick = clamp(linearZ * 0.045, 0.18, 28.0);
 
     float occlusion = 0.0;
-    const int STEPS = 20;
+    const int STEPS = 24;
     const float INV_STEPS = 1.0 / float(STEPS);
 
     for (int i = 0; i < STEPS; ++i) {
@@ -121,7 +123,7 @@ void main() {
         if (delta > bias && delta < maxThick) {
             float hitNear = smoothstep(bias, bias * 2.6, delta);
             float hitFar = 1.0 - smoothstep(maxThick * 0.60, maxThick, delta);
-            float rayFade = 1.0 - fracT * 0.50;
+            float rayFade = 1.0 - smoothstep(0.75, 1.0, fracT) * 0.40;
             occlusion = max(occlusion, hitNear * hitFar * rayFade * edgeFade);
             if (occlusion > 0.90) {
                 break;
@@ -135,12 +137,12 @@ void main() {
 
     vec4 scene = imageLoad(u_colorImg, px);
     float lum = dot(scene.rgb, vec3(0.2126, 0.7152, 0.0722));
-    // Protect bright HDR emissives and avoid crushing already-dark shadow pockets
-    float hdrProtect = 1.0 - smoothstep(1.8, 4.5, lum);
+    // Protect actual HDR emissives (lum > 6) while allowing sunlit white plaster facades (lum 2..4) to receive full cast shadows.
+    float hdrProtect = 1.0 - smoothstep(6.0, 12.0, lum);
     float darkProtect = smoothstep(0.01, 0.07, lum);
-    float shadowAmount = occlusion * strength * distFade * hdrProtect * (0.45 + 0.55 * darkProtect);
-    float farT = smoothstep(220.0, 420.0, linearZ);
-    vec3 shadowTint = mix(vec3(1.0), vec3(0.86, 0.92, 1.04), farT);
+    float effStrength = mix(strength, clamp(strength * 1.32, 0.0, 0.78), farT);
+    float shadowAmount = occlusion * effStrength * distFade * hdrProtect * (0.45 + 0.55 * darkProtect);
+    vec3 shadowTint = mix(vec3(1.0), vec3(0.84, 0.91, 1.05), farT);
     vec3 atten = max(vec3(0.0), (1.0 - shadowAmount) * mix(vec3(1.0), shadowTint, shadowAmount));
     scene.rgb *= atten;
     imageStore(u_colorImg, px, scene);
