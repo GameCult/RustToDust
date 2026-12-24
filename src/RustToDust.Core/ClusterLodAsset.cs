@@ -22,6 +22,7 @@ namespace RustToDust.Core
         Vector3 BoundsMax,
         uint RootClusterCount,
         byte MaxLodLevel,
+        byte VertexStride,
         ushort MaterialCount)
     {
         public bool HasZlibPages => (Flags & ClusterLodAsset.FlagZlibPages) != 0;
@@ -73,19 +74,33 @@ namespace RustToDust.Core
         public uint AttrRgba => (uint)(Attr0 | (Attr1 << 8) | (Attr2 << 16) | (Attr3 << 24));
     }
 
+    public readonly record struct ClodDecodedVertex24(
+        Vector3 Position,
+        Vector3 Normal,
+        Vector2 Uv,
+        byte ZoneIndex,
+        byte PalRaw,
+        byte EdgeWearAo,
+        byte LocalSlot,
+        uint BuildingId,
+        ushort PackedRoofRgb555,
+        ushort Reserved);
+
     /// <summary>
     /// Pure-C# reader, screen-error DAG cut selector, resident-fallback cut selector,
-    /// zero-copy page slicer, and CPU vertex decoder for <c>.clod</c> v1 cluster-LOD assets.
+    /// zero-copy page slicer, and CPU vertex decoder for <c>.clod</c> v1/v2 cluster-LOD assets.
     /// Zero Godot dependencies and zero external NuGet dependencies.
     /// </summary>
     public sealed class ClusterLodAsset
     {
         public const uint Magic = 0x444F4C43u; // "CLOD"
         public const uint FormatVersion = 1u;
+        public const uint FormatVersion2 = 2u;
         public const int HeaderBytes = 64;
         public const int PageEntryBytes = 32;
         public const int ClusterEntryBytes = 48;
         public const int Vertex16Stride = 16;
+        public const int Vertex24Stride = 24;
 
         public const uint FlagZlibPages = 1u << 0;
         public const uint FlagSourceWindingCcw = 1u << 2;
@@ -276,7 +291,7 @@ namespace RustToDust.Core
                 }
 
                 uint version = BinaryPrimitives.ReadUInt32LittleEndian(hdrBuf.Slice(4, 4));
-                if (version != FormatVersion)
+                if (version is not (FormatVersion or FormatVersion2))
                 {
                     throw new InvalidDataException($"CLOD '{sourceName}' unsupported version {version}.");
                 }
@@ -292,7 +307,13 @@ namespace RustToDust.Core
                 var boundsMax = ReadVec3(hdrBuf.Slice(44, 12));
                 uint rootClusterCountU = BinaryPrimitives.ReadUInt32LittleEndian(hdrBuf.Slice(56, 4));
                 byte maxLodLevel = hdrBuf[60];
+                byte vertexStride = version == FormatVersion ? (byte)Vertex16Stride : hdrBuf[61];
                 ushort materialCount = BinaryPrimitives.ReadUInt16LittleEndian(hdrBuf.Slice(62, 2));
+
+                if (vertexStride != Vertex16Stride && vertexStride != Vertex24Stride)
+                {
+                    throw new InvalidDataException($"CLOD '{sourceName}' unsupported VertexStride {vertexStride}.");
+                }
 
                 if (clusterCountU == 0 || clusterCountU > int.MaxValue / ClusterEntryBytes)
                 {
@@ -337,7 +358,7 @@ namespace RustToDust.Core
                     clusterCountU, pageCountU, pinnedPageCountU,
                     pageMaxBytes, maxClusterVerts, maxClusterTris,
                     boundsMin, boundsMax,
-                    rootClusterCountU, maxLodLevel, materialCount);
+                    rootClusterCountU, maxLodLevel, vertexStride, materialCount);
 
                 // Read PageTable
                 byte[] ptBuf = new byte[pageTableBytes];
@@ -433,7 +454,7 @@ namespace RustToDust.Core
                     {
                         throw new InvalidDataException($"CLOD '{sourceName}' cluster {i} PageDataOffset {pageOff} is not 16-byte aligned.");
                     }
-                    int endOff = pageOff + vCnt * Vertex16Stride + tCnt * 3;
+                    int endOff = pageOff + vCnt * vertexStride + tCnt * 3;
                     if (endOff > (int)pages[pageId].UncompressedBytes)
                     {
                         throw new InvalidDataException($"CLOD '{sourceName}' cluster {i} payload overflows page {pageId}.");
@@ -680,21 +701,21 @@ namespace RustToDust.Core
             }
         }
 
-        public static void GetClusterRawSlices(
+        public void GetClusterRawSlices(
             ReadOnlySpan<byte> pageBytes,
             in ClodCluster c,
-            out ReadOnlySpan<byte> rawVerts16,
+            out ReadOnlySpan<byte> rawVerts,
             out ReadOnlySpan<byte> rawTrisU8)
         {
             int vOff = c.PageDataOffset;
-            int vLen = c.VertexCount * Vertex16Stride;
+            int vLen = c.VertexCount * Header.VertexStride;
             int iOff = vOff + vLen;
             int iLen = c.TriangleCount * 3;
             if (iOff + iLen > pageBytes.Length)
             {
                 throw new ArgumentOutOfRangeException(nameof(c), "Cluster raw slice exceeds page buffer length.");
             }
-            rawVerts16 = pageBytes.Slice(vOff, vLen);
+            rawVerts = pageBytes.Slice(vOff, vLen);
             rawTrisU8 = pageBytes.Slice(iOff, iLen);
         }
 
@@ -704,6 +725,10 @@ namespace RustToDust.Core
             Span<ClodDecodedVertex> outVerts,
             Span<byte> outTris)
         {
+            if (Header.VertexStride != Vertex16Stride)
+            {
+                throw new InvalidOperationException($"DecodeCluster requires VertexStride == {Vertex16Stride} (got {Header.VertexStride}); use DecodeCluster24.");
+            }
             if (outVerts.Length < c.VertexCount)
             {
                 throw new ArgumentException($"outVerts length {outVerts.Length} < VertexCount {c.VertexCount}.", nameof(outVerts));
@@ -741,6 +766,76 @@ namespace RustToDust.Core
                     (float)BitConverter.UInt16BitsToHalf(hv));
 
                 outVerts[i] = new ClodDecodedVertex(pos, nrm, uv, v[12], v[13], v[14], v[15]);
+            }
+
+            for (int i = 0; i < rawTris.Length; i++)
+            {
+                byte idx = rawTris[i];
+                if (idx >= c.VertexCount)
+                {
+                    throw new InvalidDataException($"CLOD cluster local triangle index {idx} >= VertexCount {c.VertexCount}.");
+                }
+                outTris[i] = idx;
+            }
+        }
+
+        public void DecodeCluster24(
+            ReadOnlySpan<byte> pageBytes,
+            in ClodCluster c,
+            Span<ClodDecodedVertex24> outVerts,
+            Span<byte> outTris)
+        {
+            if (Header.VertexStride != Vertex24Stride)
+            {
+                throw new InvalidOperationException($"DecodeCluster24 requires VertexStride == {Vertex24Stride} (got {Header.VertexStride}); use DecodeCluster.");
+            }
+            if (outVerts.Length < c.VertexCount)
+            {
+                throw new ArgumentException($"outVerts length {outVerts.Length} < VertexCount {c.VertexCount}.", nameof(outVerts));
+            }
+            int idxCount = c.TriangleCount * 3;
+            if (outTris.Length < idxCount)
+            {
+                throw new ArgumentException($"outTris length {outTris.Length} < IndexCount {idxCount}.", nameof(outTris));
+            }
+
+            GetClusterRawSlices(pageBytes, in c, out var rawVerts, out var rawTris);
+
+            Vector3 bMin = Header.BoundsMin;
+            Vector3 bSpan = Header.BoundsMax - Header.BoundsMin;
+            const float invU16 = 1f / 65535f;
+
+            for (int i = 0; i < c.VertexCount; i++)
+            {
+                ReadOnlySpan<byte> v = rawVerts.Slice(i * Vertex24Stride, Vertex24Stride);
+                ushort qx = BinaryPrimitives.ReadUInt16LittleEndian(v.Slice(0, 2));
+                ushort qy = BinaryPrimitives.ReadUInt16LittleEndian(v.Slice(2, 2));
+                ushort qz = BinaryPrimitives.ReadUInt16LittleEndian(v.Slice(4, 2));
+                sbyte octX = unchecked((sbyte)v[6]);
+                sbyte octY = unchecked((sbyte)v[7]);
+                ushort hu = BinaryPrimitives.ReadUInt16LittleEndian(v.Slice(8, 2));
+                ushort hv = BinaryPrimitives.ReadUInt16LittleEndian(v.Slice(10, 2));
+                byte zoneIndex = v[12];
+                byte palRaw = v[13];
+                byte edgeWearAo = v[14];
+                byte localSlot = v[15];
+                uint buildingId = BinaryPrimitives.ReadUInt32LittleEndian(v.Slice(16, 4));
+                ushort packedRoofRgb555 = BinaryPrimitives.ReadUInt16LittleEndian(v.Slice(20, 2));
+                ushort reserved = BinaryPrimitives.ReadUInt16LittleEndian(v.Slice(22, 2));
+
+                var pos = new Vector3(
+                    bMin.X + qx * invU16 * bSpan.X,
+                    bMin.Y + qy * invU16 * bSpan.Y,
+                    bMin.Z + qz * invU16 * bSpan.Z);
+                var nrm = DecodeOctNormal(octX, octY);
+                var uv = new Vector2(
+                    (float)BitConverter.UInt16BitsToHalf(hu),
+                    (float)BitConverter.UInt16BitsToHalf(hv));
+
+                outVerts[i] = new ClodDecodedVertex24(
+                    pos, nrm, uv,
+                    zoneIndex, palRaw, edgeWearAo, localSlot,
+                    buildingId, packedRoofRgb555, reserved);
             }
 
             for (int i = 0; i < rawTris.Length; i++)

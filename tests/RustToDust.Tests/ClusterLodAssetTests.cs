@@ -260,7 +260,7 @@ namespace RustToDust.Tests
             // Decode pinned root cluster & verify round-trip quantization
             ReadOnlySpan<byte> pinned = asset.GetPinnedPageBytes(0);
             ref readonly var rootC = ref asset.GetCluster(0);
-            ClusterLodAsset.GetClusterRawSlices(pinned, in rootC, out var rawV, out var rawT);
+            asset.GetClusterRawSlices(pinned, in rootC, out var rawV, out var rawT);
             Assert.Equal(3 * 16, rawV.Length);
             Assert.Equal(3, rawT.Length);
 
@@ -565,7 +565,7 @@ namespace RustToDust.Tests
                 ref readonly var c = ref cliffs.GetCluster(ci);
                 if (c.LodLevel != 0) continue;
                 byte[] pg = GetPage(c.PageId);
-                ClusterLodAsset.GetClusterRawSlices(pg, in c, out var rawV, out var rawT);
+                cliffs.GetClusterRawSlices(pg, in c, out var rawV, out var rawT);
                 for (int vi = 0; vi < c.VertexCount; vi++)
                     vKeys[vi] = PackPosQ(rawV.Slice(vi * 16, 16));
 
@@ -604,7 +604,7 @@ namespace RustToDust.Tests
             {
                 ref readonly var c = ref cliffs.GetCluster(ci);
                 byte[] pg = GetPage(c.PageId);
-                ClusterLodAsset.GetClusterRawSlices(pg, in c, out var rawV, out var rawT);
+                cliffs.GetClusterRawSlices(pg, in c, out var rawV, out var rawT);
                 uint lodBit = 1u << Math.Min((int)c.LodLevel, 31);
                 for (int vi = 0; vi < c.VertexCount; vi++)
                 {
@@ -690,7 +690,7 @@ namespace RustToDust.Tests
                 }
 
                 cliffs.DecodeCluster(pg, in c, vertsBuf, trisBuf);
-                ClusterLodAsset.GetClusterRawSlices(pg, in c, out var rawV, out _);
+                cliffs.GetClusterRawSlices(pg, in c, out var rawV, out _);
 
                 for (int vi = 0; vi < c.VertexCount; vi++)
                 {
@@ -1080,6 +1080,377 @@ namespace RustToDust.Tests
                 {
                     Assert.Contains(m, gpuMissingSet);
                 }
+            }
+        }
+
+        // ====================================================================
+        // 5. Cut-VG4b1: .clod v1 Backward-Compat + .clod v2 (24B) + city_rcga.clod Audit
+        // ====================================================================
+        [Fact]
+        public void ClodV1_BackwardCompat_ValereTourbillonCliffs()
+        {
+            string repoRoot = FindRepoRoot();
+            string clodPath = Path.Combine(repoRoot, "assets", "maps", "sion", "valere_tourbillon_cliffs.clod");
+            Assert.True(File.Exists(clodPath), $"Expected baked v1 cliff .clod at '{clodPath}'.");
+
+            var cliffs = ClusterLodAsset.Open(clodPath);
+            Assert.Equal(ClusterLodAsset.FormatVersion, cliffs.Header.Version);
+            Assert.Equal((byte)ClusterLodAsset.Vertex16Stride, cliffs.Header.VertexStride);
+            Assert.True(cliffs.Header.SourceWindingCcw);
+            AssertAllClodInvariants(cliffs);
+
+            // Decode pinned root cluster via v1 path
+            ReadOnlySpan<byte> pinned = cliffs.GetPinnedPageBytes(0);
+            ref readonly var rootC = ref cliffs.GetCluster(0);
+            cliffs.GetClusterRawSlices(pinned, in rootC, out var rawV, out var rawT);
+            Assert.Equal(rootC.VertexCount * ClusterLodAsset.Vertex16Stride, rawV.Length);
+            Assert.Equal(rootC.TriangleCount * 3, rawT.Length);
+
+            var v16 = new ClodDecodedVertex[rootC.VertexCount];
+            var tris = new byte[rootC.TriangleCount * 3];
+            cliffs.DecodeCluster(pinned, in rootC, v16, tris);
+
+            // Calling DecodeCluster24 on a 16B v1 asset must throw
+            var v24 = new ClodDecodedVertex24[rootC.VertexCount];
+            Assert.Throws<InvalidOperationException>(() =>
+                cliffs.DecodeCluster24(cliffs.GetPinnedPageBytes(0), in cliffs.GetCluster(0), v24, tris));
+        }
+
+        private static byte[] BuildSyntheticClodV2(
+            byte vertexStride = ClusterLodAsset.Vertex24Stride,
+            bool outOfRangeLocalIndex = false)
+        {
+            var bMin = new Vector3(-100f, 0f, -100f);
+            var bMax = new Vector3(100f, 50f, 100f);
+
+            byte[] PackVert24(
+                Vector3 pos, Vector3 nrm, Vector2 uv,
+                byte zoneIndex, byte palRaw, byte edgeWearAo, byte localSlot,
+                uint buildingId, ushort packedRoofRgb555, ushort reserved)
+            {
+                byte[] b = new byte[24];
+                Vector3 span = bMax - bMin;
+                ushort qx = (ushort)Math.Clamp(MathF.Round((pos.X - bMin.X) / span.X * 65535f), 0f, 65535f);
+                ushort qy = (ushort)Math.Clamp(MathF.Round((pos.Y - bMin.Y) / span.Y * 65535f), 0f, 65535f);
+                ushort qz = (ushort)Math.Clamp(MathF.Round((pos.Z - bMin.Z) / span.Z * 65535f), 0f, 65535f);
+                BinaryPrimitives.WriteUInt16LittleEndian(b.AsSpan(0, 2), qx);
+                BinaryPrimitives.WriteUInt16LittleEndian(b.AsSpan(2, 2), qy);
+                BinaryPrimitives.WriteUInt16LittleEndian(b.AsSpan(4, 2), qz);
+
+                Vector3 nn = Vector3.Normalize(nrm);
+                float l1 = MathF.Abs(nn.X) + MathF.Abs(nn.Y) + MathF.Abs(nn.Z);
+                float ox = nn.X / l1;
+                float oy = nn.Y / l1;
+                if (nn.Z < 0f)
+                {
+                    float oldOx = ox;
+                    ox = (1f - MathF.Abs(oy)) * (oldOx >= 0f ? 1f : -1f);
+                    oy = (1f - MathF.Abs(oldOx)) * (oy >= 0f ? 1f : -1f);
+                }
+                b[6] = unchecked((byte)(sbyte)Math.Clamp((int)MathF.Round(ox * 127f), -127, 127));
+                b[7] = unchecked((byte)(sbyte)Math.Clamp((int)MathF.Round(oy * 127f), -127, 127));
+
+                BinaryPrimitives.WriteUInt16LittleEndian(b.AsSpan(8, 2), BitConverter.HalfToUInt16Bits((Half)uv.X));
+                BinaryPrimitives.WriteUInt16LittleEndian(b.AsSpan(10, 2), BitConverter.HalfToUInt16Bits((Half)uv.Y));
+                b[12] = zoneIndex;
+                b[13] = palRaw;
+                b[14] = edgeWearAo;
+                b[15] = localSlot;
+                BinaryPrimitives.WriteUInt32LittleEndian(b.AsSpan(16, 4), buildingId);
+                BinaryPrimitives.WriteUInt16LittleEndian(b.AsSpan(20, 2), packedRoofRgb555);
+                BinaryPrimitives.WriteUInt16LittleEndian(b.AsSpan(22, 2), reserved);
+                return b;
+            }
+
+            var p0Raw = new List<byte>();
+            p0Raw.AddRange(PackVert24(new Vector3(-10f, 5f, -15f), new Vector3(0f, 1f, 0f), new Vector2(0.5f, 1.25f), 7, 143, 213, 3, 12345u, 0xBDEF, 0));
+            p0Raw.AddRange(PackVert24(new Vector3(10f, 5f, -15f), new Vector3(0.3f, 0.9f, -0.2f), new Vector2(2.0f, -0.5f), 7, 143, 213, 3, 12345u, 0xBDEF, 0));
+            p0Raw.AddRange(PackVert24(new Vector3(0f, 25f, 15f), new Vector3(-0.5f, 0.5f, 0.7f), new Vector2(1.0f, 3.5f), 7, 143, 213, 3, 12345u, 0xBDEF, 0));
+            p0Raw.AddRange(new byte[] { 0, 1, outOfRangeLocalIndex ? (byte)3 : (byte)2 });
+            while ((p0Raw.Count & 15) != 0) p0Raw.Add(0);
+
+            byte[] p0Arr = p0Raw.ToArray();
+            uint p0Crc = ClusterLodAsset.ComputeCrc32(p0Arr);
+
+            ulong dataOff = (ulong)(ClusterLodAsset.HeaderBytes + ClusterLodAsset.PageEntryBytes + ClusterLodAsset.ClusterEntryBytes);
+
+            using var ms = new MemoryStream();
+            using var bw = new BinaryWriter(ms);
+
+            // Header (64B)
+            bw.Write(ClusterLodAsset.Magic);
+            bw.Write(ClusterLodAsset.FormatVersion2);
+            bw.Write(0u); // uncompressed, CW winding (FlagSourceWindingCcw = 0)
+            bw.Write(1u); // ClusterCount
+            bw.Write(1u); // PageCount
+            bw.Write(1u); // PinnedPageCount
+            bw.Write(65536u);
+            bw.Write((ushort)64);
+            bw.Write((ushort)124);
+            bw.Write(bMin.X); bw.Write(bMin.Y); bw.Write(bMin.Z);
+            bw.Write(bMax.X); bw.Write(bMax.Y); bw.Write(bMax.Z);
+            bw.Write(1u); // RootClusterCount
+            bw.Write((byte)0); // MaxLodLevel
+            bw.Write(vertexStride); // offset 61: VertexStride
+            bw.Write((ushort)1); // MaterialCount
+
+            // PageTable (1 * 32B)
+            bw.Write(dataOff);
+            bw.Write((uint)p0Arr.Length);
+            bw.Write((uint)p0Arr.Length);
+            bw.Write(0u);
+            bw.Write((ushort)1);
+            bw.Write(ClusterLodAsset.PageFlagPinnedRoot);
+            bw.Write(p0Crc);
+            bw.Write(0u);
+
+            // ClusterTable (1 * 48B)
+            bw.Write(0f); bw.Write(10f); bw.Write(0f); bw.Write(30f);
+            bw.Write(0f);
+            bw.Write(float.PositiveInfinity);
+            bw.Write(0f); bw.Write(10f); bw.Write(0f); bw.Write(30f);
+            bw.Write((ushort)0);
+            bw.Write((ushort)0);
+            bw.Write((byte)3);
+            bw.Write((byte)1);
+            bw.Write((byte)0);
+            bw.Write((byte)0);
+
+            bw.Write(p0Arr);
+            return ms.ToArray();
+        }
+
+        [Fact]
+        public void SyntheticClodV2_Vertex24_RoundTrip_And_RejectsInvalidIndicesAndStride()
+        {
+            byte[] raw = BuildSyntheticClodV2();
+            using var ms = new MemoryStream(raw, writable: false);
+            var asset = ClusterLodAsset.Open(ms, "synthetic_v2.clod");
+
+            Assert.Equal(ClusterLodAsset.FormatVersion2, asset.Header.Version);
+            Assert.Equal((byte)ClusterLodAsset.Vertex24Stride, asset.Header.VertexStride);
+            Assert.False(asset.Header.SourceWindingCcw);
+
+            ReadOnlySpan<byte> pinned = asset.GetPinnedPageBytes(0);
+            ref readonly var c = ref asset.GetCluster(0);
+            asset.GetClusterRawSlices(pinned, in c, out var rawV, out var rawT);
+            Assert.Equal(3 * 24, rawV.Length);
+            Assert.Equal(3, rawT.Length);
+
+            Span<ClodDecodedVertex24> verts = stackalloc ClodDecodedVertex24[3];
+            Span<byte> tris = stackalloc byte[3];
+            asset.DecodeCluster24(pinned, in c, verts, tris);
+
+            Assert.InRange(Vector3.Distance(verts[0].Position, new Vector3(-10f, 5f, -15f)), 0f, 0.01f);
+            Assert.InRange(Vector3.Distance(verts[1].Position, new Vector3(10f, 5f, -15f)), 0f, 0.01f);
+            Assert.InRange(Vector3.Distance(verts[2].Position, new Vector3(0f, 25f, 15f)), 0f, 0.01f);
+            Assert.True(Vector3.Dot(verts[0].Normal, Vector3.UnitY) >= 0.995f);
+            Assert.InRange(MathF.Abs(verts[0].Uv.X - 0.5f), 0f, 0.005f);
+            Assert.InRange(MathF.Abs(verts[0].Uv.Y - 1.25f), 0f, 0.005f);
+
+            for (int i = 0; i < 3; i++)
+            {
+                Assert.Equal((byte)7, verts[i].ZoneIndex);
+                Assert.Equal((byte)143, verts[i].PalRaw);
+                Assert.Equal((byte)213, verts[i].EdgeWearAo);
+                Assert.Equal((byte)3, verts[i].LocalSlot);
+                Assert.Equal(12345u, verts[i].BuildingId);
+                Assert.Equal((ushort)0xBDEF, verts[i].PackedRoofRgb555);
+                Assert.Equal((ushort)0, verts[i].Reserved);
+            }
+            Assert.Equal(new byte[] { 0, 1, 2 }, tris.ToArray());
+
+            // Calling v1 DecodeCluster on a 24B asset must throw
+            var v16 = new ClodDecodedVertex[3];
+            var tBuf = new byte[3];
+            Assert.Throws<InvalidOperationException>(() =>
+                asset.DecodeCluster(asset.GetPinnedPageBytes(0), in asset.GetCluster(0), v16, tBuf));
+
+            // Bad local index rejected in DecodeCluster24
+            var badIdxAsset = ClusterLodAsset.Open(new MemoryStream(BuildSyntheticClodV2(outOfRangeLocalIndex: true)), "bad_idx_v2.clod");
+            Assert.Throws<InvalidDataException>(() =>
+            {
+                var v = new ClodDecodedVertex24[3];
+                var t = new byte[3];
+                badIdxAsset.DecodeCluster24(badIdxAsset.GetPinnedPageBytes(0), in badIdxAsset.GetCluster(0), v, t);
+            });
+
+            // Invalid stride rejected in Open
+            Assert.Throws<InvalidDataException>(() =>
+                ClusterLodAsset.Open(new MemoryStream(BuildSyntheticClodV2(vertexStride: 20)), "bad_stride_v2.clod"));
+        }
+
+        [Fact]
+        public void LiveCityRcgaClod_Audit_Invariants_ZeroBleed_ZeroReplacedLandmarks_ZeroKitCoveredWallBays()
+        {
+            string repoRoot = FindRepoRoot();
+            string sionDir = Path.Combine(repoRoot, "assets", "maps", "sion");
+            string clodPath = Path.Combine(sionDir, "city_rcga.clod");
+            Assert.True(File.Exists(clodPath), $"Expected baked city_rcga.clod at '{clodPath}'.");
+
+            var city = ClusterLodAsset.Open(clodPath);
+            Assert.Equal(ClusterLodAsset.Magic, city.Header.Magic);
+            Assert.Equal(ClusterLodAsset.FormatVersion2, city.Header.Version);
+            Assert.Equal((byte)ClusterLodAsset.Vertex24Stride, city.Header.VertexStride);
+            Assert.False(city.Header.SourceWindingCcw);
+            Assert.True(city.PinnedPageCount >= 1);
+            Assert.True(city.ClusterCount > 1000);
+            Assert.True(city.Header.MaxLodLevel >= 2);
+
+            // 1. Verify CRC-32 on every page and retain decompressed pages for cluster audit
+            var pages = new byte[city.PageCount][];
+            for (int pi = 0; pi < city.PageCount; pi++)
+            {
+                ref readonly var p = ref city.GetPageDesc(pi);
+                Assert.InRange(p.UncompressedBytes, 1u, 65536u);
+                Assert.Equal(pi < city.PinnedPageCount, p.IsPinnedRoot);
+                pages[pi] = city.ReadPage((ushort)pi);
+                Assert.Equal((int)p.UncompressedBytes, pages[pi].Length);
+            }
+
+            // 2. Verify DAG monotonicity, parent/child bitwise parity, uniform (BuildingId, ZoneIndex) on EVERY triangle,
+            //    0 replaced landmark triangles, and collect per-(bid, zone) LOD 0 triangle counts + all-LOD presence.
+            static (byte mat, byte lod, int cx, int cy, int cz, int r, int err) MakeKey(byte mat, byte lod, Vector3 c, float r, float err) =>
+                (mat, lod, BitConverter.SingleToInt32Bits(c.X), BitConverter.SingleToInt32Bits(c.Y),
+                 BitConverter.SingleToInt32Bits(c.Z), BitConverter.SingleToInt32Bits(r), BitConverter.SingleToInt32Bits(err));
+
+            var selfKeys = new HashSet<(byte, byte, int, int, int, int, int)>(city.ClusterCount);
+            var replacedBids = SionKitCatalog.GetReplacedLandmarkBids();
+            var lod0TriCountByZone = new Dictionary<(uint Bid, byte Zone), int>();
+            var anyLodZones = new HashSet<(uint Bid, byte Zone)>();
+            var vertsBuf = new ClodDecodedVertex24[64];
+            var trisBuf = new byte[124 * 3];
+            int rootCount = 0;
+            long totalLod0Tris = 0;
+
+            for (int ci = 0; ci < city.ClusterCount; ci++)
+            {
+                ref readonly var c = ref city.GetCluster(ci);
+                Assert.InRange(c.VertexCount, (byte)1, (byte)64);
+                Assert.InRange(c.TriangleCount, (byte)1, (byte)124);
+                Assert.True(c.Error >= 0f && float.IsFinite(c.Error));
+                Assert.True(c.ParentError >= c.Error);
+                if (c.LodLevel == 0) Assert.Equal(0f, c.Error);
+                if (c.IsRoot)
+                {
+                    Assert.True(c.PageId < city.PinnedPageCount);
+                    rootCount++;
+                }
+                selfKeys.Add(MakeKey(c.MaterialId, c.LodLevel, c.SphereCenter, c.SphereRadius, c.Error));
+
+                city.DecodeCluster24(pages[c.PageId], in c, vertsBuf, trisBuf);
+                for (int ti = 0; ti < c.TriangleCount; ti++)
+                {
+                    ref readonly var va = ref vertsBuf[trisBuf[ti * 3 + 0]];
+                    ref readonly var vb = ref vertsBuf[trisBuf[ti * 3 + 1]];
+                    ref readonly var vc = ref vertsBuf[trisBuf[ti * 3 + 2]];
+
+                    Assert.Equal(va.BuildingId, vb.BuildingId);
+                    Assert.Equal(va.BuildingId, vc.BuildingId);
+                    Assert.Equal(va.ZoneIndex, vb.ZoneIndex);
+                    Assert.Equal(va.ZoneIndex, vc.ZoneIndex);
+                    Assert.False(replacedBids.Contains((int)va.BuildingId),
+                        $"Found replaced landmark BuildingId {va.BuildingId} in city_rcga.clod cluster {ci} (LOD {c.LodLevel}).");
+
+                    var key = (va.BuildingId, va.ZoneIndex);
+                    anyLodZones.Add(key);
+                    if (c.LodLevel == 0)
+                    {
+                        totalLod0Tris++;
+                        lod0TriCountByZone[key] = lod0TriCountByZone.TryGetValue(key, out int prev) ? prev + 1 : 1;
+                    }
+                }
+            }
+
+            Assert.Equal((int)city.Header.RootClusterCount, rootCount);
+
+            for (int ci = 0; ci < city.ClusterCount; ci++)
+            {
+                ref readonly var c = ref city.GetCluster(ci);
+                if (c.IsRoot) continue;
+                var parentKey = MakeKey(c.MaterialId, (byte)(c.LodLevel + 1), c.ParentSphereCenter, c.ParentSphereRadius, c.ParentError);
+                Assert.True(selfKeys.Contains(parentKey), $"city_rcga.clod cluster {ci} (lod={c.LodLevel}) parent has no bitwise-matching parent cluster.");
+            }
+
+            // 3. Cross-check against SionCityCatalog + BuildRcgaTile single authority:
+            //    - 0 kit-covered WallBay triangles (exact per-(BuildingId, ZoneIndex) LOD 0 triangle count match,
+            //      and 0 triangles at ANY LOD for every fully kit-covered WallBay zone).
+            var catalog = SionCityCatalog.Load(sionDir);
+            var expectedUnmaskedTrisByZone = new Dictionary<(uint Bid, byte Zone), int>();
+            long totalExpectedTris = 0;
+            int fullyCoveredWallBayZones = 0;
+
+            for (int tz = 0; tz < 16; tz++)
+            {
+                for (int tx = 0; tx < 16; tx++)
+                {
+                    if (!catalog.TryGetTileGeometry(tx, tz, out var tile) || tile is null) continue;
+                    var staged = SionTileMeshStaging.BuildRcgaTile(catalog, tx, tz);
+                    if (staged.IsEmpty) continue;
+
+                    var unpacked = tile.GetOrBuildUnpackedRenderTile();
+                    var coveredSegments = SionTileMeshStaging.ComputeKitCoveredSegments(catalog, tile);
+
+                    for (int bi = 0; bi < tile.Buildings.Length; bi++)
+                    {
+                        ref readonly var bh = ref tile.Buildings[bi];
+                        int cursor = unpacked.BldgIdxOffsets[bi];
+                        for (int z = 0; z < bh.ZoneCount; z++)
+                        {
+                            int iCnt = tile.Slices[bh.FirstZoneSliceIndex + z].RenderIndexCount;
+                            int unmaskedInZone = 0;
+                            for (int i = 0; i + 2 < iCnt; i += 3)
+                            {
+                                int a = staged.BaseIndices[cursor + i + 0];
+                                int b = staged.BaseIndices[cursor + i + 1];
+                                int d = staged.BaseIndices[cursor + i + 2];
+                                if (a != b && b != d && d != a)
+                                {
+                                    unmaskedInZone++;
+                                }
+                            }
+
+                            var key = ((uint)bh.BuildingId, (byte)z);
+                            if (unmaskedInZone > 0)
+                            {
+                                expectedUnmaskedTrisByZone[key] = expectedUnmaskedTrisByZone.TryGetValue(key, out int prev) ? prev + unmaskedInZone : unmaskedInZone;
+                                totalExpectedTris += unmaskedInZone;
+                            }
+                            else if (iCnt > 0 && !replacedBids.Contains(bh.BuildingId) &&
+                                     catalog.TryGetConstructiveZoneData(bh.BuildingId, z, out var zData) &&
+                                     zData.Segments.Length > 0)
+                            {
+                                bool hasCoveredSeg = false;
+                                for (int si = 0; si < zData.Segments.Length; si++)
+                                {
+                                    if (coveredSegments.Contains(SionTileMeshStaging.PackCoveredSegmentKey(bh.BuildingId, (byte)z, (ushort)si)))
+                                    {
+                                        hasCoveredSeg = true;
+                                        break;
+                                    }
+                                }
+                                if (hasCoveredSeg)
+                                {
+                                    fullyCoveredWallBayZones++;
+                                    Assert.False(anyLodZones.Contains(key),
+                                        $"Fully kit-covered WallBay zone (bid={bh.BuildingId}, zone={z}) leaked into city_rcga.clod.");
+                                }
+                            }
+
+                            cursor += iCnt;
+                        }
+                    }
+                }
+            }
+
+            Assert.True(fullyCoveredWallBayZones > 0, "Expected at least one fully kit-covered WallBay zone in Sion.");
+            Assert.Equal(totalExpectedTris, totalLod0Tris);
+            Assert.Equal(expectedUnmaskedTrisByZone.Count, lod0TriCountByZone.Count);
+            foreach (var kv in expectedUnmaskedTrisByZone)
+            {
+                Assert.True(lod0TriCountByZone.TryGetValue(kv.Key, out int actual),
+                    $"Missing (bid={kv.Key.Bid}, zone={kv.Key.Zone}) at LOD 0 in city_rcga.clod.");
+                Assert.Equal(kv.Value, actual);
             }
         }
     }

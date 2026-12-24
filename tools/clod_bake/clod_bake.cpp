@@ -1,11 +1,12 @@
-// Offline .clod v1 Cluster-DAG Builder (clod_bake)
+// Offline .clod v1/v2 Cluster-DAG Builder (clod_bake)
 //
-// Builds deterministic, page-compressed .clod v1 cluster-LOD assets from:
-//   --rclf <path>   Sion Valere/Tourbillon hero cliff mesh (.rclf v1)
-//   --glb  <path>   Standard glTF 2.0 binary landmark (.glb)
-//   --rcga <path>   Sion procedural city tile (.rcga v1), optional --skip-bids <csv>
+// Builds deterministic, page-compressed .clod v1/v2 cluster-LOD assets from:
+//   --rclf <path>         Sion Valere/Tourbillon hero cliff mesh (.rclf v1) -> .clod v1 (16B verts)
+//   --glb  <path>         Standard glTF 2.0 binary landmark (.glb) -> .clod v1 (16B verts)
+//   --rcga <path>         Sion procedural city tile (.rcga v1), optional --skip-bids <csv> -> .clod v1 (16B verts)
+//   --rcga-export <path>  Pre-staged city-wide RCGA export (.rcgaexp "RCE1") -> .clod v2 (24B verts)
 //
-// Output: Little-Endian .clod v1 binary (64B header, 32B PageTable, 48B ClusterTable, 64KiB ZLib pages).
+// Output: Little-Endian .clod binary (64B header, 32B PageTable, 48B ClusterTable, 64KiB ZLib pages).
 
 #include "meshoptimizer.h"
 #define CLUSTERLOD_IMPLEMENTATION
@@ -37,6 +38,7 @@ namespace
 
 constexpr uint32_t kClodMagic = 0x444F4C43u; // "CLOD"
 constexpr uint32_t kClodVersion = 1u;
+constexpr uint32_t kClodVersion2 = 2u;
 constexpr uint32_t kClodFlagZlibPages = 1u << 0;
 constexpr uint32_t kClodFlagSourceWindingCcw = 1u << 2;
 
@@ -63,7 +65,7 @@ struct ClodHeader
     float boundsMax[3];
     uint32_t rootClusterCount;
     uint8_t maxLodLevel;
-    uint8_t reserved0;
+    uint8_t vertexStride;
     uint16_t materialCount;
 };
 static_assert(sizeof(ClodHeader) == 64, "ClodHeader must be 64 bytes");
@@ -106,15 +108,34 @@ struct ClodVertex16
     uint8_t attr[4];
 };
 static_assert(sizeof(ClodVertex16) == 16, "ClodVertex16 must be 16 bytes");
+
+struct ClodVertex24
+{
+    uint16_t posQ[3];
+    int8_t octN[2];
+    uint16_t uvH[2];
+    uint8_t zoneIndex;
+    uint8_t palRaw;
+    uint8_t edgeWearAo;
+    uint8_t localSlot;
+    uint32_t buildingId;
+    uint16_t packedRoofRgb555;
+    uint16_t reserved;
+};
+static_assert(sizeof(ClodVertex24) == 24, "ClodVertex24 must be 24 bytes");
 #pragma pack(pop)
 
 struct InputVertex
 {
-    float pos[3];
-    float normal[3];
-    float uv[2];
-    uint8_t attr[4];
+    float pos[3] = {};
+    float normal[3] = {};
+    float uv[2] = {};
+    uint8_t attr[4] = {};
+    uint32_t buildingId = 0;
+    uint16_t packedRoofRgb555 = 0;
+    uint16_t reserved = 0;
 };
+static_assert(sizeof(InputVertex) == 44, "InputVertex must be 44 bytes with no implicit padding");
 
 struct MaterialMesh
 {
@@ -126,7 +147,8 @@ struct MaterialMesh
 struct BuiltCluster
 {
     ClodClusterEntry entry;
-    std::vector<ClodVertex16> verts;
+    std::vector<ClodVertex16> verts16;
+    std::vector<ClodVertex24> verts24;
     std::vector<uint8_t> tris;
     uint32_t buildOrder = 0;
 };
@@ -483,6 +505,77 @@ static void loadRcga(const std::string& path, const std::unordered_set<uint16_t>
     if (!mat.indices.empty())
         outMaterials.push_back(std::move(mat));
     outFlags |= kClodFlagSourceWindingCcw;
+}
+
+// ============================================================================
+// Loader 2b: .rcgaexp (Pre-staged city-wide RCGA export "RCE1")
+// ============================================================================
+static void loadRcgaExport(const std::string& path, std::vector<MaterialMesh>& outMaterials, uint32_t& outFlags)
+{
+    auto raw = readFileBytes(path);
+    if (raw.size() < 16)
+        throw std::runtime_error("RCGAEXP file too small");
+    if (std::memcmp(raw.data(), "RCE1", 4) != 0)
+        throw std::runtime_error("Invalid RCGAEXP magic (expected RCE1)");
+
+    uint32_t vertCount = readU32LE(raw.data() + 4);
+    uint32_t idxCount = readU32LE(raw.data() + 8);
+    (void)readU32LE(raw.data() + 12); // maxBuildingId
+
+    if (vertCount == 0 || idxCount == 0 || (idxCount % 3) != 0)
+        throw std::runtime_error("Invalid RCGAEXP counts");
+
+    uint64_t vertBytes = static_cast<uint64_t>(vertCount) * 44ULL;
+    uint64_t idxBytes = static_cast<uint64_t>(idxCount) * 4ULL;
+    if (16ULL + vertBytes + idxBytes != static_cast<uint64_t>(raw.size()))
+        throw std::runtime_error("RCGAEXP payload size mismatch");
+
+    MaterialMesh mat;
+    mat.materialId = 0;
+    mat.vertices.resize(vertCount);
+    const uint8_t* vp = raw.data() + 16;
+    for (uint32_t i = 0; i < vertCount; ++i)
+    {
+        InputVertex& v = mat.vertices[i];
+        v.pos[0] = readF32LE(vp + 0);
+        v.pos[1] = readF32LE(vp + 4);
+        v.pos[2] = readF32LE(vp + 8);
+        v.normal[0] = readF32LE(vp + 12);
+        v.normal[1] = readF32LE(vp + 16);
+        v.normal[2] = readF32LE(vp + 20);
+        v.uv[0] = readF32LE(vp + 24);
+        v.uv[1] = readF32LE(vp + 28);
+        v.attr[0] = vp[32]; // zoneIndex
+        v.attr[1] = vp[33]; // palRaw
+        v.attr[2] = vp[34]; // edgeWearAo
+        v.attr[3] = vp[35]; // localSlot
+        v.buildingId = readU32LE(vp + 36);
+        v.packedRoofRgb555 = readU16LE(vp + 40);
+        v.reserved = 0;
+        vp += 44;
+    }
+
+    mat.indices.reserve(idxCount);
+    const uint8_t* ip = raw.data() + 16 + vertBytes;
+    for (uint32_t i = 0; i < idxCount; i += 3)
+    {
+        uint32_t a = readU32LE(ip + 0);
+        uint32_t b = readU32LE(ip + 4);
+        uint32_t c = readU32LE(ip + 8);
+        ip += 12;
+        if (a >= vertCount || b >= vertCount || c >= vertCount)
+            throw std::runtime_error("RCGAEXP index out of range");
+        if (a == b || b == c || c == a)
+            continue;
+        mat.indices.push_back(a);
+        mat.indices.push_back(b);
+        mat.indices.push_back(c);
+    }
+
+    if (!mat.indices.empty())
+        outMaterials.push_back(std::move(mat));
+    // Preserve CW winding from BuildRcgaTile (kClodFlagSourceWindingCcw = 0)
+    outFlags &= ~kClodFlagSourceWindingCcw;
 }
 
 // ============================================================================
@@ -1136,15 +1229,19 @@ static bool floatLessDet(float a, float b)
     return false;
 }
 
-static void writeClodV1(
+static void writeClod(
     const std::string& outPath,
     std::vector<MaterialMesh>& materials,
     uint32_t baseFlags,
+    uint32_t formatVersion,
+    uint8_t vertexStride,
     size_t partitionSize,
     bool quiet)
 {
     if (materials.empty())
         throw std::runtime_error("Input mesh contains zero triangles");
+    if (vertexStride != 16u && vertexStride != 24u)
+        throw std::runtime_error("Unsupported vertexStride: " + std::to_string(vertexStride));
 
     // 1. Deduplicate vertices per material and compute global AABB
     float boundsMin[3] = {FLT_MAX, FLT_MAX, FLT_MAX};
@@ -1181,7 +1278,15 @@ static void writeClodV1(
     cfg.optimize_bounds = false; // preserve exact group-merged bounds for bitwise parent/child parity
     cfg.optimize_clusters = true;
     cfg.optimize_clusters_level = 1;
-    cfg.simplify_fallback_sloppy = true;
+    if (vertexStride == 24u)
+    {
+        cfg.simplify_fallback_sloppy = false;
+        cfg.simplify_fallback_permissive = false;
+    }
+    else
+    {
+        cfg.simplify_fallback_sloppy = true;
+    }
 
     std::vector<BuiltCluster> allClusters;
     uint32_t buildOrderCounter = 0;
@@ -1193,6 +1298,37 @@ static void writeClodV1(
 
         const float attrWeights[3] = {0.5f, 0.5f, 0.5f};
 
+        // In 24B mode, lock any vertex whose 3D position is shared across different (buildingId, zoneIndex)
+        // so simplification never collapses across building or zone boundaries.
+        std::vector<unsigned char> vertexLocks;
+        if (vertexStride == 24u)
+        {
+            std::vector<unsigned int> posRemap(mat.vertices.size());
+            meshopt_generatePositionRemap(
+                posRemap.data(), &mat.vertices[0].pos[0], mat.vertices.size(), sizeof(InputVertex));
+
+            std::vector<uint8_t> posCrossZone(mat.vertices.size(), 0);
+            for (size_t i = 0; i < mat.vertices.size(); ++i)
+            {
+                unsigned int r = posRemap[i];
+                if (r != i)
+                {
+                    if (mat.vertices[i].buildingId != mat.vertices[r].buildingId ||
+                        mat.vertices[i].attr[0] != mat.vertices[r].attr[0])
+                    {
+                        posCrossZone[r] = 1;
+                    }
+                }
+            }
+
+            vertexLocks.assign(mat.vertices.size(), 0);
+            for (size_t i = 0; i < mat.vertices.size(); ++i)
+            {
+                if (posCrossZone[posRemap[i]])
+                    vertexLocks[i] = meshopt_SimplifyVertex_Lock;
+            }
+        }
+
         clodMesh mesh = {};
         mesh.indices = mat.indices.data();
         mesh.index_count = mat.indices.size();
@@ -1201,6 +1337,7 @@ static void writeClodV1(
         mesh.vertex_positions_stride = sizeof(InputVertex);
         mesh.vertex_attributes = &mat.vertices[0].normal[0];
         mesh.vertex_attributes_stride = sizeof(InputVertex);
+        mesh.vertex_lock = vertexLocks.empty() ? nullptr : vertexLocks.data();
         mesh.attribute_weights = attrWeights;
         mesh.attribute_count = 3;
         mesh.attribute_protect_mask = 0;
@@ -1271,18 +1408,43 @@ static void writeClodV1(
                 bc.entry.lodLevel = lod;
                 bc.entry.materialId = mat.materialId;
 
-                bc.verts.resize(uniqueVerts);
-                for (size_t vi = 0; vi < uniqueVerts; ++vi)
+                if (vertexStride == 24u)
                 {
-                    const InputVertex& iv = mat.vertices[localVerts[vi]];
-                    ClodVertex16& ov = bc.verts[vi];
-                    ov.posQ[0] = quantizeAxisU16(iv.pos[0], boundsMin[0], boundsMax[0]);
-                    ov.posQ[1] = quantizeAxisU16(iv.pos[1], boundsMin[1], boundsMax[1]);
-                    ov.posQ[2] = quantizeAxisU16(iv.pos[2], boundsMin[2], boundsMax[2]);
-                    encodeOctNormal(iv.normal, ov.octN);
-                    ov.uvH[0] = meshopt_quantizeHalf(iv.uv[0]);
-                    ov.uvH[1] = meshopt_quantizeHalf(iv.uv[1]);
-                    std::memcpy(ov.attr, iv.attr, 4);
+                    bc.verts24.resize(uniqueVerts);
+                    for (size_t vi = 0; vi < uniqueVerts; ++vi)
+                    {
+                        const InputVertex& iv = mat.vertices[localVerts[vi]];
+                        ClodVertex24& ov = bc.verts24[vi];
+                        ov.posQ[0] = quantizeAxisU16(iv.pos[0], boundsMin[0], boundsMax[0]);
+                        ov.posQ[1] = quantizeAxisU16(iv.pos[1], boundsMin[1], boundsMax[1]);
+                        ov.posQ[2] = quantizeAxisU16(iv.pos[2], boundsMin[2], boundsMax[2]);
+                        encodeOctNormal(iv.normal, ov.octN);
+                        ov.uvH[0] = meshopt_quantizeHalf(iv.uv[0]);
+                        ov.uvH[1] = meshopt_quantizeHalf(iv.uv[1]);
+                        ov.zoneIndex = iv.attr[0];
+                        ov.palRaw = iv.attr[1];
+                        ov.edgeWearAo = iv.attr[2];
+                        ov.localSlot = iv.attr[3];
+                        ov.buildingId = iv.buildingId;
+                        ov.packedRoofRgb555 = iv.packedRoofRgb555;
+                        ov.reserved = 0;
+                    }
+                }
+                else
+                {
+                    bc.verts16.resize(uniqueVerts);
+                    for (size_t vi = 0; vi < uniqueVerts; ++vi)
+                    {
+                        const InputVertex& iv = mat.vertices[localVerts[vi]];
+                        ClodVertex16& ov = bc.verts16[vi];
+                        ov.posQ[0] = quantizeAxisU16(iv.pos[0], boundsMin[0], boundsMax[0]);
+                        ov.posQ[1] = quantizeAxisU16(iv.pos[1], boundsMin[1], boundsMax[1]);
+                        ov.posQ[2] = quantizeAxisU16(iv.pos[2], boundsMin[2], boundsMax[2]);
+                        encodeOctNormal(iv.normal, ov.octN);
+                        ov.uvH[0] = meshopt_quantizeHalf(iv.uv[0]);
+                        ov.uvH[1] = meshopt_quantizeHalf(iv.uv[1]);
+                        std::memcpy(ov.attr, iv.attr, 4);
+                    }
                 }
 
                 bc.tris.assign(localTris, localTris + triCount * 3);
@@ -1295,6 +1457,35 @@ static void writeClodV1(
 
     if (allClusters.empty())
         throw std::runtime_error("clodBuild produced zero clusters");
+
+    // Hard post-bake assertion for 24B mode: zero attribute bleed across any triangle in any cluster/LOD
+    if (vertexStride == 24u)
+    {
+        for (size_t ci = 0; ci < allClusters.size(); ++ci)
+        {
+            const BuiltCluster& bc = allClusters[ci];
+            for (size_t ti = 0; ti + 2 < bc.tris.size(); ti += 3)
+            {
+                uint8_t ia = bc.tris[ti + 0];
+                uint8_t ib = bc.tris[ti + 1];
+                uint8_t ic = bc.tris[ti + 2];
+                if (ia >= bc.verts24.size() || ib >= bc.verts24.size() || ic >= bc.verts24.size())
+                    throw std::runtime_error("Post-bake assertion failed: local triangle index out of bounds");
+                const ClodVertex24& va = bc.verts24[ia];
+                const ClodVertex24& vb = bc.verts24[ib];
+                const ClodVertex24& vc = bc.verts24[ic];
+                if (va.buildingId != vb.buildingId || va.buildingId != vc.buildingId ||
+                    va.zoneIndex != vb.zoneIndex || va.zoneIndex != vc.zoneIndex)
+                {
+                    throw std::runtime_error(
+                        "Post-bake attribute bleed assertion failed at cluster " + std::to_string(ci) +
+                        " LOD " + std::to_string(bc.entry.lodLevel) +
+                        ": bids=(" + std::to_string(va.buildingId) + "," + std::to_string(vb.buildingId) + "," + std::to_string(vc.buildingId) +
+                        ") zones=(" + std::to_string(va.zoneIndex) + "," + std::to_string(vb.zoneIndex) + "," + std::to_string(vc.zoneIndex) + ")");
+                }
+            }
+        }
+    }
 
     // 3. Partition into root clusters (ParentError == +inf) and non-root clusters, sort deterministically
     std::vector<size_t> rootIdx;
@@ -1382,7 +1573,12 @@ static void writeClodV1(
         for (size_t idx : bucket)
         {
             const BuiltCluster& bc = allClusters[idx];
-            size_t vertBytes = bc.verts.size() * sizeof(ClodVertex16);
+            size_t vertBytes = (vertexStride == 24u)
+                ? (bc.verts24.size() * sizeof(ClodVertex24))
+                : (bc.verts16.size() * sizeof(ClodVertex16));
+            const void* vertPtr = (vertexStride == 24u)
+                ? static_cast<const void*>(bc.verts24.data())
+                : static_cast<const void*>(bc.verts16.data());
             size_t triBytes = bc.tris.size();
             size_t paddedBytes = (vertBytes + triBytes + 15u) & ~size_t(15u);
 
@@ -1400,7 +1596,7 @@ static void writeClodV1(
 
             size_t oldSz = cur.rawBytes.size();
             cur.rawBytes.resize(oldSz + paddedBytes, 0);
-            std::memcpy(cur.rawBytes.data() + oldSz, bc.verts.data(), vertBytes);
+            std::memcpy(cur.rawBytes.data() + oldSz, vertPtr, vertBytes);
             std::memcpy(cur.rawBytes.data() + oldSz + vertBytes, bc.tris.data(), triBytes);
 
             if (ce.lodLevel > cur.entry.maxLodInPage)
@@ -1437,7 +1633,7 @@ static void writeClodV1(
 
     ClodHeader hdr{};
     hdr.magic = kClodMagic;
-    hdr.version = kClodVersion;
+    hdr.version = formatVersion;
     hdr.flags = headerFlags;
     hdr.clusterCount = static_cast<uint32_t>(orderedClusters.size());
     hdr.pageCount = static_cast<uint32_t>(pages.size());
@@ -1449,7 +1645,7 @@ static void writeClodV1(
     std::memcpy(hdr.boundsMax, boundsMax, sizeof(boundsMax));
     hdr.rootClusterCount = static_cast<uint32_t>(rootIdx.size());
     hdr.maxLodLevel = maxLodLevel;
-    hdr.reserved0 = 0;
+    hdr.vertexStride = (formatVersion == kClodVersion) ? 0u : vertexStride;
     hdr.materialCount = static_cast<uint16_t>(materials.size());
 
     // 6. Write binary file
@@ -1503,7 +1699,7 @@ static std::unordered_set<uint16_t> parseSkipBids(const std::string& csv)
 static void printUsage()
 {
     std::fprintf(stderr,
-        "Usage: clod_bake (--rclf <file> | --glb <file> | --rcga <file>) -o <out.clod> [options]\n"
+        "Usage: clod_bake (--rclf <file> | --glb <file> | --rcga <file> | --rcga-export <file>) -o <out.clod> [options]\n"
         "Options:\n"
         "  --skip-bids <csv>       Comma-separated RCGA building IDs to omit (RCGA mode only)\n"
         "  --partition-size <N>    Target cluster partition size (default: 16, range 4..32)\n"
@@ -1532,7 +1728,7 @@ int main(int argc, char** argv)
                 return argv[++i];
             };
 
-            if (arg == "--rclf" || arg == "--glb" || arg == "--rcga")
+            if (arg == "--rclf" || arg == "--glb" || arg == "--rcga" || arg == "--rcga-export")
             {
                 if (!mode.empty())
                     throw std::runtime_error("Multiple input modes specified");
@@ -1575,6 +1771,8 @@ int main(int argc, char** argv)
 
         std::vector<MaterialMesh> materials;
         uint32_t flags = 0;
+        uint32_t formatVersion = kClodVersion;
+        uint8_t vertexStride = 16u;
 
         if (mode == "--rclf")
         {
@@ -1589,8 +1787,14 @@ int main(int argc, char** argv)
             auto skipBids = parseSkipBids(skipBidsCsv);
             loadRcga(inPath, skipBids, materials, flags);
         }
+        else if (mode == "--rcga-export")
+        {
+            loadRcgaExport(inPath, materials, flags);
+            formatVersion = kClodVersion2;
+            vertexStride = 24u;
+        }
 
-        writeClodV1(outPath, materials, flags, partitionSize, quiet);
+        writeClod(outPath, materials, flags, formatVersion, vertexStride, partitionSize, quiet);
         return 0;
     }
     catch (const std::exception& ex)

@@ -43,6 +43,8 @@ namespace RustToDust.ArenaBench
                         return HamrCommand.Run(args[1..]);
                     case "render-batch":
                         return RenderBatchCommand.Run(args[1..]);
+                    case "export-rcga-clod-input":
+                        return ExportRcgaClodInputCommand.Run(args[1..]);
                 }
             }
 
