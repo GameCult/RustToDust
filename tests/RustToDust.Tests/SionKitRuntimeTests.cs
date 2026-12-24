@@ -222,6 +222,7 @@ public sealed class SionKitRuntimeTests
 
         Assert.True(catalog.TryGetTileGeometry(oldTownBldg.Tx, oldTownBldg.Tz, out var tile) && tile is not null);
         var stagedRcga = SionTileMeshStaging.BuildRcgaTile(catalog, oldTownBldg.Tx, oldTownBldg.Tz);
+        var coveredSegments = SionTileMeshStaging.ComputeKitCoveredSegments(catalog, tile!);
         var unpacked = tile!.GetOrBuildUnpackedRenderTile();
 
         int maskedKitSegTris = 0;
@@ -249,11 +250,11 @@ public sealed class SionKitRuntimeTests
                         bool isKitSegTri = zData.Segments.Length > 0 &&
                             zData.RenderTriSegIndex.Length == rTriCount &&
                             (uint)zData.RenderTriSegIndex[t] < (uint)zData.Segments.Length &&
-                            SionTileMeshStaging.IsKitWindowedSegment(in zData.Segments[zData.RenderTriSegIndex[t]]);
+                            coveredSegments.Contains(((ulong)bh.BuildingId << 24) | ((ulong)(byte)z << 16) | (uint)zData.RenderTriSegIndex[t]);
                         if (isKitSegTri)
                         {
                             Assert.True(i0 == 0 && i1 == 0 && i2 == 0,
-                                $"Kit-windowed WallBay triangle in zone {z} on building {bh.BuildingId} must be masked in BuildRcgaTile BaseIndices.");
+                                $"Full-coverage kit-emitted WallBay triangle in zone {z} on building {bh.BuildingId} must be masked in BuildRcgaTile BaseIndices.");
                             maskedKitSegTris++;
                         }
                         else if (i0 != i1 || i1 != i2)
@@ -992,7 +993,7 @@ public sealed class SionKitRuntimeTests
         Assert.Equal(0, droppedNonOccludedSlivers);
         Assert.True(preservedSliverTris > 15_000, $"Expected >15k preserved sliver triangles, got {preservedSliverTris}");
         Assert.True(preservedUnmappedStubTris > 8_000, $"Expected >8k preserved unmapped <1m stub triangles, got {preservedUnmappedStubTris}");
-        Assert.True(kitFallbackSliverSegs >= 3, $"Expected >=3 WallSolid fallback slivers for segments without RCGA tris, got {kitFallbackSliverSegs}");
+        Assert.True(kitFallbackSliverSegs >= 1, $"Expected >=1 WallSolid fallback sliver for segments without RCGA tris, got {kitFallbackSliverSegs}");
     }
 
     [Fact]

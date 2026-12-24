@@ -1,5 +1,5 @@
 shader_type spatial;
-render_mode cull_back, depth_draw_opaque, depth_less;
+render_mode cull_disabled, depth_draw_opaque, depth_less;
 
 // Instanced Sion Brokkr 2-level sparse 8^3 brickmap DDA shader (Cut 51a).
 // Raycasts per-bay 12-triangle CW proxy AABBs via coarse 16 cm grid + mip-tiered 2/4/8 cm
@@ -122,7 +122,7 @@ void fragment() {
 	vec3 t_big = max(t0, t1);
 	float t_near = max(max(t_small.x, t_small.y), t_small.z);
 	float t_far = min(min(t_big.x, t_big.y), t_big.z);
-	float t_start = max(0.0, t_near);
+	float t_start = max(is_ortho ? 0.0 : 0.001, t_near);
 
 	if (t_far <= t_start) {
 		discard;

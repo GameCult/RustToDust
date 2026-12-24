@@ -441,6 +441,60 @@ namespace RustToDust.Core
             int[] baseIndices) =>
             MaskKitCoveredZonesInPlace(catalog, tile, unpacked, baseIndices, replacedBids: null);
 
+        private static ulong PackCoveredSegmentKey(ushort buildingId, byte zoneIndex, ushort segIndex) =>
+            ((ulong)buildingId << 24) | ((ulong)zoneIndex << 16) | segIndex;
+
+        /// <summary>
+        /// Single-authority query: computes the exact set of <c>(buildingId, zoneIndex, segIndex)</c>
+        /// segments for which <see cref="StageBuildingZoneKitInstancesCore"/> emits full-coverage kit bays.
+        /// Any segment NOT in this set (occluded, partial-occluded, sliver, non-kit, unmapped) is
+        /// exclusively owned by RCGA and must never be masked.
+        /// </summary>
+        public static HashSet<ulong> ComputeKitCoveredSegments(
+            SionCityCatalog catalog,
+            RcgaTileGeometry tile,
+            IReadOnlySet<int>? replacedBids = null)
+        {
+            ArgumentNullException.ThrowIfNull(catalog);
+            ArgumentNullException.ThrowIfNull(tile);
+
+            var activeReplaced = replacedBids ?? SionKitCatalog.GetReplacedLandmarkBids();
+            var covered = new HashSet<ulong>(64);
+            NearbyWallIndex? wallIndex = null;
+
+            for (int bi = 0; bi < tile.Buildings.Length; bi++)
+            {
+                ref readonly var bh = ref tile.Buildings[bi];
+                if (activeReplaced.Count > 0 && activeReplaced.Contains(bh.BuildingId))
+                {
+                    continue;
+                }
+                int zoneCount = bh.ZoneCount;
+                ulong allMask = zoneCount >= 64 ? ulong.MaxValue : (zoneCount <= 0 ? 0UL : ((1UL << zoneCount) - 1UL));
+                if (allMask == 0UL)
+                {
+                    continue;
+                }
+
+                StageBuildingZoneKitInstancesCore(
+                    catalog,
+                    tile,
+                    bi,
+                    targetZoneMask: allMask,
+                    occlusionCollapsedMask: 0UL,
+                    deferQuoinZoneMask: 0UL,
+                    destruction: null,
+                    snapshot: null,
+                    terrain: null,
+                    ref wallIndex,
+                    emitSlot: null,
+                    emitOptional: null,
+                    coveredSegments: covered);
+            }
+
+            return covered;
+        }
+
         public static void MaskKitCoveredZonesInPlace(
             SionCityCatalog catalog,
             RcgaTileGeometry tile,
@@ -449,15 +503,12 @@ namespace RustToDust.Core
             IReadOnlySet<int>? replacedBids)
         {
             var activeReplaced = replacedBids ?? SionKitCatalog.GetReplacedLandmarkBids();
+            var coveredSegments = ComputeKitCoveredSegments(catalog, tile, activeReplaced);
+
             for (int bi = 0; bi < tile.Buildings.Length; bi++)
             {
                 ref readonly var bh = ref tile.Buildings[bi];
                 bool isReplacedLandmark = activeReplaced.Count > 0 && activeReplaced.Contains(bh.BuildingId);
-                ulong kitMask = isReplacedLandmark ? ulong.MaxValue : GetKitCoveredZoneMask(catalog, bh.BuildingId);
-                if (kitMask == 0UL)
-                {
-                    continue;
-                }
                 int cursor = unpacked.BldgIdxOffsets[bi];
                 for (int z = 0; z < bh.ZoneCount; z++)
                 {
@@ -470,20 +521,21 @@ namespace RustToDust.Core
                     {
                         Array.Clear(baseIndices, cursor, iCnt);
                     }
-                    else if ((kitMask & (1UL << z)) != 0UL)
+                    else if (coveredSegments.Count > 0)
                     {
                         int rTriCount = iCnt / 3;
                         if (catalog.TryGetConstructiveZoneData(bh.BuildingId, z, out var zData) &&
                             zData.Segments.Length > 0 &&
                             zData.RenderTriSegIndex.Length == rTriCount)
                         {
-                            // Preserve watertight RCGA geometry for narrow/short sliver segments (< 1.65 m x 1.85 m)
-                            // and unmapped < 1.0 m chain stubs (sIdx < 0); mask ONLY kit-rendered segments.
+                            // Single-authority exclusive ownership: mask ONLY triangles belonging to segments
+                            // that StageBuildingZoneKitInstancesCore actually emitted full-coverage kit bays for.
+                            // Never clear unmapped triangles (sIdx < 0) or unmapped zones!
                             for (int t = 0; t < rTriCount; t++)
                             {
                                 int sIdx = zData.RenderTriSegIndex[t];
                                 if ((uint)sIdx < (uint)zData.Segments.Length &&
-                                    IsKitWindowedSegment(in zData.Segments[sIdx]))
+                                    coveredSegments.Contains(PackCoveredSegmentKey(bh.BuildingId, (byte)z, (ushort)sIdx)))
                                 {
                                     int triBase = cursor + t * 3;
                                     baseIndices[triBase] = 0;
@@ -491,10 +543,6 @@ namespace RustToDust.Core
                                     baseIndices[triBase + 2] = 0;
                                 }
                             }
-                        }
-                        else
-                        {
-                            Array.Clear(baseIndices, cursor, iCnt);
                         }
                     }
                     cursor += iCnt;
@@ -1014,17 +1062,20 @@ namespace RustToDust.Core
             SionTileKitSnapshot? snapshot,
             TerrainField? terrain,
             ref NearbyWallIndex? wallIndex,
-            KitSlotInstanceEmitter emitSlot,
-            KitOptionalInstanceEmitter emitOptional)
+            KitSlotInstanceEmitter? emitSlot,
+            KitOptionalInstanceEmitter? emitOptional,
+            HashSet<ulong>? coveredSegments = null)
         {
+            bool emitInstances = emitSlot is not null && emitOptional is not null;
+
             void EmitInstance(SionKitId kit, SionKitPieceRole role, in StagedKitInstance inst)
             {
-                emitSlot(SionKitCatalog.SlotIndex(kit, role), in inst);
+                emitSlot?.Invoke(SionKitCatalog.SlotIndex(kit, role), in inst);
             }
 
             void EmitOptionalInstance(string variantKey, in StagedKitInstance inst)
             {
-                emitOptional(variantKey, in inst);
+                emitOptional?.Invoke(variantKey, in inst);
             }
 
             {
@@ -1210,6 +1261,9 @@ namespace RustToDust.Core
                             ? (2 + (int)(bldgHash & 1u))
                             : Math.Max(1, nCols);
 
+                        bool segFullCoverage = true;
+                        int segEmittedBays = 0;
+
                         for (int story = 0; story < nStories; story++)
                         {
                             float y0 = baseY + story * effStoryH;
@@ -1224,12 +1278,20 @@ namespace RustToDust.Core
 
                                 if (segPartialOcc is not null && IsBayOccluded(segPartialOcc, u0, u1, y0, y1))
                                 {
+                                    segFullCoverage = false;
                                     continue;
                                 }
 
                                 if (segDecomp && !IsKitBayIntact(
                                     in seg, in grid, zData, si, buildingId, (byte)z,
                                     u0, u1, y0, y1, destruction, snapshot))
+                                {
+                                    segFullCoverage = false;
+                                    continue;
+                                }
+
+                                segEmittedBays++;
+                                if (!emitInstances)
                                 {
                                     continue;
                                 }
@@ -1380,6 +1442,16 @@ namespace RustToDust.Core
                             }
                         }
 
+                        if (segFullCoverage && segEmittedBays > 0 && coveredSegments is not null)
+                        {
+                            coveredSegments.Add(PackCoveredSegmentKey(buildingId, (byte)z, (ushort)si));
+                        }
+
+                        if (!emitInstances)
+                        {
+                            continue;
+                        }
+
                         // Cornice / Eave along top story eaves
                         if (isTopStorySeg)
                         {
@@ -1414,6 +1486,11 @@ namespace RustToDust.Core
                             }
                         }
                     }
+                }
+
+                if (!emitInstances)
+                {
+                    return;
                 }
 
                 StageRoofAccessories(
