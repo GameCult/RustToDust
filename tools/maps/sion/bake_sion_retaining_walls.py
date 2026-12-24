@@ -964,10 +964,12 @@ def _build_urban_setback_aprons(
                     y_deck_out = float(rstr_deck_y[iz_out, ix_out])
                     ref_y = y_deck_out if math.isfinite(y_deck_out) else min(ya, yb)
                     step_h = max(ya - ref_y, yb - ref_y)
-                    y_bot = min(ya, yb, ref_y, ha, hb) - 0.55
+                    drop_d = 1.50 if max(ha - ya, hb - yb, step_h) > 0.50 else 0.55
+                    y_bot = min(ya, yb, ref_y, ha, hb) - drop_d
                 else:
                     step_h = max(ya - ha, yb - hb)
-                    y_bot = min(ya, yb, ha, hb) - 0.55
+                    drop_d = 1.50 if max(ha - ya, hb - yb, step_h) > 0.50 else 0.55
+                    y_bot = min(ya, yb, ha, hb) - drop_d
                 is_tall_step = step_h > 0.12
                 batter = 0.06 if is_tall_step else 0.02
                 ta = np.array([ax, ya, az], dtype=np.float64)
@@ -1997,8 +1999,22 @@ def main() -> None:
     cut_mask_safe[:, :2] = False
     cut_mask_safe[:, -2:] = False
 
+    # 2-tier `terrain_cutout_mask.png` encoding:
+    #   0   (0.000): untouched terrain
+    #   160 (0.627): normal street/sidewalk/apron/building-interior depression zone (-0.50 m in vertex(), NO discard)
+    #   255 (1.000): deep sunken underpass ONLY (eff_nonrail_y < hm - 0.50 m, strictly interior to cut_mask_safe)
+    #                executes fragment discard so rail-bridge underpasses clear without flank voids.
+    deep_underpass_6k = (
+        underpass_road_6k
+        & cut_mask_safe
+        & ndimage.binary_erosion(cut_mask_safe, structure=struct8, iterations=1)
+    )
+    cutout_u8 = np.zeros((C2_GRID_RES, C2_GRID_RES), dtype=np.uint8)
+    cutout_u8[cut_mask_safe] = np.uint8(160)
+    cutout_u8[deep_underpass_6k] = np.uint8(255)
+
     cutout_png_path = out_dir / "terrain_cutout_mask.png"
-    png_bytes = imagecodecs.png_encode(cut_mask_safe.astype(np.uint8) * 255, level=9)
+    png_bytes = imagecodecs.png_encode(cutout_u8, level=9)
     cutout_png_path.write_bytes(png_bytes)
 
     audit = _audit_outputs(rstr_bytes, cut_mask_safe)
@@ -2007,8 +2023,9 @@ def main() -> None:
 
     print(
         f"[CutoutMask] {cutout_png_path.name}: {len(png_bytes) / 1024:.1f} KiB | "
-        f"coverage={cut_mask_safe.mean() * 100:.2f}% (deck_safe={deck_safe.mean() * 100:.2f}%, "
-        f"bldg_safe={bldg_safe.mean() * 100:.2f}%) sha256={mask_sha}"
+        f"coverage={cut_mask_safe.mean() * 100:.2f}% (depress160={(cutout_u8 == 160).mean() * 100:.2f}%, "
+        f"underpass255={(cutout_u8 == 255).mean() * 100:.4f}%, "
+        f"deck_safe={deck_safe.mean() * 100:.2f}%, bldg_safe={bldg_safe.mean() * 100:.2f}%) sha256={mask_sha}"
     )
     print(
         f"[RSTR] {rstr_path.name}: {len(rstr_bytes) / 1048576:.2f} MiB | "

@@ -961,6 +961,28 @@ void vertex() {
 	float half_arena = map_size * 0.5;
 	vec2 leaf_center = cur_leaf_origin + vec2(0.5 * cur_leaf_size);
 	bool is_inner_sion = is_sion > 0.5 && max(abs(leaf_center.x), abs(leaf_center.y)) <= half_arena;
+	// 2-tier cutout mask (ZERO fragment discard -> skybox void cracks are architecturally impossible):
+	//   tier 160 (r > 0.45): depresses terrain -0.50 m beneath normal streets/aprons/buildings
+	//   tier 255 (r > 0.85): depresses terrain -6.50 m beneath deep sunken underpasses (5-tap 1.0 m
+	//   neighborhood inside cut_mask so no LOD vertex on a 160/255 transition can spike as a pillar).
+	if (is_inner_sion && has_cutout_mask > 0.5) {
+		vec2 v_xz = cur_leaf_origin + use_uv * cur_leaf_size;
+		float v_bdist = length(max(abs(v_xz) - vec2(half_arena), vec2(0.0)));
+		float v_cam_dist_xz = length(v_xz - cam_xz);
+		if (v_bdist <= 0.001 && v_cam_dist_xz < cutout_max_dist_m) {
+			vec2 cutout_uv = (v_xz + half_arena) / map_size;
+			float c0 = textureLod(cutout_mask_tex, cutout_uv, 0.0).r;
+			if (c0 > 0.45) {
+				float u_step = 1.0 / max(1.0, map_size);
+				float c_max = max(c0, max(
+					max(textureLod(cutout_mask_tex, cutout_uv + vec2(u_step, 0.0), 0.0).r,
+						textureLod(cutout_mask_tex, cutout_uv - vec2(u_step, 0.0), 0.0).r),
+					max(textureLod(cutout_mask_tex, cutout_uv + vec2(0.0, u_step), 0.0).r,
+						textureLod(cutout_mask_tex, cutout_uv - vec2(0.0, u_step), 0.0).r)));
+				VERTEX.y -= (c_max > 0.85) ? 6.50 : 0.50;
+			}
+		}
+	}
 	float cliff_ledge_grad_y = 0.0;
 	if (is_inner_sion && cur_leaf_size <= 192.5) {
 		vec3 cliff_disp = sample_edge_snapped_cliff_disp(cur_leaf_origin, cur_leaf_size, leaf_quads, use_uv, nq_vec, cam_xz, has_delta, cliff_ledge_grad_y);
@@ -1086,15 +1108,15 @@ void fragment() {
 	float half_arena = map_size * 0.5;
 	float border_dist = length(max(abs(wp.xz) - vec2(half_arena), vec2(0.0)));
 
-	// Cut 55a: Crisp fragment discard on baked urban cutout mask ONLY inside StreetRenderer's
-	// loaded safe radius (`cutout_max_dist_m`), so valley-wide drop-pod/distant views render
-	// real terrain instead of punching a sky void past street culling distance.
+	// 2-tier urban cutout mask: terrain is depressed in vertex() (-0.50 m for tier 160, -6.50 m for tier 255)
+	// with ZERO fragment discard, darkened here so any sub-millimeter seam shows shadow instead of skybox.
 	vec3 cam_d = CAMERA_POSITION_WORLD - wp;
 	float cam_dist_xz = length(cam_d.xz);
+	float cut_depress = 0.0;
 	if (is_sion > 0.5 && has_cutout_mask > 0.5 && border_dist <= 0.001 && cam_dist_xz < cutout_max_dist_m) {
 		vec2 cutout_uv = (wp.xz + half_arena) / map_size;
-		if (textureLod(cutout_mask_tex, cutout_uv, 0.0).r > 0.5) {
-			discard;
+		if (textureLod(cutout_mask_tex, cutout_uv, 0.0).r > 0.45) {
+			cut_depress = 1.0;
 		}
 	}
 
@@ -2118,6 +2140,9 @@ void fragment() {
 		}
 	}
 
+	if (cut_depress > 0.5) {
+		alb *= 0.25;
+	}
 	NORMAL = view_normal;
 	ALBEDO = alb;
 	float base_affect = mix(0.28, 0.68, clamp(veg_canopy_w + rock_ao_boost * 0.5, 0.0, 1.0));

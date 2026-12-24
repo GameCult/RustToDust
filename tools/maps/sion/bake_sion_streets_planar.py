@@ -2367,8 +2367,8 @@ def build_planar_streets(
                 tb = _tile_for_xz(tiles, mx, mz)
                 if tb is None:
                     continue
-                ya = lidar_field.sample_scalar(ax, az)
-                yb = lidar_field.sample_scalar(bx, bz)
+                ya = lidar_field.sample_scalar(ax, az) + 0.015
+                yb = lidar_field.sample_scalar(bx, bz) + 0.015
                 y_bot_a = ya - 0.55
                 y_bot_b = yb - 0.55
                 p_ba = np.array([ax, y_bot_a, az], dtype=np.float64)
