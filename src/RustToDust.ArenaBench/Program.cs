@@ -41,6 +41,8 @@ namespace RustToDust.ArenaBench
                         return NavCrossingsCommand.Run(args[1..]);
                     case "hamr":
                         return HamrCommand.Run(args[1..]);
+                    case "render-batch":
+                        return RenderBatchCommand.Run(args[1..]);
                 }
             }
 
