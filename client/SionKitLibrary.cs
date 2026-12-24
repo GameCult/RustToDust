@@ -16,6 +16,10 @@ public sealed class SionKitBrickmapAsset
     public SionKitBrickmapAsset(
         ImageTexture3D coarseGridTex,
         ImageTexture3D brickPoolTex,
+        ImageTexture3D coarseVoxTex,
+        ImageTexture3D coarsePrefiltNrmTex,
+        ImageTexture3D coarsePrefiltWeightsTex,
+        ImageTexture3D coarsePrefiltFixedTex,
         ArrayMesh proxyBoxMesh,
         Vector3 boundsMin,
         Vector3 boundsMax,
@@ -24,6 +28,10 @@ public sealed class SionKitBrickmapAsset
     {
         CoarseGridTex = coarseGridTex;
         BrickPoolTex = brickPoolTex;
+        CoarseVoxTex = coarseVoxTex;
+        CoarsePrefiltNrmTex = coarsePrefiltNrmTex;
+        CoarsePrefiltWeightsTex = coarsePrefiltWeightsTex;
+        CoarsePrefiltFixedTex = coarsePrefiltFixedTex;
         ProxyBoxMesh = proxyBoxMesh;
         BoundsMin = boundsMin;
         BoundsMax = boundsMax;
@@ -33,6 +41,10 @@ public sealed class SionKitBrickmapAsset
 
     public ImageTexture3D CoarseGridTex { get; }
     public ImageTexture3D BrickPoolTex { get; }
+    public ImageTexture3D CoarseVoxTex { get; }
+    public ImageTexture3D CoarsePrefiltNrmTex { get; }
+    public ImageTexture3D CoarsePrefiltWeightsTex { get; }
+    public ImageTexture3D CoarsePrefiltFixedTex { get; }
     public ArrayMesh ProxyBoxMesh { get; }
     public Vector3 BoundsMin { get; }
     public Vector3 BoundsMax { get; }
@@ -150,24 +162,36 @@ public static class SionKitLibrary
             return mesh;
         }
 
-        static ImageTexture3D CreateCoarseTexture3D(DecodedKitBrickmap bm)
+        static ImageTexture3D CreateSingleMipCoarseTexture3D(int w, int h, int d, byte[] zMajorRgba, string label)
         {
-            int w = bm.CoarseX;
-            int h = bm.CoarseY;
-            int d = bm.CoarseZ;
-            int sliceBytes = w * h * 4;
             var slices = new Godot.Collections.Array<Image>();
-            for (int z = 0; z < d; z++)
-            {
-                var slice = new byte[sliceBytes];
-                Buffer.BlockCopy(bm.CoarseGridRgba, z * sliceBytes, slice, 0, sliceBytes);
-                slices.Add(Image.CreateFromData(w, h, false, Image.Format.Rgba8, slice));
-            }
+            AppendVolumeSlices(slices, w, h, d, zMajorRgba);
             var tex = new ImageTexture3D();
             var err = tex.Create(Image.Format.Rgba8, w, h, d, false, slices);
             if (err != Error.Ok)
             {
-                throw new InvalidOperationException($"ImageTexture3D.Create coarse ({w}x{h}x{d}) failed: {err}");
+                throw new InvalidOperationException($"ImageTexture3D.Create {label} ({w}x{h}x{d}) failed: {err}");
+            }
+            return tex;
+        }
+
+        static ImageTexture3D CreateFullMipCoarseTexture3D(int w0, int h0, int d0, byte[][] mips, string label)
+        {
+            var dims = SionKitBrickmapDecoder.ComputeCoarseMipDims(w0, h0, d0);
+            if (mips.Length != dims.Length)
+            {
+                throw new InvalidOperationException($"ImageTexture3D {label} mip count {mips.Length} != expected {dims.Length}.");
+            }
+            var slices = new Godot.Collections.Array<Image>();
+            for (int m = 0; m < dims.Length; m++)
+            {
+                AppendVolumeSlices(slices, dims[m].W, dims[m].H, dims[m].D, mips[m]);
+            }
+            var tex = new ImageTexture3D();
+            var err = tex.Create(Image.Format.Rgba8, w0, h0, d0, true, slices);
+            if (err != Error.Ok)
+            {
+                throw new InvalidOperationException($"ImageTexture3D.Create {label} ({w0}x{h0}x{d0}, {mips.Length} mips) failed: {err}");
             }
             return tex;
         }
@@ -268,12 +292,20 @@ public static class SionKitLibrary
             }
             var bmin = new Vector3(decoded.BoundsMin.X, decoded.BoundsMin.Y, decoded.BoundsMin.Z);
             var bmax = new Vector3(decoded.BoundsMax.X, decoded.BoundsMax.Y, decoded.BoundsMax.Z);
-            var coarseTex = CreateCoarseTexture3D(decoded);
+            var coarseTex = CreateSingleMipCoarseTexture3D(decoded.CoarseX, decoded.CoarseY, decoded.CoarseZ, decoded.CoarseGridRgba, "coarse_grid");
             var poolTex = CreateBrickPoolTexture3D(decoded);
+            var coarseVoxTex = CreateSingleMipCoarseTexture3D(decoded.CoarseX, decoded.CoarseY, decoded.CoarseZ, decoded.CoarseVoxRgba, "coarse_vox");
+            var prefiltNrmTex = CreateFullMipCoarseTexture3D(decoded.CoarseX, decoded.CoarseY, decoded.CoarseZ, decoded.CoarsePrefiltNrmMips, "coarse_prefilt_nrm");
+            var prefiltWeightsTex = CreateFullMipCoarseTexture3D(decoded.CoarseX, decoded.CoarseY, decoded.CoarseZ, decoded.CoarsePrefiltWeightsMips, "coarse_prefilt_weights");
+            var prefiltFixedTex = CreateFullMipCoarseTexture3D(decoded.CoarseX, decoded.CoarseY, decoded.CoarseZ, decoded.CoarsePrefiltFixedMips, "coarse_prefilt_fixed");
             var proxyMesh = CreateProxyBoxMesh(bmin, bmax, arrays);
             return new SionKitBrickmapAsset(
                 coarseTex,
                 poolTex,
+                coarseVoxTex,
+                prefiltNrmTex,
+                prefiltWeightsTex,
+                prefiltFixedTex,
                 proxyMesh,
                 bmin,
                 bmax,

@@ -66,10 +66,10 @@ def _make_synthetic_box_building_inputs(
 
 class TestSionBakerBudgetsAndKitWallBays(unittest.TestCase):
     def test_budget_constants(self) -> None:
-        self.assertEqual(cga_builder.MAX_RCGA_AND_LOD2_BYTES, 160 * 1024 * 1024)
+        self.assertEqual(cga_builder.MAX_RCGA_BYTES, 160 * 1024 * 1024)
         self.assertEqual(cga_builder.MAX_TOTAL_ASSETS_BYTES, 320 * 1024 * 1024)
         self.assertEqual(cga_builder.MAX_SINGLE_TILE_RCGA_BYTES, 2 * 1024 * 1024)
-        self.assertEqual(bake_sion.MAX_RCGA_AND_LOD2_BYTES, 160 * 1024 * 1024)
+        self.assertEqual(bake_sion.MAX_RCGA_BYTES, 160 * 1024 * 1024)
         self.assertEqual(bake_sion.MAX_TOTAL_ASSETS_BYTES, 320 * 1024 * 1024)
         self.assertEqual(bake_sion.MAX_SINGLE_TILE_RCGA_BYTES, 2 * 1024 * 1024)
 
@@ -263,18 +263,16 @@ class TestSionBakerBudgetsAndKitWallBays(unittest.TestCase):
         self.assertTrue(any(len(wz.render_tris) == 0 for wz in sliver_walls), "expected kit-covered WallBays with 0 render tris")
         self.assertTrue(any(len(wz.render_tris) > 0 for wz in sliver_walls), "expected narrow 1.2m sliver WallBay to keep render tris")
 
-        # 5. Export RCGA + LOD2 + RCGB v2 and run full verify_rcga_outputs + per-tile 2 MiB guard
+        # 5. Export RCGA + RCGB v2 and run full verify_rcga_outputs + per-tile 2 MiB guard
         with tempfile.TemporaryDirectory() as tmp:
             sion_dir = Path(tmp)
             tiles_dir = sion_dir / "tiles"
             tiles_dir.mkdir(parents=True, exist_ok=True)
             rcga_path = tiles_dir / f"city_{tx}_{tz}.rcga"
-            lod2_path = tiles_dir / f"city_lod2_{tx}_{tz}.glb"
             bldgs = [std_bldg, hero_bldg, sliver_bldg]
             r_bytes, r_tris, c_tris = cga_builder.export_rcga_tile(tx, tz, bldgs, rcga_path)
             self.assertGreater(r_tris, 0)
             self.assertGreater(c_tris, 0)
-            cga_builder.export_city_lod2_glb(tx, tz, bldgs, lod2_path)
             rcga_hash = hashlib.sha256(rcga_path.read_bytes()).digest()
             cga_builder.export_buildings_cga_bin(bldgs, [rcga_hash], sion_dir / "buildings_cga.bin")
 
@@ -355,15 +353,13 @@ class TestSionBakerBudgetsAndKitWallBays(unittest.TestCase):
             if mid_x >= 25.5:
                 self.assertGreaterEqual(s.y_bot, 3.8, f"Uphill edge seg at x={mid_x:.2f} should not start buried at y={s.y_bot:.2f}")
 
-        # Full RCGA + LOD2 roundtrip must be 100% watertight
+        # Full RCGA roundtrip must be 100% watertight
         with tempfile.TemporaryDirectory() as tmp:
             sion_dir = Path(tmp)
             tiles_dir = sion_dir / "tiles"
             tiles_dir.mkdir(parents=True, exist_ok=True)
             rcga_path = tiles_dir / f"city_{tx}_{tz}.rcga"
-            lod2_path = tiles_dir / f"city_lod2_{tx}_{tz}.glb"
             cga_builder.export_rcga_tile(tx, tz, [bldg], rcga_path)
-            cga_builder.export_city_lod2_glb(tx, tz, [bldg], lod2_path)
             rcga_hash = hashlib.sha256(rcga_path.read_bytes()).digest()
             cga_builder.export_buildings_cga_bin([bldg], [rcga_hash], sion_dir / "buildings_cga.bin")
             audit = cga_builder.verify_rcga_outputs(sion_dir)

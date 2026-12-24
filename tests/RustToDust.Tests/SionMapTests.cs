@@ -83,7 +83,6 @@ namespace RustToDust.Tests
                 Assert.InRange(tm.Tz, 0, SionCityCatalog.TileGrid - 1);
                 Assert.Equal(sion.CityCatalog.GetBuildingIdsForTile(tm.Tx, tm.Tz).Count, tm.BuildingCount);
                 Assert.True(File.Exists(Path.Combine(sion.DirectoryPath, tm.RcgaRelativePath.Replace('/', Path.DirectorySeparatorChar))));
-                Assert.True(File.Exists(Path.Combine(sion.DirectoryPath, tm.Lod2RelativePath.Replace('/', Path.DirectorySeparatorChar))));
             }
         }
 

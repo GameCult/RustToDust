@@ -9,6 +9,7 @@ namespace RustToDust.Core
     public sealed class DecodedKitBrickmap
     {
         public DecodedKitBrickmap(
+            uint version,
             Vector3 boundsMin,
             Vector3 boundsMax,
             float voxelSize,
@@ -23,8 +24,13 @@ namespace RustToDust.Core
             byte[] coarseGridRgba,
             byte[] mip0Rgba,
             byte[] mip1Rgba,
-            byte[] mip2Rgba)
+            byte[] mip2Rgba,
+            byte[] coarseVoxRgba,
+            byte[][] coarsePrefiltNrmMips,
+            byte[][] coarsePrefiltWeightsMips,
+            byte[][] coarsePrefiltFixedMips)
         {
+            Version = version;
             BoundsMin = boundsMin;
             BoundsMax = boundsMax;
             VoxelSize = voxelSize;
@@ -40,8 +46,13 @@ namespace RustToDust.Core
             Mip0Rgba = mip0Rgba;
             Mip1Rgba = mip1Rgba;
             Mip2Rgba = mip2Rgba;
+            CoarseVoxRgba = coarseVoxRgba;
+            CoarsePrefiltNrmMips = coarsePrefiltNrmMips;
+            CoarsePrefiltWeightsMips = coarsePrefiltWeightsMips;
+            CoarsePrefiltFixedMips = coarsePrefiltFixedMips;
         }
 
+        public uint Version { get; }
         public Vector3 BoundsMin { get; }
         public Vector3 BoundsMax { get; }
         public float VoxelSize { get; }
@@ -53,10 +64,15 @@ namespace RustToDust.Core
         public int PoolBricksZ { get; }
         public int OccupiedBrickCount { get; }
         public int MipCount { get; }
+        public int CoarseMipCount => CoarsePrefiltNrmMips.Length;
         public byte[] CoarseGridRgba { get; }
         public byte[] Mip0Rgba { get; }
         public byte[] Mip1Rgba { get; }
         public byte[] Mip2Rgba { get; }
+        public byte[] CoarseVoxRgba { get; }
+        public byte[][] CoarsePrefiltNrmMips { get; }
+        public byte[][] CoarsePrefiltWeightsMips { get; }
+        public byte[][] CoarsePrefiltFixedMips { get; }
 
         public int PoolTexWidth => PoolBricksX * 8;
         public int PoolTexHeight => PoolBricksY * 8;
@@ -64,16 +80,34 @@ namespace RustToDust.Core
     }
 
     /// <summary>
-    /// Pure-C# decoder for <c>.rbrk</c> v1 sparse 2-level 8^3 brickmap assets baked from Brokkr kit GLBs.
+    /// Pure-C# decoder for <c>.rbrk</c> v2 sparse 2-level 8^3 + horizon prefiltered brickmap assets baked from Brokkr kit GLBs.
     /// Zero Godot dependencies: validates the 64-byte header, bounds, power-of-2 pool dimensions,
-    /// ZLib payload, coarse cell pointers, and voxel palette IDs (<c>0..31</c> or <c>255</c> empty).
+    /// ZLib payload, coarse cell pointers, voxel palette IDs (<c>0..31</c> or <c>255</c> empty),
+    /// 16 cm <c>coarse_vox_tex</c>, and full-mip-chain prefiltered coarse textures down to <c>1x1x1</c>.
     /// </summary>
     public static class SionKitBrickmapDecoder
     {
         public const uint Magic = 0x4B524252u; // "RBRK" little-endian
-        public const uint Version1 = 1u;
+        public const uint Version2 = 2u;
         public const int HeaderSize = 64;
         public const uint FlagZlib = 1u;
+
+        public static (int W, int H, int D)[] ComputeCoarseMipDims(int coarseX, int coarseY, int coarseZ)
+        {
+            var list = new System.Collections.Generic.List<(int, int, int)>(8);
+            int w = coarseX;
+            int h = coarseY;
+            int d = coarseZ;
+            list.Add((w, h, d));
+            while (w > 1 || h > 1 || d > 1)
+            {
+                w = Math.Max(1, w >> 1);
+                h = Math.Max(1, h >> 1);
+                d = Math.Max(1, d >> 1);
+                list.Add((w, h, d));
+            }
+            return list.ToArray();
+        }
 
         public static DecodedKitBrickmap? DecodeFile(string rbrkPath)
         {
@@ -99,9 +133,9 @@ namespace RustToDust.Core
             }
 
             uint version = BinaryPrimitives.ReadUInt32LittleEndian(bytes.Slice(4, 4));
-            if (version != Version1)
+            if (version != Version2)
             {
-                throw new InvalidDataException($"Brickmap '{sourceName}' unsupported version {version}.");
+                throw new InvalidDataException($"Brickmap '{sourceName}' unsupported version {version} (expected {Version2}).");
             }
 
             var boundsMin = new Vector3(
@@ -162,7 +196,14 @@ namespace RustToDust.Core
             long mip0BytesL = (long)poolX * 8L * poolY * 8L * poolZ * 8L * 4L;
             long mip1BytesL = (long)poolX * 4L * poolY * 4L * poolZ * 4L * 4L;
             long mip2BytesL = (long)poolX * 2L * poolY * 2L * poolZ * 2L * 4L;
-            long expectedTotalL = coarseBytesL + mip0BytesL + mip1BytesL + mip2BytesL;
+            var coarseMipDims = ComputeCoarseMipDims(coarseX, coarseY, coarseZ);
+            long prefiltChainBytesL = 0L;
+            for (int m = 0; m < coarseMipDims.Length; m++)
+            {
+                var (mw, mh, md) = coarseMipDims[m];
+                prefiltChainBytesL += (long)mw * mh * md * 4L;
+            }
+            long expectedTotalL = coarseBytesL + mip0BytesL + mip1BytesL + mip2BytesL + coarseBytesL + (prefiltChainBytesL * 3L);
             if (expectedTotalL > 512L * 1024L * 1024L)
             {
                 throw new InvalidDataException($"Brickmap '{sourceName}' payload size {expectedTotalL} exceeds sanity cap.");
@@ -210,6 +251,7 @@ namespace RustToDust.Core
             var mip0 = new byte[mip0Bytes];
             var mip1 = new byte[mip1Bytes];
             var mip2 = new byte[mip2Bytes];
+            var coarseVox = new byte[coarseBytes];
 
             int off = 0;
             Buffer.BlockCopy(payload, off, coarseGrid, 0, coarseBytes);
@@ -219,6 +261,27 @@ namespace RustToDust.Core
             Buffer.BlockCopy(payload, off, mip1, 0, mip1Bytes);
             off += mip1Bytes;
             Buffer.BlockCopy(payload, off, mip2, 0, mip2Bytes);
+            off += mip2Bytes;
+            Buffer.BlockCopy(payload, off, coarseVox, 0, coarseBytes);
+            off += coarseBytes;
+
+            static byte[][] SliceMipChain(byte[] src, ref int cursor, (int W, int H, int D)[] dims)
+            {
+                var mips = new byte[dims.Length][];
+                for (int m = 0; m < dims.Length; m++)
+                {
+                    int len = dims[m].W * dims[m].H * dims[m].D * 4;
+                    var arr = new byte[len];
+                    Buffer.BlockCopy(src, cursor, arr, 0, len);
+                    cursor += len;
+                    mips[m] = arr;
+                }
+                return mips;
+            }
+
+            byte[][] prefiltNrmMips = SliceMipChain(payload, ref off, coarseMipDims);
+            byte[][] prefiltWeightsMips = SliceMipChain(payload, ref off, coarseMipDims);
+            byte[][] prefiltFixedMips = SliceMipChain(payload, ref off, coarseMipDims);
 
             // Validate coarse pointers and palette IDs
             int coarseOccSeen = 0;
@@ -248,8 +311,10 @@ namespace RustToDust.Core
             ValidateVoxelPaletteIds(mip0, sourceName, "mip0");
             ValidateVoxelPaletteIds(mip1, sourceName, "mip1");
             ValidateVoxelPaletteIds(mip2, sourceName, "mip2");
+            ValidateVoxelPaletteIds(coarseVox, sourceName, "coarse_vox");
 
             return new DecodedKitBrickmap(
+                version,
                 boundsMin,
                 boundsMax,
                 voxelSize,
@@ -264,7 +329,11 @@ namespace RustToDust.Core
                 coarseGrid,
                 mip0,
                 mip1,
-                mip2);
+                mip2,
+                coarseVox,
+                prefiltNrmMips,
+                prefiltWeightsMips,
+                prefiltFixedMips);
         }
 
         private static void ValidateVoxelPaletteIds(byte[] mipData, string sourceName, string mipLabel)

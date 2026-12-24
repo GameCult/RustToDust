@@ -826,7 +826,8 @@ public sealed class SionKitRuntimeTests
 
             var brickmap = SionKitBrickmapDecoder.DecodeFile(fullPath);
             Assert.NotNull(brickmap);
-            Assert.True(brickmap!.OccupiedBrickCount > 0, $"Expected >0 occupied bricks in {rbrkRel}");
+            Assert.Equal(SionKitBrickmapDecoder.Version2, brickmap!.Version);
+            Assert.True(brickmap.OccupiedBrickCount > 0, $"Expected >0 occupied bricks in {rbrkRel}");
             Assert.Equal(3, brickmap.MipCount);
             Assert.Equal(0.02f, brickmap.VoxelSize, 4);
             Assert.True(brickmap.BoundsMax.X > brickmap.BoundsMin.X);
@@ -835,6 +836,44 @@ public sealed class SionKitRuntimeTests
             Assert.True((brickmap.PoolBricksX & (brickmap.PoolBricksX - 1)) == 0);
             Assert.True((brickmap.PoolBricksY & (brickmap.PoolBricksY - 1)) == 0);
             Assert.True((brickmap.PoolBricksZ & (brickmap.PoolBricksZ - 1)) == 0);
+
+            // Verify .rbrk v2 coarse_vox + 3 full-mip-chain prefiltered textures down to 1x1x1
+            var expectedDims = SionKitBrickmapDecoder.ComputeCoarseMipDims(brickmap.CoarseX, brickmap.CoarseY, brickmap.CoarseZ);
+            Assert.Equal(expectedDims.Length, brickmap.CoarseMipCount);
+            Assert.Equal((1, 1, 1), expectedDims[^1]);
+            Assert.Equal(brickmap.CoarseX * brickmap.CoarseY * brickmap.CoarseZ * 4, brickmap.CoarseVoxRgba.Length);
+            Assert.Equal(expectedDims.Length, brickmap.CoarsePrefiltNrmMips.Length);
+            Assert.Equal(expectedDims.Length, brickmap.CoarsePrefiltWeightsMips.Length);
+            Assert.Equal(expectedDims.Length, brickmap.CoarsePrefiltFixedMips.Length);
+
+            int nonEmptyCoarseVox = 0;
+            for (int i = 3; i < brickmap.CoarseVoxRgba.Length; i += 4)
+            {
+                byte matId = brickmap.CoarseVoxRgba[i];
+                Assert.True(matId == 255 || matId <= 31, $"Invalid palette ID {matId} in {rbrkRel} coarse_vox");
+                if (matId != 255) nonEmptyCoarseVox++;
+            }
+            Assert.Equal(brickmap.OccupiedBrickCount, nonEmptyCoarseVox);
+
+            for (int m = 0; m < expectedDims.Length; m++)
+            {
+                int expectedLen = expectedDims[m].W * expectedDims[m].H * expectedDims[m].D * 4;
+                Assert.Equal(expectedLen, brickmap.CoarsePrefiltNrmMips[m].Length);
+                Assert.Equal(expectedLen, brickmap.CoarsePrefiltWeightsMips[m].Length);
+                Assert.Equal(expectedLen, brickmap.CoarsePrefiltFixedMips[m].Length);
+            }
+            // Final 1x1x1 mip must have non-zero occupancy, valid unit-length normal, and non-zero material weights/fixed RGB
+            byte[] nrmLast = brickmap.CoarsePrefiltNrmMips[^1];
+            byte[] wtLast = brickmap.CoarsePrefiltWeightsMips[^1];
+            byte[] fxLast = brickmap.CoarsePrefiltFixedMips[^1];
+            Assert.True(nrmLast[3] > 0, $"Expected non-zero 1x1x1 occupancy in {rbrkRel}");
+            float nx = (nrmLast[0] / 255f) * 2f - 1f;
+            float ny = (nrmLast[1] / 255f) * 2f - 1f;
+            float nz = (nrmLast[2] / 255f) * 2f - 1f;
+            float nLen = MathF.Sqrt(nx * nx + ny * ny + nz * nz);
+            Assert.InRange(nLen, 0.85f, 1.15f);
+            int totalMatWeight = wtLast[0] + wtLast[1] + wtLast[2] + fxLast[0] + fxLast[1] + fxLast[2];
+            Assert.True(totalMatWeight > 0, $"Expected non-zero prefiltered weights/fixed RGB in {rbrkRel}");
 
             int nonEmptyMip0 = 0;
             for (int i = 3; i < brickmap.Mip0Rgba.Length; i += 4)

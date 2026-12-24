@@ -8,23 +8,23 @@ using RustToDust.Core;
 namespace RustToDust.Client;
 
 /// <summary>
-/// Destructible 16x16 Sion city renderer backed by RCGA v1 structural tiles (&lt;= 620m),
-/// per-tile <see cref="MultiMeshInstance3D"/> Brokkr architectural kit facades, and
-/// merged single-surface LOD2 hulls (620..2200m), strictly <c>cull_back</c>.
+/// Destructible 16x16 Sion city renderer backed by RCGA v1 structural tiles and
+/// per-tile <see cref="MultiMeshInstance3D"/> Brokkr brickmap architectural kit facades
+/// out to <c>CityCullM</c> (1200..1550m).
 /// Damaged zones receive procedural crack/soot overlays via a sparse 64x256 R8 mask
 /// texture without rebuilding meshes; collapsed zones rebuild only the touched 192m tile.
 /// </summary>
 public partial class WorldCityRenderer : Node3D
 {
-    public const int MaxUploadsPerFrame = 4;
+    public const int MaxUploadsPerFrame = 12;
     public const double MaxUploadBudgetMs = 3.5;
     public const int MaxDestructionRebuildsPerFrame = 1;
-    public const int MaxKitRebuildsPerFrame = 2;
+    public const int MaxIntactKitUploadsPerFrame = 6;
+    public const int MaxDamagedKitRebuildsPerFrame = 2;
     public const int MaxDamageMaterialUpdatesPerFrame = 2;
     private const float FrustumCullMinDistSq = 135f * 135f;
     private const float FrustumShadowMinDistSq = 64f * 64f;
     private const float FrustumRearConeCosSq = 0.22f * 0.22f;
-    private const float Lod1HysteresisM = 16f;
 
     internal static int ComputeRcgaIndexStrideBytes(int vertexCount) => vertexCount <= 65536 ? 2 : 4;
 
@@ -37,7 +37,6 @@ public partial class WorldCityRenderer : Node3D
         public float CenterZ;
         public Vector3 BoundsMin;
         public Vector3 BoundsMax;
-        public string Lod2Path = string.Empty;
         public MeshInstance3D Instance = null!;
         public MeshInstance3D? PatchInstance;
         public Dictionary<int, MultiMeshInstance3D>? KitBySlot;
@@ -49,12 +48,10 @@ public partial class WorldCityRenderer : Node3D
         public ulong[]? BrickmapDamagedMasksBySlot;
         public ArrayMesh? RcgaMesh;
         public ArrayMesh? PatchMesh;
-        public ArrayMesh? Lod2Mesh;
         public int BuiltRenderVer = -1;
         public int SyncedDamageVer = -1;
         public int KitRenderVer = -1;
         public bool HasKitBuilt;
-        public bool WasNearLod;
         public bool HasCollapsedZones;
         public bool AllCollapsed;
         public bool UsingNearMaterial;
@@ -137,7 +134,6 @@ public partial class WorldCityRenderer : Node3D
         return arr;
     }
     private ShaderMaterial? _intactMaterial;
-    private ShaderMaterial? _lod2Material;
     private ImageTexture? _neutralDamageTex;
     private ImageTexture? _neutralDemTex;
     private ImageTexture? _neutralWhiteTex;
@@ -169,7 +165,6 @@ public partial class WorldCityRenderer : Node3D
     public bool HasBuildingPbr => _buildingPbrAssets is not null && !_buildingPbrAssets.IsFallback;
     public int BuildingTileCount => _tiles.Count;
     public int ActiveLod1TileCount { get; private set; }
-    public int ActiveLod2TileCount { get; private set; }
     public int ActiveKitTileCount { get; private set; }
     public int CulledTileCount { get; private set; }
     public int TileRebuilds { get; private set; }
@@ -278,7 +273,6 @@ public partial class WorldCityRenderer : Node3D
             mat.SetShaderParameter("damage_tex", _neutralDamageTex!);
             mat.SetShaderParameter("has_damage_tex", 0f);
         }
-        mat.SetShaderParameter("is_lod2", false);
         ApplyDemParams(mat);
         ApplyValereWallParams(mat);
         ApplyBuildingPbrParams(mat);
@@ -291,11 +285,9 @@ public partial class WorldCityRenderer : Node3D
         base._ExitTree();
     }
 
-    private float Lod1DistanceM => _lodBudget.CityLod1M;
     private float CullDistanceM => _lodBudget.CityCullM;
     private float ShadowDistanceM => _lodBudget.CityShadowM;
-    private float Lod1PreloadDistanceM => Lod1DistanceM + 120f;
-    private float Lod2PreloadDistanceM => CullDistanceM + 200f;
+    private float TilePreloadDistanceM => CullDistanceM + 200f;
 
     public void ApplyGraphicsSettings(GraphicsSettings settings)
     {
@@ -312,10 +304,6 @@ public partial class WorldCityRenderer : Node3D
         if (_kitIntactMaterial is not null)
         {
             ApplyQualityParams(_kitIntactMaterial);
-        }
-        if (_lod2Material is not null)
-        {
-            ApplyQualityParams(_lod2Material);
         }
         if (_damagePrewarmMat is not null)
         {
@@ -440,10 +428,6 @@ public partial class WorldCityRenderer : Node3D
         {
             ApplyDemParams(_kitIntactMaterial);
         }
-        if (_lod2Material is not null)
-        {
-            ApplyDemParams(_lod2Material);
-        }
         if (_damagePrewarmMat is not null)
         {
             ApplyDemParams(_damagePrewarmMat);
@@ -534,7 +518,6 @@ public partial class WorldCityRenderer : Node3D
         _kitAssets = SionKitLibrary.LoadOrNull();
 
         _intactMaterial = new ShaderMaterial { Shader = _intactShader };
-        _intactMaterial.SetShaderParameter("is_lod2", false);
         ApplyDemParams(_intactMaterial);
         ApplyValereWallParams(_intactMaterial);
         ApplyBuildingPbrParams(_intactMaterial);
@@ -543,23 +526,14 @@ public partial class WorldCityRenderer : Node3D
         _kitIntactMaterial = new ShaderMaterial { Shader = _kitShader };
         _kitIntactMaterial.SetShaderParameter("damage_tex", _neutralDamageTex);
         _kitIntactMaterial.SetShaderParameter("has_damage_tex", 0f);
-        _kitIntactMaterial.SetShaderParameter("is_lod2", false);
         ApplyDemParams(_kitIntactMaterial);
         ApplyValereWallParams(_kitIntactMaterial);
         ApplyBuildingPbrParams(_kitIntactMaterial);
         ApplyQualityParams(_kitIntactMaterial);
 
-        _lod2Material = new ShaderMaterial { Shader = _intactShader };
-        _lod2Material.SetShaderParameter("is_lod2", true);
-        ApplyDemParams(_lod2Material);
-        ApplyValereWallParams(_lod2Material);
-        ApplyBuildingPbrParams(_lod2Material);
-        ApplyQualityParams(_lod2Material);
-
         _damagePrewarmMat = new ShaderMaterial { Shader = _shader };
         _damagePrewarmMat.SetShaderParameter("damage_tex", _neutralDamageTex);
         _damagePrewarmMat.SetShaderParameter("has_damage_tex", 1f);
-        _damagePrewarmMat.SetShaderParameter("is_lod2", false);
         ApplyDemParams(_damagePrewarmMat);
         ApplyValereWallParams(_damagePrewarmMat);
         ApplyBuildingPbrParams(_damagePrewarmMat);
@@ -687,11 +661,14 @@ public partial class WorldCityRenderer : Node3D
         var mat = new ShaderMaterial { Shader = _kitBrickmapShader };
         mat.SetShaderParameter("coarse_grid_tex", bm.CoarseGridTex);
         mat.SetShaderParameter("brick_pool_tex", bm.BrickPoolTex);
+        mat.SetShaderParameter("coarse_vox_tex", bm.CoarseVoxTex);
+        mat.SetShaderParameter("coarse_prefilt_nrm_tex", bm.CoarsePrefiltNrmTex);
+        mat.SetShaderParameter("coarse_prefilt_weights_tex", bm.CoarsePrefiltWeightsTex);
+        mat.SetShaderParameter("coarse_prefilt_fixed_tex", bm.CoarsePrefiltFixedTex);
         mat.SetShaderParameter("brick_bounds_min", bm.BoundsMin);
         mat.SetShaderParameter("brick_bounds_max", bm.BoundsMax);
         mat.SetShaderParameter("coarse_dims", bm.CoarseDims);
         mat.SetShaderParameter("voxel_size", bm.VoxelSize);
-        mat.SetShaderParameter("is_lod2", false);
         ApplyDemParams(mat);
         ApplyValereWallParams(mat);
         ApplyBuildingPbrParams(mat);
@@ -770,16 +747,11 @@ public partial class WorldCityRenderer : Node3D
             }
         }
 
-        float lod1Dist = Lod1DistanceM;
-        float lod1ExitDist = lod1Dist + Lod1HysteresisM;
         float cullDist = CullDistanceM;
         float shadowDist = ShadowDistanceM;
-        float lod1Sq = lod1Dist * lod1Dist;
-        float lod1ExitSq = lod1ExitDist * lod1ExitDist;
         float cullSq = cullDist * cullDist;
         float shadowSq = shadowDist * shadowDist;
-        float lod1PreloadSq = Lod1PreloadDistanceM * Lod1PreloadDistanceM;
-        float lod2PreloadSq = Lod2PreloadDistanceM * Lod2PreloadDistanceM;
+        float preloadSq = TilePreloadDistanceM * TilePreloadDistanceM;
 
         var catalog = sionMap.CityCatalog!;
         _boundCatalog = catalog;
@@ -790,9 +762,10 @@ public partial class WorldCityRenderer : Node3D
             (tx, tz, _) => _tileByIdx.TryGetValue(tz * SionCityCatalog.TileGrid + tx, out var te)
                 ? DistanceSqXzToAabb(camPos.X, camPos.Z, te.BoundsMin, te.BoundsMax)
                 : float.PositiveInfinity);
-        int kitRebuildsThisFrame = 0;
+        int intactKitUploadsThisFrame = 0;
+        int damagedKitRebuildsThisFrame = 0;
         int destructionRebuildsThisFrame = 0;
-        FlushPendingAtomicTileSwaps(catalog, destruction, ref kitRebuildsThisFrame, ref destructionRebuildsThisFrame);
+        FlushPendingAtomicTileSwaps(catalog, destruction, ref damagedKitRebuildsThisFrame, ref destructionRebuildsThisFrame);
         int maxUploads = SynchronousStreaming ? int.MaxValue : MaxUploadsPerFrame;
         double uploadBudgetMs = SynchronousStreaming ? 0.0 : MaxUploadBudgetMs;
         int uploadedThisFrame = _stageQueue.DrainBudgetedClosest(
@@ -811,7 +784,14 @@ public partial class WorldCityRenderer : Node3D
                 bool uploaded = CommitStagedResult(res, catalog, destruction, out bool rebuiltKit, out bool rebuiltDestruction);
                 if (rebuiltKit)
                 {
-                    kitRebuildsThisFrame++;
+                    if (res.Kind == SionTileStageKind.IntactKit)
+                    {
+                        intactKitUploadsThisFrame++;
+                    }
+                    else
+                    {
+                        damagedKitRebuildsThisFrame++;
+                    }
                 }
                 if (rebuiltDestruction)
                 {
@@ -823,7 +803,7 @@ public partial class WorldCityRenderer : Node3D
             out double maxSingleMs,
             canCommit: res =>
             {
-                if (res.Kind is not (SionTileStageKind.Lod2Glb or SionTileStageKind.Lod1Rcga or SionTileStageKind.IntactKit or SionTileStageKind.DamagedKit or SionTileStageKind.RcgaCollapsePatch))
+                if (res.Kind is not (SionTileStageKind.Lod1Rcga or SionTileStageKind.IntactKit or SionTileStageKind.DamagedKit or SionTileStageKind.RcgaCollapsePatch))
                 {
                     return false;
                 }
@@ -831,9 +811,20 @@ public partial class WorldCityRenderer : Node3D
                 {
                     return true;
                 }
-                if (res.Kind is SionTileStageKind.IntactKit or SionTileStageKind.DamagedKit)
+                if (res.Kind == SionTileStageKind.IntactKit)
                 {
-                    if (kitRebuildsThisFrame < MaxKitRebuildsPerFrame)
+                    if (intactKitUploadsThisFrame < MaxIntactKitUploadsPerFrame)
+                    {
+                        return true;
+                    }
+                    int curTileRenderVer = destruction is not null && (uint)res.TileIdx < (uint)destruction.TileRenderVersions.Length
+                        ? destruction.TileRenderVersions[res.TileIdx]
+                        : 0;
+                    return res.RenderVer != curTileRenderVer;
+                }
+                if (res.Kind == SionTileStageKind.DamagedKit)
+                {
+                    if (damagedKitRebuildsThisFrame < MaxDamagedKitRebuildsPerFrame)
                     {
                         return true;
                     }
@@ -885,7 +876,6 @@ public partial class WorldCityRenderer : Node3D
         }
 
         int lod1Count = 0;
-        int lod2Count = 0;
         int kitCount = 0;
         int culledCount = 0;
         int damageMaterialUpdatesThisFrame = 0;
@@ -941,15 +931,11 @@ public partial class WorldCityRenderer : Node3D
 
             if (!SynchronousStreaming)
             {
-                if (d2 <= lod2PreloadSq && t.Lod2Mesh is null)
-                {
-                    _stageQueue.EnqueueLod2(t.Tx, t.Tz, t.TileIdx, d2, t.Lod2Path);
-                }
-                if (d2 <= lod1PreloadSq && t.RcgaMesh is null)
+                if (d2 <= preloadSq && t.RcgaMesh is null)
                 {
                     _stageQueue.EnqueueRcga(catalog, t.Tx, t.Tz, t.TileIdx, d2);
                 }
-                if (_kitAssets is not null && d2 <= lod1PreloadSq && !t.HasKitBuilt)
+                if (_kitAssets is not null && d2 <= preloadSq && !t.HasKitBuilt)
                 {
                     if (curRenderVer == 0)
                     {
@@ -998,96 +984,166 @@ public partial class WorldCityRenderer : Node3D
 
             int curDamageVer = destruction is not null ? destruction.TileDamageVersions[t.TileIdx] : 0;
 
-            bool tileHasCollapse = destruction is not null &&
-                (destruction.HasCollapsedBuildingsInTile(t.Tx, t.Tz) || destruction.HasDecomposedCellsInTile(t.Tx, t.Tz));
-            bool needsRcgaRebuild = t.RcgaMesh is not null && t.BuiltRenderVer != curRenderVer;
-            float effLod1Sq = t.WasNearLod ? lod1ExitSq : lod1Sq;
-            bool nearLod = d2 <= effLod1Sq || t.HasCollapsedZones || tileHasCollapse || needsRcgaRebuild;
-            t.WasNearLod = nearLod;
-
-            if (nearLod)
+            if (t.RcgaMesh is null)
             {
-                if (t.RcgaMesh is null)
+                if (SynchronousStreaming)
                 {
-                    if (SynchronousStreaming)
+                    long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+                    var stagedRcga = SionTileMeshStaging.BuildRcgaTile(catalog, t.Tx, t.Tz);
+                    t.RcgaMesh = UploadStagedRcgaTile(catalog, t, stagedRcga, destruction, out bool hasCollapsed, out bool allCollapsed, out _);
+                    t.HasCollapsedZones = hasCollapsed;
+                    t.AllCollapsed = allCollapsed;
+                    t.BuiltRenderVer = curRenderVer;
+                    if (curRenderVer > 0)
                     {
-                        long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
-                        var stagedRcga = SionTileMeshStaging.BuildRcgaTile(catalog, t.Tx, t.Tz);
-                        t.RcgaMesh = UploadStagedRcgaTile(catalog, t, stagedRcga, destruction, out bool hasCollapsed, out bool allCollapsed, out _);
-                        t.HasCollapsedZones = hasCollapsed;
-                        t.AllCollapsed = allCollapsed;
-                        t.BuiltRenderVer = curRenderVer;
-                        if (curRenderVer > 0)
+                        TileRebuilds++;
+                        LastRebuildMs = (System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+                    }
+                }
+                else
+                {
+                    _stageQueue.EnqueueRcga(catalog, t.Tx, t.Tz, t.TileIdx, d2 * 0.25f);
+                    if (_kitAssets is not null && !t.HasKitBuilt)
+                    {
+                        if (curRenderVer == 0)
                         {
-                            TileRebuilds++;
-                            LastRebuildMs = (System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+                            _stageQueue.EnqueueIntactKit(catalog, t.Tx, t.Tz, t.TileIdx, d2 * 0.25f);
                         }
+                        else if (_stageQueue.CanEnqueueDamagedKit(t.TileIdx, curRenderVer))
+                        {
+                            var snapshot = SionTileKitSnapshot.Capture(catalog, t.Tx, t.Tz, destruction);
+                            _stageQueue.EnqueueDamagedKit(
+                                catalog, terrain, snapshot, t.Tx, t.Tz, t.TileIdx, d2 * 0.25f, curRenderVer);
+                        }
+                    }
+                    HidePendingTile(t, ref culledCount);
+                    continue;
+                }
+            }
+            else if (t.BuiltRenderVer != curRenderVer &&
+                     (t.PendingCollapsePatch is null || t.PendingCollapsePatch.RenderVer != curRenderVer))
+            {
+                if (SynchronousStreaming)
+                {
+                    long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+                    UpdateRcgaTileCollapseIndices(catalog, t, destruction, curRenderVer, out bool hasCollapsed, out bool allCollapsed);
+                    t.HasCollapsedZones = hasCollapsed;
+                    t.AllCollapsed = allCollapsed;
+                    t.BuiltRenderVer = curRenderVer;
+                    TileRebuilds++;
+                    destructionRebuildsThisFrame++;
+                    LastRebuildMs = (System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+                }
+                else if (_stageQueue.CanEnqueue(SionTileStageKind.RcgaCollapsePatch, t.TileIdx, curRenderVer))
+                {
+                    var snap = CaptureRcgaCollapsePatchSnapshot(catalog, t, destruction, curRenderVer);
+                    if (snap is not null)
+                    {
+                        _stageQueue.EnqueueRcgaCollapsePatch(
+                            t.Tx,
+                            t.Tz,
+                            t.TileIdx,
+                            d2 * 0.25f,
+                            curRenderVer,
+                            () => BuildStagedRcgaCollapsePatch(catalog, snap));
+                    }
+                }
+            }
+
+            if (t.RcgaMesh.GetSurfaceCount() == 0 || t.AllCollapsed)
+            {
+                t.Instance.Visible = false;
+                if (t.PatchInstance is not null && t.PatchInstance.Visible)
+                {
+                    t.PatchInstance.Visible = false;
+                }
+                ClearTileKitInstances(t);
+                t.HasKitBuilt = true;
+                t.KitRenderVer = curRenderVer;
+                continue;
+            }
+
+            // Atomic transition: never expose masked RcgaMesh shells before initial Brokkr brickmaps are ready.
+            if (_kitAssets is not null && !t.HasKitBuilt)
+            {
+                if (SynchronousStreaming)
+                {
+                    var stagedKit = SionTileMeshStaging.BuildKitTile(
+                        catalog, t.Tx, t.Tz, destruction, terrain, renderVer: curRenderVer);
+                    UploadStagedKitTile(t, stagedKit);
+                    t.HasKitBuilt = true;
+                    t.KitRenderVer = curRenderVer;
+                    if (curRenderVer == 0)
+                    {
+                        intactKitUploadsThisFrame++;
                     }
                     else
                     {
-                        _stageQueue.EnqueueRcga(catalog, t.Tx, t.Tz, t.TileIdx, d2 * 0.25f);
-                        if (_kitAssets is not null && !t.HasKitBuilt)
-                        {
-                            if (curRenderVer == 0)
-                            {
-                                _stageQueue.EnqueueIntactKit(catalog, t.Tx, t.Tz, t.TileIdx, d2 * 0.25f);
-                            }
-                            else if (_stageQueue.CanEnqueueDamagedKit(t.TileIdx, curRenderVer))
-                            {
-                                var snapshot = SionTileKitSnapshot.Capture(catalog, t.Tx, t.Tz, destruction);
-                                _stageQueue.EnqueueDamagedKit(
-                                    catalog, terrain, snapshot, t.Tx, t.Tz, t.TileIdx, d2 * 0.25f, curRenderVer);
-                            }
-                        }
-                        ShowLod2StandInOrHide(t, d2, shadowSq, rearShadowCulled, ref lod2Count, ref culledCount);
-                        continue;
+                        damagedKitRebuildsThisFrame++;
                     }
                 }
-                else if (t.BuiltRenderVer != curRenderVer &&
-                         (t.PendingCollapsePatch is null || t.PendingCollapsePatch.RenderVer != curRenderVer))
+                else
                 {
-                    if (SynchronousStreaming)
+                    if (curRenderVer == 0)
                     {
-                        long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
-                        UpdateRcgaTileCollapseIndices(catalog, t, destruction, curRenderVer, out bool hasCollapsed, out bool allCollapsed);
-                        t.HasCollapsedZones = hasCollapsed;
-                        t.AllCollapsed = allCollapsed;
-                        t.BuiltRenderVer = curRenderVer;
-                        TileRebuilds++;
-                        destructionRebuildsThisFrame++;
-                        LastRebuildMs = (System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+                        _stageQueue.EnqueueIntactKit(catalog, t.Tx, t.Tz, t.TileIdx, d2 * 0.5f);
                     }
-                    else if (_stageQueue.CanEnqueue(SionTileStageKind.RcgaCollapsePatch, t.TileIdx, curRenderVer))
+                    else if (_stageQueue.CanEnqueueDamagedKit(t.TileIdx, curRenderVer))
                     {
-                        var snap = CaptureRcgaCollapsePatchSnapshot(catalog, t, destruction, curRenderVer);
-                        if (snap is not null)
-                        {
-                            _stageQueue.EnqueueRcgaCollapsePatch(
-                                t.Tx,
-                                t.Tz,
-                                t.TileIdx,
-                                d2 * 0.25f,
-                                curRenderVer,
-                                () => BuildStagedRcgaCollapsePatch(catalog, snap));
-                        }
+                        var snapshot = SionTileKitSnapshot.Capture(catalog, t.Tx, t.Tz, destruction);
+                        _stageQueue.EnqueueDamagedKit(
+                            catalog, terrain, snapshot, t.Tx, t.Tz, t.TileIdx, d2 * 0.5f, curRenderVer);
                     }
-                }
-
-                if (t.RcgaMesh.GetSurfaceCount() == 0 || t.AllCollapsed)
-                {
-                    t.Instance.Visible = false;
-                    if (t.PatchInstance is not null && t.PatchInstance.Visible)
-                    {
-                        t.PatchInstance.Visible = false;
-                    }
-                    ClearTileKitInstances(t);
-                    t.HasKitBuilt = true;
-                    t.KitRenderVer = curRenderVer;
+                    HidePendingTile(t, ref culledCount);
                     continue;
                 }
+            }
 
-                // Atomic LOD1 transition: never expose masked RcgaMesh shells before initial Brokkr kit is ready.
-                if (_kitAssets is not null && !t.HasKitBuilt)
+            if (!ReferenceEquals(t.Instance.Mesh, t.RcgaMesh))
+            {
+                t.Instance.Mesh = t.RcgaMesh;
+            }
+            lod1Count++;
+
+            if (destruction is not null && (curDamageVer != t.SyncedDamageVer || !t.UsingNearMaterial))
+            {
+                if (SynchronousStreaming ||
+                    (damageMaterialUpdatesThisFrame < MaxDamageMaterialUpdatesPerFrame &&
+                     (t.TileIdx == allowedDmgTile0 || t.TileIdx == allowedDmgTile1)))
+                {
+                    UpdateTileDamageMaterial(catalog, t, destruction);
+                    t.SyncedDamageVer = curDamageVer;
+                    t.UsingNearMaterial = true;
+                    damageMaterialUpdatesThisFrame++;
+                }
+            }
+            else if (destruction is null && !ReferenceEquals(t.Instance.MaterialOverride, _intactMaterial))
+            {
+                t.Instance.MaterialOverride = _intactMaterial;
+                t.UsingNearMaterial = false;
+                SetTileKitMaterial(t, _kitIntactMaterial);
+            }
+
+            if (t.PatchInstance is not null)
+            {
+                bool showPatch = t.PatchMesh is not null && t.PatchMesh.GetSurfaceCount() > 0;
+                if (t.PatchInstance.Visible != showPatch)
+                {
+                    t.PatchInstance.Visible = showPatch;
+                }
+                if (showPatch && !ReferenceEquals(t.PatchInstance.MaterialOverride, t.Instance.MaterialOverride))
+                {
+                    t.PatchInstance.MaterialOverride = t.Instance.MaterialOverride;
+                }
+            }
+
+            if (_kitAssets is not null && !rearCulled)
+            {
+                if (t.PendingDamagedKit is { } pendingKit && pendingKit.RenderVer == curRenderVer)
+                {
+                    // Keep intact/previous kit mesh visible until atomic breach swap commits.
+                }
+                else if (!t.HasKitBuilt || t.KitRenderVer != curRenderVer)
                 {
                     if (SynchronousStreaming)
                     {
@@ -1096,149 +1152,41 @@ public partial class WorldCityRenderer : Node3D
                         UploadStagedKitTile(t, stagedKit);
                         t.HasKitBuilt = true;
                         t.KitRenderVer = curRenderVer;
-                        kitRebuildsThisFrame++;
-                    }
-                    else
-                    {
                         if (curRenderVer == 0)
                         {
-                            _stageQueue.EnqueueIntactKit(catalog, t.Tx, t.Tz, t.TileIdx, d2 * 0.5f);
+                            intactKitUploadsThisFrame++;
                         }
-                        else if (_stageQueue.CanEnqueueDamagedKit(t.TileIdx, curRenderVer))
+                        else
                         {
-                            var snapshot = SionTileKitSnapshot.Capture(catalog, t.Tx, t.Tz, destruction);
-                            _stageQueue.EnqueueDamagedKit(
-                                catalog, terrain, snapshot, t.Tx, t.Tz, t.TileIdx, d2 * 0.5f, curRenderVer);
-                        }
-                        ShowLod2StandInOrHide(t, d2, shadowSq, rearShadowCulled, ref lod2Count, ref culledCount);
-                        continue;
-                    }
-                }
-
-                if (!ReferenceEquals(t.Instance.Mesh, t.RcgaMesh))
-                {
-                    t.Instance.Mesh = t.RcgaMesh;
-                }
-                lod1Count++;
-
-                if (destruction is not null && (curDamageVer != t.SyncedDamageVer || !t.UsingNearMaterial))
-                {
-                    if (SynchronousStreaming ||
-                        (damageMaterialUpdatesThisFrame < MaxDamageMaterialUpdatesPerFrame &&
-                         (t.TileIdx == allowedDmgTile0 || t.TileIdx == allowedDmgTile1)))
-                    {
-                        UpdateTileDamageMaterial(catalog, t, destruction);
-                        t.SyncedDamageVer = curDamageVer;
-                        t.UsingNearMaterial = true;
-                        damageMaterialUpdatesThisFrame++;
-                    }
-                }
-                else if (destruction is null && !ReferenceEquals(t.Instance.MaterialOverride, _intactMaterial))
-                {
-                    t.Instance.MaterialOverride = _intactMaterial;
-                    t.UsingNearMaterial = false;
-                    SetTileKitMaterial(t, _kitIntactMaterial);
-                }
-
-                if (t.PatchInstance is not null)
-                {
-                    bool showPatch = t.PatchMesh is not null && t.PatchMesh.GetSurfaceCount() > 0;
-                    if (t.PatchInstance.Visible != showPatch)
-                    {
-                        t.PatchInstance.Visible = showPatch;
-                    }
-                    if (showPatch && !ReferenceEquals(t.PatchInstance.MaterialOverride, t.Instance.MaterialOverride))
-                    {
-                        t.PatchInstance.MaterialOverride = t.Instance.MaterialOverride;
-                    }
-                }
-
-                if (_kitAssets is not null && !rearCulled)
-                {
-                    if (t.PendingDamagedKit is { } pendingKit && pendingKit.RenderVer == curRenderVer)
-                    {
-                        // Keep intact/previous kit mesh visible until atomic breach swap commits.
-                    }
-                    else if (!t.HasKitBuilt || t.KitRenderVer != curRenderVer)
-                    {
-                        if (SynchronousStreaming)
-                        {
-                            var stagedKit = SionTileMeshStaging.BuildKitTile(
-                                catalog, t.Tx, t.Tz, destruction, terrain, renderVer: curRenderVer);
-                            UploadStagedKitTile(t, stagedKit);
-                            t.HasKitBuilt = true;
-                            t.KitRenderVer = curRenderVer;
-                            kitRebuildsThisFrame++;
-                        }
-                        else if (curRenderVer == 0)
-                        {
-                            _stageQueue.EnqueueIntactKit(catalog, t.Tx, t.Tz, t.TileIdx, d2 * 0.5f);
-                        }
-                        else if (_stageQueue.CanEnqueueDamagedKit(t.TileIdx, curRenderVer))
-                        {
-                            var snapshot = SionTileKitSnapshot.Capture(catalog, t.Tx, t.Tz, destruction);
-                            _stageQueue.EnqueueDamagedKit(
-                                catalog, terrain, snapshot, t.Tx, t.Tz, t.TileIdx, d2 * 0.5f, curRenderVer);
+                            damagedKitRebuildsThisFrame++;
                         }
                     }
-
-                    bool showKit = t.HasKitBuilt && t.KitInstances is { Count: > 0 };
-                    SetTileKitVisibility(t, showKit);
-                    if (showKit)
+                    else if (curRenderVer == 0)
                     {
-                        ShaderMaterial? desiredKitMat = (t.UsingNearMaterial && t.KitDamageMaterial is not null)
-                            ? t.KitDamageMaterial
-                            : _kitIntactMaterial;
-                        SetTileKitMaterial(t, desiredKitMat);
-                        kitCount++;
+                        _stageQueue.EnqueueIntactKit(catalog, t.Tx, t.Tz, t.TileIdx, d2 * 0.5f);
+                    }
+                    else if (_stageQueue.CanEnqueueDamagedKit(t.TileIdx, curRenderVer))
+                    {
+                        var snapshot = SionTileKitSnapshot.Capture(catalog, t.Tx, t.Tz, destruction);
+                        _stageQueue.EnqueueDamagedKit(
+                            catalog, terrain, snapshot, t.Tx, t.Tz, t.TileIdx, d2 * 0.5f, curRenderVer);
                     }
                 }
-                else
+
+                bool showKit = t.HasKitBuilt && t.KitInstances is { Count: > 0 };
+                SetTileKitVisibility(t, showKit);
+                if (showKit)
                 {
-                    SetTileKitVisibility(t, false);
+                    ShaderMaterial? desiredKitMat = (t.UsingNearMaterial && t.KitDamageMaterial is not null)
+                        ? t.KitDamageMaterial
+                        : _kitIntactMaterial;
+                    SetTileKitMaterial(t, desiredKitMat);
+                    kitCount++;
                 }
             }
             else
             {
-                if (t.PatchInstance is not null && t.PatchInstance.Visible)
-                {
-                    t.PatchInstance.Visible = false;
-                }
                 SetTileKitVisibility(t, false);
-                if (t.Lod2Mesh is null)
-                {
-                    if (SynchronousStreaming)
-                    {
-                        var stagedLod2 = SionLod2GlbDecoder.DecodeFile(t.Lod2Path);
-                        t.Lod2Mesh = UploadStagedLod2Mesh(stagedLod2);
-                    }
-                    else
-                    {
-                        _stageQueue.EnqueueLod2(t.Tx, t.Tz, t.TileIdx, d2 * 0.25f, t.Lod2Path);
-                        if (t.Instance.Visible)
-                        {
-                            t.Instance.Visible = false;
-                        }
-                        culledCount++;
-                        continue;
-                    }
-                }
-                if (t.Lod2Mesh.GetSurfaceCount() == 0)
-                {
-                    t.Instance.Visible = false;
-                    culledCount++;
-                    continue;
-                }
-                if (!ReferenceEquals(t.Instance.Mesh, t.Lod2Mesh))
-                {
-                    t.Instance.Mesh = t.Lod2Mesh;
-                }
-                if (t.UsingNearMaterial || !ReferenceEquals(t.Instance.MaterialOverride, _lod2Material))
-                {
-                    t.Instance.MaterialOverride = _lod2Material;
-                    t.UsingNearMaterial = false;
-                }
-                lod2Count++;
             }
 
             if (!t.Instance.Visible)
@@ -1264,57 +1212,20 @@ public partial class WorldCityRenderer : Node3D
         }
 
         ActiveLod1TileCount = lod1Count;
-        ActiveLod2TileCount = lod2Count;
         ActiveKitTileCount = kitCount;
         CulledTileCount = culledCount;
         LastFrameDestructionRebuilds = destructionRebuildsThisFrame;
-        LastFrameKitRebuilds = kitRebuildsThisFrame;
+        LastFrameKitRebuilds = intactKitUploadsThisFrame + damagedKitRebuildsThisFrame;
         LastFrameDamageMaterialUpdates = damageMaterialUpdatesThisFrame;
     }
 
-    private void ShowLod2StandInOrHide(
-        CityTileEntry t,
-        float d2,
-        float shadowSq,
-        bool rearShadowCulled,
-        ref int lod2Count,
-        ref int culledCount)
+    private static void HidePendingTile(CityTileEntry t, ref int culledCount)
     {
         if (t.PatchInstance is not null && t.PatchInstance.Visible)
         {
             t.PatchInstance.Visible = false;
         }
         SetTileKitVisibility(t, false);
-        if (t.Lod2Mesh is not null && t.Lod2Mesh.GetSurfaceCount() > 0)
-        {
-            if (!ReferenceEquals(t.Instance.Mesh, t.Lod2Mesh))
-            {
-                t.Instance.Mesh = t.Lod2Mesh;
-            }
-            if (t.UsingNearMaterial || !ReferenceEquals(t.Instance.MaterialOverride, _lod2Material))
-            {
-                t.Instance.MaterialOverride = _lod2Material;
-                t.UsingNearMaterial = false;
-            }
-            if (!t.Instance.Visible)
-            {
-                t.Instance.Visible = true;
-            }
-            var lod2StandInShadow = (d2 <= shadowSq && !rearShadowCulled)
-                ? GeometryInstance3D.ShadowCastingSetting.On
-                : GeometryInstance3D.ShadowCastingSetting.Off;
-            if (t.Instance.CastShadow != lod2StandInShadow)
-            {
-                t.Instance.CastShadow = lod2StandInShadow;
-            }
-            lod2Count++;
-            return;
-        }
-
-        if (t.Lod2Mesh is null)
-        {
-            _stageQueue.EnqueueLod2(t.Tx, t.Tz, t.TileIdx, d2 * 0.5f, t.Lod2Path);
-        }
         if (t.Instance.Visible)
         {
             t.Instance.Visible = false;
@@ -1344,8 +1255,7 @@ public partial class WorldCityRenderer : Node3D
                     ct.Center.X,
                     ct.Center.Z,
                     new Vector3(ct.BoundsMin.X, ct.BoundsMin.Y, ct.BoundsMin.Z),
-                    new Vector3(ct.BoundsMax.X, ct.BoundsMax.Y, ct.BoundsMax.Z),
-                    Path.Combine(sionMap.DirectoryPath, ct.Lod2RelativePath.Replace('/', Path.DirectorySeparatorChar)));
+                    new Vector3(ct.BoundsMax.X, ct.BoundsMax.Y, ct.BoundsMax.Z));
             }
         }
         else
@@ -1376,8 +1286,7 @@ public partial class WorldCityRenderer : Node3D
                         cx,
                         cz,
                         bmin,
-                        bmax,
-                        Path.Combine(sionMap.DirectoryPath, "tiles", $"city_lod2_{tx}_{tz}.glb"));
+                        bmax);
                 }
             }
         }
@@ -1385,7 +1294,7 @@ public partial class WorldCityRenderer : Node3D
         IsBuilt = true;
     }
 
-    private void AddTileEntry(int tx, int tz, float cx, float cz, Vector3 bmin, Vector3 bmax, string lod2Path)
+    private void AddTileEntry(int tx, int tz, float cx, float cz, Vector3 bmin, Vector3 bmax)
     {
         var mi = new MeshInstance3D
         {
@@ -1406,7 +1315,6 @@ public partial class WorldCityRenderer : Node3D
             CenterZ = cz,
             BoundsMin = bmin,
             BoundsMax = bmax,
-            Lod2Path = lod2Path,
             Instance = mi
         };
         _tiles.Add(entry);
@@ -1441,7 +1349,6 @@ public partial class WorldCityRenderer : Node3D
             t.TileMaterial = new ShaderMaterial { Shader = _shader };
             t.TileMaterial.SetShaderParameter("damage_tex", t.DamageTex);
             t.TileMaterial.SetShaderParameter("has_damage_tex", 1f);
-            t.TileMaterial.SetShaderParameter("is_lod2", false);
             ApplyDemParams(t.TileMaterial);
             ApplyValereWallParams(t.TileMaterial);
             ApplyBuildingPbrParams(t.TileMaterial);
@@ -1450,7 +1357,6 @@ public partial class WorldCityRenderer : Node3D
             t.KitDamageMaterial = new ShaderMaterial { Shader = _kitShader };
             t.KitDamageMaterial.SetShaderParameter("damage_tex", t.DamageTex);
             t.KitDamageMaterial.SetShaderParameter("has_damage_tex", 1f);
-            t.KitDamageMaterial.SetShaderParameter("is_lod2", false);
             ApplyDemParams(t.KitDamageMaterial);
             ApplyValereWallParams(t.KitDamageMaterial);
             ApplyBuildingPbrParams(t.KitDamageMaterial);
@@ -1576,14 +1482,6 @@ public partial class WorldCityRenderer : Node3D
 
         switch (res.Kind)
         {
-            case SionTileStageKind.Lod2Glb:
-                if (entry.Lod2Mesh is null && res.Payload is StagedLod2Mesh stagedLod2)
-                {
-                    entry.Lod2Mesh = UploadStagedLod2Mesh(stagedLod2);
-                    return true;
-                }
-                return false;
-
             case SionTileStageKind.Lod1Rcga:
                 if (entry.RcgaMesh is null && res.Payload is StagedRcgaTile stagedRcga)
                 {
@@ -1711,7 +1609,7 @@ public partial class WorldCityRenderer : Node3D
 
             if (entry.PendingDamagedKit is { } kit &&
                 (!entry.HasKitBuilt || entry.KitRenderVer != curRenderVer) &&
-                (SynchronousStreaming || kitRebuildsThisFrame < MaxKitRebuildsPerFrame))
+                (SynchronousStreaming || kitRebuildsThisFrame < MaxDamagedKitRebuildsPerFrame))
             {
                 entry.PendingDamagedKit = null;
                 UploadStagedKitTile(entry, kit);
@@ -1720,30 +1618,6 @@ public partial class WorldCityRenderer : Node3D
                 kitRebuildsThisFrame++;
             }
         }
-    }
-
-    private ArrayMesh UploadStagedLod2Mesh(StagedLod2Mesh staged)
-    {
-        var outMesh = new ArrayMesh();
-        if (staged.IsEmpty)
-        {
-            return outMesh;
-        }
-
-        _reusableSurfaceArrays[(int)Mesh.ArrayType.Vertex] = MemoryMarshal.Cast<System.Numerics.Vector3, Vector3>(staged.Positions).ToArray();
-        _reusableSurfaceArrays[(int)Mesh.ArrayType.Normal] = MemoryMarshal.Cast<System.Numerics.Vector3, Vector3>(staged.Normals).ToArray();
-        _reusableSurfaceArrays[(int)Mesh.ArrayType.TexUV] = MemoryMarshal.Cast<System.Numerics.Vector2, Vector2>(staged.Uvs).ToArray();
-        _reusableSurfaceArrays[(int)Mesh.ArrayType.TexUV2] = MemoryMarshal.Cast<System.Numerics.Vector2, Vector2>(staged.Uvs2).ToArray();
-        _reusableSurfaceArrays[(int)Mesh.ArrayType.Color] = MemoryMarshal.Cast<System.Numerics.Vector4, Color>(staged.ColorsRgba).ToArray();
-        _reusableSurfaceArrays[(int)Mesh.ArrayType.Index] = staged.CwIndices;
-
-        outMesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, _reusableSurfaceArrays);
-        outMesh.SurfaceSetMaterial(0, _lod2Material);
-        for (int s = 0; s < _reusableSurfaceArrays.Count; s++)
-        {
-            _reusableSurfaceArrays[s] = default;
-        }
-        return outMesh;
     }
 
     private ArrayMesh UploadStagedRcgaTile(
@@ -3294,7 +3168,6 @@ public partial class WorldCityRenderer : Node3D
         _tileByIdx.Clear();
         IsBuilt = false;
         ActiveLod1TileCount = 0;
-        ActiveLod2TileCount = 0;
         ActiveKitTileCount = 0;
         CulledTileCount = 0;
         LastFrameUploadCount = 0;

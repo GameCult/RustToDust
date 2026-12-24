@@ -9,7 +9,6 @@ namespace RustToDust.Client;
 
 public enum SionTileStageKind : byte
 {
-    Lod2Glb = 0,
     Lod1Rcga = 1,
     IntactKit = 2,
     StreetRstr = 3,
@@ -57,7 +56,6 @@ public sealed class SionAsyncTileStageQueue : IDisposable
         public TerrainField? Terrain;
         public SionTileKitSnapshot? KitSnapshot;
         public SionTileOccluderSnapshot? OccluderSnapshot;
-        public string? Lod2Path;
         public Func<object?>? CustomWork;
     }
 
@@ -132,23 +130,17 @@ public sealed class SionAsyncTileStageQueue : IDisposable
         }
     }
 
-    public bool EnqueueLod2(int tx, int tz, int tileIdx, float distanceSq, string lod2Path) =>
-        EnqueueInternal(
-            SionTileStageKind.Lod2Glb, tx, tz, tileIdx, distanceSq,
-            qualityTier: 0, renderVer: 0,
-            cityCatalog: null, streetCatalog: null, terrain: null, kitSnapshot: null, occluderSnapshot: null, lod2Path: lod2Path, customWork: null);
-
     public bool EnqueueRcga(SionCityCatalog catalog, int tx, int tz, int tileIdx, float distanceSq) =>
         EnqueueInternal(
             SionTileStageKind.Lod1Rcga, tx, tz, tileIdx, distanceSq,
             qualityTier: 0, renderVer: 0,
-            cityCatalog: catalog, streetCatalog: null, terrain: null, kitSnapshot: null, occluderSnapshot: null, lod2Path: null, customWork: null);
+            cityCatalog: catalog, streetCatalog: null, terrain: null, kitSnapshot: null, occluderSnapshot: null, customWork: null);
 
     public bool EnqueueIntactKit(SionCityCatalog catalog, int tx, int tz, int tileIdx, float distanceSq) =>
         EnqueueInternal(
             SionTileStageKind.IntactKit, tx, tz, tileIdx, distanceSq,
             qualityTier: 0, renderVer: 0,
-            cityCatalog: catalog, streetCatalog: null, terrain: null, kitSnapshot: null, occluderSnapshot: null, lod2Path: null, customWork: null);
+            cityCatalog: catalog, streetCatalog: null, terrain: null, kitSnapshot: null, occluderSnapshot: null, customWork: null);
 
     public bool EnqueueDamagedKit(
         SionCityCatalog catalog,
@@ -164,7 +156,7 @@ public sealed class SionAsyncTileStageQueue : IDisposable
         return EnqueueInternal(
             SionTileStageKind.DamagedKit, tx, tz, tileIdx, distanceSq,
             qualityTier: 0, renderVer: renderVer,
-            cityCatalog: catalog, streetCatalog: null, terrain: terrain, kitSnapshot: snapshot, occluderSnapshot: null, lod2Path: null, customWork: null);
+            cityCatalog: catalog, streetCatalog: null, terrain: terrain, kitSnapshot: snapshot, occluderSnapshot: null, customWork: null);
     }
 
     public bool EnqueueOccluder(
@@ -179,7 +171,7 @@ public sealed class SionAsyncTileStageQueue : IDisposable
         EnqueueInternal(
             SionTileStageKind.Occluder, tx, tz, tileIdx, distanceSq,
             qualityTier: damageVer, renderVer: destructionVer,
-            cityCatalog: catalog, streetCatalog: null, terrain: null, kitSnapshot: null, occluderSnapshot: snapshot, lod2Path: null, customWork: null);
+            cityCatalog: catalog, streetCatalog: null, terrain: null, kitSnapshot: null, occluderSnapshot: snapshot, customWork: null);
 
     public bool EnqueueRcgaCollapsePatch(
         int tx,
@@ -191,7 +183,7 @@ public sealed class SionAsyncTileStageQueue : IDisposable
         EnqueueInternal(
             SionTileStageKind.RcgaCollapsePatch, tx, tz, tileIdx, distanceSq,
             qualityTier: 0, renderVer: renderVer,
-            cityCatalog: null, streetCatalog: null, terrain: null, kitSnapshot: null, occluderSnapshot: null, lod2Path: null, customWork: work);
+            cityCatalog: null, streetCatalog: null, terrain: null, kitSnapshot: null, occluderSnapshot: null, customWork: work);
 
     public bool EnqueueFortressBreach(
         int tx,
@@ -204,7 +196,7 @@ public sealed class SionAsyncTileStageQueue : IDisposable
         EnqueueInternal(
             SionTileStageKind.FortressBreach, tx, tz, buildingId, distanceSq,
             qualityTier: terrainVerHash, renderVer: renderVer,
-            cityCatalog: null, streetCatalog: null, terrain: null, kitSnapshot: null, occluderSnapshot: null, lod2Path: null, customWork: work);
+            cityCatalog: null, streetCatalog: null, terrain: null, kitSnapshot: null, occluderSnapshot: null, customWork: work);
 
     public bool CanEnqueue(SionTileStageKind kind, int keyId, int renderVer, int qualityTier = 0)
     {
@@ -257,13 +249,13 @@ public sealed class SionAsyncTileStageQueue : IDisposable
         EnqueueInternal(
             SionTileStageKind.StreetRstr, tx, tz, tileIdx, distanceSq,
             qualityTier: 0, renderVer: 0,
-            cityCatalog: null, streetCatalog: streets, terrain: null, kitSnapshot: null, occluderSnapshot: null, lod2Path: null, customWork: null);
+            cityCatalog: null, streetCatalog: streets, terrain: null, kitSnapshot: null, occluderSnapshot: null, customWork: null);
 
     public bool EnqueueCustom(int tx, int tz, int tileIdx, float distanceSq, Func<object?> work, int qualityTier = 0, int renderVer = 0) =>
         EnqueueInternal(
             SionTileStageKind.Custom, tx, tz, tileIdx, distanceSq,
             qualityTier: qualityTier, renderVer: renderVer,
-            cityCatalog: null, streetCatalog: null, terrain: null, kitSnapshot: null, occluderSnapshot: null, lod2Path: null, customWork: work);
+            cityCatalog: null, streetCatalog: null, terrain: null, kitSnapshot: null, occluderSnapshot: null, customWork: work);
 
     private bool EnqueueInternal(
         SionTileStageKind kind,
@@ -278,7 +270,6 @@ public sealed class SionAsyncTileStageQueue : IDisposable
         TerrainField? terrain,
         SionTileKitSnapshot? kitSnapshot,
         SionTileOccluderSnapshot? occluderSnapshot,
-        string? lod2Path,
         Func<object?>? customWork)
     {
         var key = new SionTileStageKey(kind, tileIdx);
@@ -305,7 +296,6 @@ public sealed class SionAsyncTileStageQueue : IDisposable
                 existing.Terrain = terrain;
                 existing.KitSnapshot = kitSnapshot;
                 existing.OccluderSnapshot = occluderSnapshot;
-                existing.Lod2Path = lod2Path;
                 existing.CustomWork = customWork;
                 return false;
             }
@@ -325,7 +315,6 @@ public sealed class SionAsyncTileStageQueue : IDisposable
                 Terrain = terrain,
                 KitSnapshot = kitSnapshot,
                 OccluderSnapshot = occluderSnapshot,
-                Lod2Path = lod2Path,
                 CustomWork = customWork
             };
 
@@ -606,7 +595,6 @@ public sealed class SionAsyncTileStageQueue : IDisposable
                         SionTileStageKind.StreetRstr => 1,
                         SionTileStageKind.IntactKit => 1,
                         SionTileStageKind.Occluder => 2,
-                        SionTileStageKind.Lod2Glb => 2,
                         _ => 2,
                     };
                     bool sameDist = (float.IsPositiveInfinity(req.DistanceSq) && float.IsPositiveInfinity(bestDist)) ||
@@ -633,7 +621,6 @@ public sealed class SionAsyncTileStageQueue : IDisposable
             {
                 payload = next!.Kind switch
                 {
-                    SionTileStageKind.Lod2Glb => SionLod2GlbDecoder.DecodeFile(next.Lod2Path ?? string.Empty),
                     SionTileStageKind.Lod1Rcga => SionTileMeshStaging.BuildRcgaTile(next.CityCatalog!, next.Tx, next.Tz),
                     SionTileStageKind.IntactKit => SionTileMeshStaging.BuildKitTile(
                         next.CityCatalog!, next.Tx, next.Tz,

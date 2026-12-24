@@ -215,7 +215,6 @@ public sealed class GraphicsSettingsTests
         Assert.Equal(2, aUltra.SsaoBlurPasses);
 
         var wMed = GraphicsSettings.GetWorldLodBudget(TerrainQuality.Medium);
-        Assert.Equal(180f, wMed.CityLod1M);
         Assert.Equal(1200f, wMed.CityCullM);
         Assert.Equal(100f, wMed.CityShadowM);
         Assert.Equal(0f, wMed.CityArticulationM);
@@ -228,7 +227,6 @@ public sealed class GraphicsSettingsTests
         Assert.Equal(75f, wMed.VehicleShadowM);
 
         var wHigh = GraphicsSettings.GetWorldLodBudget(TerrainQuality.High);
-        Assert.Equal(220f, wHigh.CityLod1M);
         Assert.Equal(1350f, wHigh.CityCullM);
         Assert.Equal(140f, wHigh.CityShadowM);
         Assert.Equal(85f, wHigh.CityArticulationM);
@@ -245,7 +243,6 @@ public sealed class GraphicsSettingsTests
         Assert.Equal(85f, wHigh.VehicleShadowM);
 
         var wUltra = GraphicsSettings.GetWorldLodBudget(TerrainQuality.Ultra);
-        Assert.Equal(320f, wUltra.CityLod1M);
         Assert.Equal(1550f, wUltra.CityCullM);
         Assert.Equal(180f, wUltra.CityShadowM);
         Assert.Equal(240f, wUltra.CityArticulationM);
@@ -260,7 +257,6 @@ public sealed class GraphicsSettingsTests
         Assert.Equal(68f, wUltra.VehicleFarLodM);
         Assert.Equal(120f, wUltra.VehicleShadowM);
 
-        Assert.True(wMed.CityLod1M <= wHigh.CityLod1M && wHigh.CityLod1M <= wUltra.CityLod1M);
         Assert.True(wMed.CityCullM <= wHigh.CityCullM && wHigh.CityCullM <= wUltra.CityCullM);
         Assert.True(wMed.CityShadowM <= wHigh.CityShadowM && wHigh.CityShadowM <= wUltra.CityShadowM);
         Assert.True(wMed.CityArticulationM <= wHigh.CityArticulationM && wHigh.CityArticulationM <= wUltra.CityArticulationM);

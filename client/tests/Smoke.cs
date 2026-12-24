@@ -3309,8 +3309,8 @@ public partial class Smoke : Node
         Check(_main.WorldCity.BuildingTileCount >= 234 && _main.WorldCity.BuildingTileCount <= 256 &&
               _main.WorldCity.BuildingTileCount == expectedCgaTiles,
             $"Expected Sion CGA building tiles in [234..256] matching metadata ({expectedCgaTiles}), got {_main.WorldCity.BuildingTileCount}");
-        Check(_main.WorldCity.ActiveLod1TileCount > 0, $"Expected > 0 RCGA LOD0/1 tiles near Sion spawn, got {_main.WorldCity.ActiveLod1TileCount}");
-        Check(_main.WorldCity.ActiveLod2TileCount > 0, $"Expected > 0 LOD2 tiles in Sion valley, got {_main.WorldCity.ActiveLod2TileCount}");
+        Check(_main.WorldCity.ActiveLod1TileCount > 0, $"Expected > 0 RCGA building tiles near Sion spawn, got {_main.WorldCity.ActiveLod1TileCount}");
+        Check(_main.WorldCity.ActiveKitTileCount > 0, $"Expected > 0 Brokkr brickmap kit tiles in Sion valley, got {_main.WorldCity.ActiveKitTileCount}");
         Check(_main.Foliage.Visible && _main.Foliage.IsBuilt, "Expected FoliageRenderer visible and built on Sion");
         Check(_main.Foliage.VerifyAllLodsHaveVertexColor(out string foliageColorErr),
             $"Expected all 17 Sion tree archetypes LOD0/1/2 to preserve COLOR flex gradient: {foliageColorErr}");
@@ -3757,7 +3757,7 @@ public partial class Smoke : Node
         await VerifyCut24a1AsyncStreamingAndGlbParityAsync(sionState);
         await VerifyCut24a2DestructionBudgetAndShelterFilterAsync(sionState);
 
-        GD.Print($"SMOKE INFO: Sion verified (terrainTiles={_main.Terrain.BakedTileCount}, gpuScarSlots={_main.Terrain.ActiveGpuScarSlots}, streetTiles={_main.Streets.ActiveTileCount}/{_main.Streets.StreetTileCount}, props={_main.Props.VisiblePropCount}/{_main.Props.TotalPropCount}, bldgTiles={_main.WorldCity.BuildingTileCount}, lod1={_main.WorldCity.ActiveLod1TileCount}, lod2={_main.WorldCity.ActiveLod2TileCount}, cityRebuilds={_main.WorldCity.TileRebuilds}, trees={_main.Foliage.TotalTreeCount}, visTrees={visibleTrees}, archetypes={_main.Foliage.ArchetypeCount}, disp={disp:F2}m, tint=({inBoundsTint.R:F2},{inBoundsTint.G:F2},{inBoundsTint.B:F2}))");
+        GD.Print($"SMOKE INFO: Sion verified (terrainTiles={_main.Terrain.BakedTileCount}, gpuScarSlots={_main.Terrain.ActiveGpuScarSlots}, streetTiles={_main.Streets.ActiveTileCount}/{_main.Streets.StreetTileCount}, props={_main.Props.VisiblePropCount}/{_main.Props.TotalPropCount}, bldgTiles={_main.WorldCity.BuildingTileCount}, rcga={_main.WorldCity.ActiveLod1TileCount}, kit={_main.WorldCity.ActiveKitTileCount}, cityRebuilds={_main.WorldCity.TileRebuilds}, trees={_main.Foliage.TotalTreeCount}, visTrees={visibleTrees}, archetypes={_main.Foliage.ArchetypeCount}, disp={disp:F2}m, tint=({inBoundsTint.R:F2},{inBoundsTint.G:F2},{inBoundsTint.B:F2}))");
     }
 
     private async Task VerifyCut24a1AsyncStreamingAndGlbParityAsync(MatchState sionState)
@@ -3768,149 +3768,24 @@ public partial class Smoke : Node
             return;
         }
 
-        // 1. Verify SionLod2GlbDecoder vs Godot GltfDocument exact parity across 5 representative Sion LOD2 tiles
+        // 1. Verify .rbrk v2 horizon prefiltered brickmaps are loaded and obsolete city_lod2_*.glb are gone
         string tilesDir = System.IO.Path.Combine(sionState.SionMap.DirectoryPath, "tiles");
-        var candidateTiles = new List<string>();
-        foreach (string preferred in new[] { "city_lod2_0_0.glb", "city_lod2_7_7.glb", "city_lod2_8_8.glb", "city_lod2_6_8.glb", "city_lod2_5_10.glb" })
+        int legacyLod2Count = System.IO.Directory.Exists(tilesDir)
+            ? System.IO.Directory.GetFiles(tilesDir, "city_lod2_*.glb").Length
+            : 0;
+        Check(legacyLod2Count == 0, $"cut-vg1: expected 0 legacy city_lod2_*.glb files, found {legacyLod2Count}");
+        var kitAssets = _main.WorldCity.KitAssets;
+        Check(kitAssets is not null && kitAssets.Brickmaps.Any(b => b is not null),
+            "cut-vg1: expected SionKitAssets to load .rbrk v2 brickmaps");
+        if (kitAssets is not null)
         {
-            if (System.IO.File.Exists(System.IO.Path.Combine(tilesDir, preferred)))
-            {
-                candidateTiles.Add(preferred);
-            }
+            var sampleBm = kitAssets.Brickmaps.First(b => b is not null)!;
+            Check(sampleBm.CoarseVoxTex is not null &&
+                  sampleBm.CoarsePrefiltNrmTex is not null &&
+                  sampleBm.CoarsePrefiltWeightsTex is not null &&
+                  sampleBm.CoarsePrefiltFixedTex is not null,
+                "cut-vg1: expected .rbrk v2 coarse_vox + 3 prefiltered 3D textures on SionKitBrickmapAsset");
         }
-        if (candidateTiles.Count < 5)
-        {
-            foreach (string path in System.IO.Directory.GetFiles(tilesDir, "city_lod2_*.glb"))
-            {
-                string fn = System.IO.Path.GetFileName(path);
-                if (!candidateTiles.Contains(fn))
-                {
-                    candidateTiles.Add(fn);
-                    if (candidateTiles.Count >= 5) break;
-                }
-            }
-        }
-        int parityChecked = 0;
-        foreach (string fname in candidateTiles)
-        {
-            string glbPath = System.IO.Path.Combine(tilesDir, fname);
-            if (!System.IO.File.Exists(glbPath))
-            {
-                continue;
-            }
-
-            StagedLod2Mesh pure = SionLod2GlbDecoder.DecodeFile(glbPath);
-            Check(!pure.IsEmpty, $"Cut 24a-1: pure decoder returned empty for {fname}");
-
-            var doc = new GltfDocument();
-            var gltfState = new GltfState();
-            Error err = doc.AppendFromFile(glbPath, gltfState);
-            Check(err == Error.Ok, $"Cut 24a-1: GltfDocument.AppendFromFile failed on {fname}: {err}");
-            Node? root = doc.GenerateScene(gltfState);
-            Check(root is not null, $"Cut 24a-1: GltfDocument.GenerateScene returned null on {fname}");
-            if (root is null) continue;
-
-            try
-            {
-                var gdPos = new List<Vector3>(pure.Positions.Length);
-                var gdNorm = new List<Vector3>(pure.Normals.Length);
-                var gdIdx = new List<int>(pure.CwIndices.Length);
-                var gdPalCounts = new Dictionary<byte, int>();
-
-                void Collect(Node n, Transform3D pxf)
-                {
-                    Transform3D xf = n is Node3D n3 ? pxf * n3.Transform : pxf;
-                    if (n is MeshInstance3D mi && mi.Mesh is not null)
-                    {
-                        Basis nb = xf.Basis.Inverse().Transposed();
-                        for (int s = 0; s < mi.Mesh.GetSurfaceCount(); s++)
-                        {
-                            var arr = mi.Mesh.SurfaceGetArrays(s);
-                            Vector3[] pArr = arr[(int)Mesh.ArrayType.Vertex].AsVector3Array();
-                            Vector3[] nArr = arr[(int)Mesh.ArrayType.Normal].AsVector3Array();
-                            int[] iArr = arr[(int)Mesh.ArrayType.Index].AsInt32Array();
-                            string? matName = mi.Mesh.SurfaceGetMaterial(s)?.ResourceName;
-                            byte pal = SionLod2GlbDecoder.ResolvePaletteId(matName);
-                            gdPalCounts[pal] = gdPalCounts.TryGetValue(pal, out int c) ? c + pArr.Length : pArr.Length;
-
-                            int baseV = gdPos.Count;
-                            for (int v = 0; v < pArr.Length; v++)
-                            {
-                                gdPos.Add(xf * pArr[v]);
-                                gdNorm.Add((nb * nArr[v]).Normalized());
-                            }
-                            for (int k = 0; k < iArr.Length; k++)
-                            {
-                                gdIdx.Add(baseV + iArr[k]);
-                            }
-                        }
-                    }
-                    for (int c = 0; c < n.GetChildCount(); c++) Collect(n.GetChild(c), xf);
-                }
-
-                Collect(root, Transform3D.Identity);
-                Check(pure.Positions.Length == gdPos.Count,
-                    $"Cut 24a-1 GLB parity ({fname}): vertex count {pure.Positions.Length} != GltfDocument {gdPos.Count}");
-                Check(pure.CwIndices.Length == gdIdx.Count,
-                    $"Cut 24a-1 GLB parity ({fname}): index count {pure.CwIndices.Length} != GltfDocument {gdIdx.Count}");
-
-                float maxPosErr = 0f;
-                float minNormDot = 1f;
-                var purePalCounts = new Dictionary<byte, int>();
-                int vCount = Math.Min(pure.Positions.Length, gdPos.Count);
-                for (int v = 0; v < vCount; v++)
-                {
-                    var pp = pure.Positions[v];
-                    float dp = new Vector3(pp.X, pp.Y, pp.Z).DistanceTo(gdPos[v]);
-                    if (dp > maxPosErr) maxPosErr = dp;
-
-                    var pn = pure.Normals[v];
-                    float nd = new Vector3(pn.X, pn.Y, pn.Z).Dot(gdNorm[v]);
-                    if (nd < minNormDot) minNormDot = nd;
-
-                    ConstructiveKitCatalog.UnpackPaletteColorG(pure.ColorsRgba[v].Y, out int palId, out _, out _);
-                    byte pb = (byte)palId;
-                    purePalCounts[pb] = purePalCounts.TryGetValue(pb, out int c) ? c + 1 : 1;
-                }
-                // Godot 4 GltfDocument compresses ArrayMesh vertex positions to 16-bit AABB quantization
-                // (~192m / 65535 = 0.00293m per axis, <= 0.006m 3D diagonal), whereas SionLod2GlbDecoder
-                // preserves full float32 precision. Verify bounds and per-vertex parity within 16-bit step.
-                Vector3 gdMin = new(float.PositiveInfinity, float.PositiveInfinity, float.PositiveInfinity);
-                Vector3 gdMax = new(float.NegativeInfinity, float.NegativeInfinity, float.NegativeInfinity);
-                for (int v = 0; v < vCount; v++)
-                {
-                    gdMin = gdMin.Min(gdPos[v]);
-                    gdMax = gdMax.Max(gdPos[v]);
-                }
-                float bMinErr = new Vector3(pure.BoundsMin.X, pure.BoundsMin.Y, pure.BoundsMin.Z).DistanceTo(gdMin);
-                float bMaxErr = new Vector3(pure.BoundsMax.X, pure.BoundsMax.Y, pure.BoundsMax.Z).DistanceTo(gdMax);
-                Check(bMinErr <= 0.006f && bMaxErr <= 0.006f,
-                    $"Cut 24a-1 GLB parity ({fname}): bounds mismatch bMinErr={bMinErr:F6}m bMaxErr={bMaxErr:F6}m");
-                Check(maxPosErr <= 0.006f, $"Cut 24a-1 GLB parity ({fname}): maxPosErr={maxPosErr:F6}m > 0.006m");
-                Check(minNormDot > 0.999f, $"Cut 24a-1 GLB parity ({fname}): minNormDot={minNormDot:F6} <= 0.999");
-
-                int idxMismatch = 0;
-                int iCount = Math.Min(pure.CwIndices.Length, gdIdx.Count);
-                for (int k = 0; k < iCount; k++)
-                {
-                    if (pure.CwIndices[k] != gdIdx[k])
-                    {
-                        idxMismatch++;
-                        break;
-                    }
-                }
-                Check(idxMismatch == 0, $"Cut 24a-1 GLB parity ({fname}): CW index winding mismatch vs GltfDocument");
-                Check(purePalCounts.Count == gdPalCounts.Count &&
-                    purePalCounts.All(kv => gdPalCounts.TryGetValue(kv.Key, out int gc) && gc == kv.Value),
-                    $"Cut 24a-1 GLB parity ({fname}): palette distribution mismatch vs GltfDocument");
-                parityChecked++;
-            }
-            finally
-            {
-                root.Free();
-            }
-        }
-        Check(parityChecked >= 5, $"Cut 24a-1: expected >= 5 LOD2 GLB parity checks, ran {parityChecked}");
 
         // 2. Verify budgeted async streaming (SynchronousStreaming = false) + FlushPendingTilesSync
         var asyncCity = new WorldCityRenderer
@@ -3954,12 +3829,12 @@ public partial class Smoke : Node
 
             asyncCity.FlushPendingTilesSync(sionState, vantage);
             asyncStreets.FlushVisibleTilesSync(sionState, _main.Terrain, vantage);
-            Check(asyncCity.ActiveLod1TileCount + asyncCity.ActiveLod2TileCount >= 20,
-                $"Cut 24a-1: expected FlushPendingTilesSync to populate >= 20 city tiles from aerial vantage, got lod1={asyncCity.ActiveLod1TileCount} lod2={asyncCity.ActiveLod2TileCount}");
+            Check(asyncCity.ActiveLod1TileCount >= 20 && asyncCity.ActiveKitTileCount >= 20,
+                $"cut-vg1: expected FlushPendingTilesSync to populate >= 20 horizon RCGA+kit tiles from aerial vantage, got rcga={asyncCity.ActiveLod1TileCount} kit={asyncCity.ActiveKitTileCount}");
             Check(asyncStreets.ActiveTileCount >= 8,
                 $"Cut 24a-1: expected FlushVisibleTilesSync to populate >= 8 street tiles from aerial vantage, got {asyncStreets.ActiveTileCount}");
 
-            GD.Print($"SMOKE INFO: Cut 24a-1 verified (glbParity={parityChecked}/5, asyncCityUploads={asyncCityUploads} maxPerFrame={maxCityUploadsSeen} maxSingleMs={asyncCity.MaxSingleUploadMs:F2}, asyncStreetUploads={asyncStreetUploads} maxPerFrame={maxStreetUploadsSeen}, flushCity={asyncCity.ActiveLod1TileCount}+{asyncCity.ActiveLod2TileCount}, flushStreets={asyncStreets.ActiveTileCount})");
+            GD.Print($"SMOKE INFO: Cut 24a-1 / cut-vg1 verified (legacyLod2={legacyLod2Count}, asyncCityUploads={asyncCityUploads} maxPerFrame={maxCityUploadsSeen} maxSingleMs={asyncCity.MaxSingleUploadMs:F2}, asyncStreetUploads={asyncStreetUploads} maxPerFrame={maxStreetUploadsSeen}, flushCity={asyncCity.ActiveLod1TileCount}rcga/{asyncCity.ActiveKitTileCount}kit, flushStreets={asyncStreets.ActiveTileCount})");
         }
         finally
         {
@@ -4071,8 +3946,8 @@ public partial class Smoke : Node
                 liveCity.Sync(sionState, budgetCam);
                 Check(liveCity.LastFrameDestructionRebuilds <= WorldCityRenderer.MaxDestructionRebuildsPerFrame,
                     $"Cut 24a-2: live WorldCity rebuilt {liveCity.LastFrameDestructionRebuilds} destruction tiles > cap {WorldCityRenderer.MaxDestructionRebuildsPerFrame} on frame {f}");
-                Check(liveCity.LastFrameKitRebuilds <= WorldCityRenderer.MaxKitRebuildsPerFrame,
-                    $"Cut 24a-2: live WorldCity rebuilt {liveCity.LastFrameKitRebuilds} kit tiles > cap {WorldCityRenderer.MaxKitRebuildsPerFrame} on frame {f}");
+                Check(liveCity.LastFrameKitRebuilds <= WorldCityRenderer.MaxDamagedKitRebuildsPerFrame,
+                    $"Cut 24a-2: live WorldCity rebuilt {liveCity.LastFrameKitRebuilds} kit tiles > cap {WorldCityRenderer.MaxDamagedKitRebuildsPerFrame} on frame {f}");
                 if (liveCity.LastFrameDestructionRebuilds > maxDestructPerFrame) maxDestructPerFrame = liveCity.LastFrameDestructionRebuilds;
                 if (liveCity.LastFrameKitRebuilds > maxArtPerFrame) maxArtPerFrame = liveCity.LastFrameKitRebuilds;
                 await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
@@ -4111,8 +3986,8 @@ public partial class Smoke : Node
             for (int f = 0; f < 60 && starveArtRebuilds == 0; f++)
             {
                 liveCity.Sync(sionState, starveCam);
-                Check(liveCity.LastFrameKitRebuilds <= WorldCityRenderer.MaxKitRebuildsPerFrame,
-                    $"Cut 24a-2: live WorldCity rebuilt {liveCity.LastFrameKitRebuilds} kit tiles > cap {WorldCityRenderer.MaxKitRebuildsPerFrame} on starve frame {f}");
+                Check(liveCity.LastFrameKitRebuilds <= WorldCityRenderer.MaxDamagedKitRebuildsPerFrame,
+                    $"Cut 24a-2: live WorldCity rebuilt {liveCity.LastFrameKitRebuilds} kit tiles > cap {WorldCityRenderer.MaxDamagedKitRebuildsPerFrame} on starve frame {f}");
                 starveArtRebuilds += liveCity.LastFrameKitRebuilds;
                 if (starveArtRebuilds == 0)
                 {

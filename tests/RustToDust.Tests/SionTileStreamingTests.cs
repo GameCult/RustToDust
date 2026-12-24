@@ -18,159 +18,6 @@ namespace RustToDust.Tests
     public sealed class SionTileStreamingTests
     {
         [Fact]
-        public void Lod2GlbDecoder_DecodesAllSionTilesWithGodotCwWindingAndValidPalettes()
-        {
-            string sionDir = SionMapLoader.LocateSionDirectory();
-            string tilesDir = Path.Combine(sionDir, "tiles");
-            string[] glbFiles = Directory.GetFiles(tilesDir, "city_lod2_*.glb", SearchOption.TopDirectoryOnly);
-            Array.Sort(glbFiles, StringComparer.OrdinalIgnoreCase);
-
-            Assert.True(glbFiles.Length >= 245, $"Expected >= 245 Sion LOD2 GLB tiles, found {glbFiles.Length}");
-
-            int totalTrisChecked = 0;
-            int totalDegenerate = 0;
-
-            foreach (string path in glbFiles)
-            {
-                StagedLod2Mesh mesh = SionLod2GlbDecoder.DecodeFile(path);
-                Assert.False(mesh.IsEmpty, $"Expected non-empty LOD2 mesh for '{Path.GetFileName(path)}'");
-                Assert.Equal(mesh.Positions.Length, mesh.Normals.Length);
-                Assert.Equal(mesh.Positions.Length, mesh.Uvs.Length);
-                Assert.Equal(mesh.Positions.Length, mesh.ColorsRgba.Length);
-                Assert.True((mesh.CwIndices.Length % 3) == 0, $"Index count not multiple of 3 in {Path.GetFileName(path)}");
-
-                Assert.True(
-                    float.IsFinite(mesh.BoundsMin.X) && float.IsFinite(mesh.BoundsMax.X) &&
-                    mesh.BoundsMin.X <= mesh.BoundsMax.X &&
-                    mesh.BoundsMin.Y <= mesh.BoundsMax.Y &&
-                    mesh.BoundsMin.Z <= mesh.BoundsMax.Z,
-                    $"Invalid bounds in {Path.GetFileName(path)}");
-
-                for (int v = 0; v < mesh.Positions.Length; v++)
-                {
-                    float nLen = mesh.Normals[v].Length();
-                    Assert.InRange(nLen, 0.99f, 1.01f);
-
-                    ConstructiveKitCatalog.UnpackPaletteColorG(
-                        mesh.ColorsRgba[v].Y,
-                        out int palId,
-                        out bool hasWin,
-                        out _);
-                    Assert.InRange(palId, 0, 28);
-                    Assert.False(hasWin);
-                    Assert.Equal(0.86f, mesh.ColorsRgba[v].Z, precision: 4);
-                }
-
-                for (int k = 0; k < mesh.CwIndices.Length; k += 3)
-                {
-                    int i0 = mesh.CwIndices[k];
-                    int i1 = mesh.CwIndices[k + 1];
-                    int i2 = mesh.CwIndices[k + 2];
-                    Assert.InRange(i0, 0, mesh.Positions.Length - 1);
-                    Assert.InRange(i1, 0, mesh.Positions.Length - 1);
-                    Assert.InRange(i2, 0, mesh.Positions.Length - 1);
-
-                    // Godot CW outward winding: (p2 - p0) x (p1 - p0) points along outward normal (+n0).
-                    Vector3 p0 = mesh.Positions[i0];
-                    Vector3 p1 = mesh.Positions[i1];
-                    Vector3 p2 = mesh.Positions[i2];
-                    Vector3 cwCross = Vector3.Cross(p2 - p0, p1 - p0);
-                    float area2 = cwCross.Length();
-                    if (area2 < 1e-5f)
-                    {
-                        totalDegenerate++;
-                        continue;
-                    }
-                    float dot = Vector3.Dot(cwCross, mesh.Normals[i0]);
-                    Assert.True(
-                        dot > 0f,
-                        $"Inverted triangle winding in {Path.GetFileName(path)} tri {k / 3}: dot={dot:F6} (expected > 0 for Godot CW)");
-                    totalTrisChecked++;
-                }
-            }
-
-            Assert.True(totalTrisChecked > 50_000, $"Expected > 50k verified LOD2 triangles across 245 tiles, got {totalTrisChecked} (degen={totalDegenerate})");
-        }
-
-        [Fact]
-        public void Lod2GlbDecoder_HandlesNodeTransformUint32IndicesByteStrideAndRejectsCorruptInputs()
-        {
-            // Build synthetic valid GLB with:
-            // - node translation (10, 20, 30) and 90-deg Y rotation
-            // - strided POSITION bufferView (byteStride=16)
-            // - UNSIGNED_INT (5125) indices
-            // - material name "fortress_stone" -> palette 1
-            byte[] bin = BuildSyntheticBinBuffer(out int posBvLen, out int nrmOff, out int nrmBvLen, out int idxOff, out int idxBvLen);
-            string json = $$"""
-            {
-              "asset": { "version": "2.0" },
-              "scene": 0,
-              "scenes": [ { "nodes": [ 0 ] } ],
-              "nodes": [
-                {
-                  "mesh": 0,
-                  "translation": [10.0, 20.0, 30.0],
-                  "rotation": [0.0, 0.70710678, 0.0, 0.70710678],
-                  "scale": [1.0, 1.0, 1.0]
-                }
-              ],
-              "materials": [ { "name": "fortress_stone" } ],
-              "meshes": [
-                {
-                  "primitives": [
-                    {
-                      "attributes": { "POSITION": 0, "NORMAL": 1 },
-                      "indices": 2,
-                      "material": 0,
-                      "mode": 4
-                    }
-                  ]
-                }
-              ],
-              "buffers": [ { "byteLength": {{bin.Length}} } ],
-              "bufferViews": [
-                { "buffer": 0, "byteOffset": 0, "byteLength": {{posBvLen}}, "byteStride": 16 },
-                { "buffer": 0, "byteOffset": {{nrmOff}}, "byteLength": {{nrmBvLen}} },
-                { "buffer": 0, "byteOffset": {{idxOff}}, "byteLength": {{idxBvLen}} }
-              ],
-              "accessors": [
-                { "bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3" },
-                { "bufferView": 1, "componentType": 5126, "count": 3, "type": "VEC3" },
-                { "bufferView": 2, "componentType": 5125, "count": 3, "type": "SCALAR" }
-              ]
-            }
-            """;
-
-            byte[] glb = PackGlb(json, bin);
-            StagedLod2Mesh decoded = SionLod2GlbDecoder.DecodeBytes(glb, "synthetic.glb");
-            Assert.Equal(3, decoded.Positions.Length);
-            Assert.Equal(new[] { 0, 2, 1 }, decoded.CwIndices); // CCW (0,1,2) -> Godot CW (0,2,1)
-
-            // Vertex 0 was (0,0,0) -> translated to (10,20,30); Vertex 1 was (2,0,0) rotated +90 deg around Y -> (0,0,-2) + (10,20,30) = (10,20,28)
-            Assert.InRange(Vector3.Distance(decoded.Positions[0], new Vector3(10f, 20f, 30f)), 0f, 1e-4f);
-            Assert.InRange(Vector3.Distance(decoded.Positions[1], new Vector3(10f, 20f, 28f)), 0f, 1e-4f);
-            Assert.InRange(Vector3.Distance(decoded.Normals[0], Vector3.UnitY), 0f, 1e-4f);
-
-            ConstructiveKitCatalog.UnpackPaletteColorG(decoded.ColorsRgba[0].Y, out int palId, out bool hasWin, out var style);
-            Assert.Equal(1, palId);
-            Assert.False(hasWin);
-            Assert.Equal(ConstructiveFacadeStyle.HeritageOldTown, style);
-
-            // Negative checks: bad magic, truncated buffer, out-of-bounds index
-            byte[] badMagic = (byte[])glb.Clone();
-            badMagic[0] ^= 0xFF;
-            Assert.Throws<InvalidDataException>(() => SionLod2GlbDecoder.DecodeBytes(badMagic, "bad_magic"));
-
-            Assert.Throws<InvalidDataException>(() => SionLod2GlbDecoder.DecodeBytes(glb.AsSpan(0, 10), "too_short"));
-            Assert.Throws<InvalidDataException>(() => SionLod2GlbDecoder.DecodeBytes(glb.AsSpan(0, glb.Length - 8), "truncated"));
-
-            byte[] badIdxBin = (byte[])bin.Clone();
-            BinaryPrimitives.WriteUInt32LittleEndian(badIdxBin.AsSpan(idxOff + 8, 4), 99u);
-            byte[] badIdxGlb = PackGlb(json, badIdxBin);
-            Assert.Throws<InvalidDataException>(() => SionLod2GlbDecoder.DecodeBytes(badIdxGlb, "oob_index"));
-        }
-
-        [Fact]
         public async Task RcgaAndStreetAndKitStaging_BitIdenticalAndThreadSafeUnderConcurrency()
         {
             SionMapData sion = SionMapLoader.Load();
@@ -464,10 +311,10 @@ namespace RustToDust.Tests
             string normalBranch = mainSrc.Substring(normalBranchStart, normalBranchEnd - normalBranchStart);
             Assert.Single(Regex.Matches(normalBranch, @"_precip\.UpdateWeather\("));
 
-            // Verify WorldCityRenderer deleted GltfDocument LOD2 parsing path
+            // Verify WorldCityRenderer deleted all legacy LOD2 GLB paths
             string worldCitySrc = File.ReadAllText(Path.Combine(repoRoot, "client", "WorldCityRenderer.cs"));
-            Assert.DoesNotContain("LoadMergedLod2Glb", worldCitySrc, StringComparison.Ordinal);
-            Assert.DoesNotContain("CollectLod2Meshes", worldCitySrc, StringComparison.Ordinal);
+            Assert.DoesNotContain("SionLod2GlbDecoder", worldCitySrc, StringComparison.Ordinal);
+            Assert.DoesNotContain("_lod2Material", worldCitySrc, StringComparison.Ordinal);
             Assert.DoesNotContain("GltfDocument", worldCitySrc, StringComparison.Ordinal);
         }
 

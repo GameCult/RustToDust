@@ -14,7 +14,6 @@ uniform float dem_min_y = 0.0;
 uniform float dem_scale_span = 0.0;
 uniform float dem_grid_res = 6145.0;
 uniform float map_size = 3072.0;
-uniform bool is_lod2 = false;
 
 uniform sampler2D valere_albedo_tex : source_color, filter_linear_mipmap, repeat_enable;
 uniform sampler2D valere_normal_tex : hint_normal, filter_linear_mipmap, repeat_enable;

@@ -1824,7 +1824,7 @@ public partial class Main : Node3D
             var csFx = _atmosphere.ContactShadowsEffect;
             GD.Print(string.Format(
                 CultureInfo.InvariantCulture,
-                "TOUR_PERF id={0} q={1} pitch={2:F1} frameMs={3:F2} vpGpuMs={4:F2} vpCpuMs={5:F2} dc={6:F0} prims={7:F0} objs={8:F0} lod1={9} lod2={10} kit={11} culled={12} volTot={13:F3} clouds={14:F3} godrays={15:F3} volMarch={16:F3} volComp={17:F3} hcMs={18:F3} gcTot={19:F3} csMs={20:F3} cloudSize={21}x{22}",
+                "TOUR_PERF id={0} q={1} pitch={2:F1} frameMs={3:F2} vpGpuMs={4:F2} vpCpuMs={5:F2} dc={6:F0} prims={7:F0} objs={8:F0} rcga={9} kit={10} culled={11} volTot={12:F3} clouds={13:F3} godrays={14:F3} volMarch={15:F3} volComp={16:F3} hcMs={17:F3} gcTot={18:F3} csMs={19:F3} cloudSize={20}x{21}",
                 pose.Id,
                 _graphicsSettings.TerrainQuality,
                 pose.PitchDeg,
@@ -1835,7 +1835,6 @@ public partial class Main : Node3D
                 prims,
                 objs,
                 _worldCity.ActiveLod1TileCount,
-                _worldCity.ActiveLod2TileCount,
                 _worldCity.ActiveKitTileCount,
                 _worldCity.CulledTileCount,
                 volFx?.LastTotalGpuMs ?? 0.0,
@@ -5465,7 +5464,7 @@ public partial class Main : Node3D
         }
         if (_mapKind == ArenaMapKind.Sion)
         {
-            GD.Print($"SionMap: terrainTiles={_terrain.BakedTileCount} gpuScarSlots={_terrain.ActiveGpuScarSlots} ({_terrain.DebugBatchSummary}) bldgTiles={_worldCity.BuildingTileCount} lod1={_worldCity.ActiveLod1TileCount} lod2={_worldCity.ActiveLod2TileCount} culled={_worldCity.CulledTileCount} cityRebuilds={_worldCity.TileRebuilds} cityUploads={_worldCity.StagedUploadCount} cityMaxUploadMs={_worldCity.MaxSingleUploadMs:F2} streetUploads={_streets.StagedUploadCount} waterChunks={_sionWater.ChunkCount} waterTris={_sionWater.TriangleCount} waterWakes={_sionWater.ActiveWakeCount}");
+            GD.Print($"SionMap: terrainTiles={_terrain.BakedTileCount} gpuScarSlots={_terrain.ActiveGpuScarSlots} ({_terrain.DebugBatchSummary}) bldgTiles={_worldCity.BuildingTileCount} rcga={_worldCity.ActiveLod1TileCount} kit={_worldCity.ActiveKitTileCount} culled={_worldCity.CulledTileCount} cityRebuilds={_worldCity.TileRebuilds} cityUploads={_worldCity.StagedUploadCount} cityMaxUploadMs={_worldCity.MaxSingleUploadMs:F2} streetUploads={_streets.StagedUploadCount} waterChunks={_sionWater.ChunkCount} waterTris={_sionWater.TriangleCount} waterWakes={_sionWater.ActiveWakeCount}");
         }
         foreach (var kv in _arena.AssetCache.Vehicles)
         {

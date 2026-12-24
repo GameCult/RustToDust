@@ -136,7 +136,7 @@ CONSTRUCTIVE_FLAG_GROUND_ENTRY = 0x10
 CORNER_VERTEX_UNMAPPED_INTACT = 0xFFFE
 CORNER_VERTEX_OPEN = 0xFFFF
 MAX_TOTAL_ASSETS_BYTES = 320 * 1024 * 1024
-MAX_RCGA_AND_LOD2_BYTES = 160 * 1024 * 1024
+MAX_RCGA_BYTES = 160 * 1024 * 1024
 MAX_SINGLE_TILE_RCGA_BYTES = 2 * 1024 * 1024
 KIT_MIN_SPAN_U_M = 1.65
 KIT_MIN_SPAN_H_M = 1.85
@@ -9210,231 +9210,6 @@ def _lod2_coarse_palette(pal_id: int) -> int:
     return PAL_CREPIS_SAND
 
 
-def export_city_lod2_glb(
-    tx: int,
-    tz: int,
-    buildings: list[CgaBuildingResult],
-    out_path,
-    skip_bids: set[int] | None = None,
-) -> tuple[int, int]:
-    """
-    Export real-footprint + pitched-roof watertight LOD2 GLB on 16x16 grid.
-    Deduplicates vertices per closed solid component and records per-solid triangle counts
-    in primitive.extras['solidTriCounts'] for exact per-solid manifold/volume verification.
-    """
-    mat_solids: dict[int, list[tuple[np.ndarray, int]]] = defaultdict(list)
-    for b in buildings:
-        if skip_bids and b.building_id in skip_bids:
-            continue
-        b_packed_rgb = int(getattr(b, "packed_roof_rgb555", 0)) & 0xFFFF
-        for solid_tris, mid in b.lod2_solids:
-            if len(solid_tris) > 0:
-                mat_solids[_lod2_coarse_palette(int(mid))].append((solid_tris, b_packed_rgb))
-
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    blob = bytearray()
-    buffer_views = []
-    accessors = []
-    materials = []
-    primitives = []
-    total_tris = 0
-
-    for pal_id, solid_list in sorted(mat_solids.items()):
-        part_verts: list[np.ndarray] = []
-        part_norms: list[np.ndarray] = []
-        part_uv2s: list[np.ndarray] = []
-        part_indices: list[np.ndarray] = []
-        solid_tri_counts: list[int] = []
-        vert_offset = 0
-        seen_f32: set[bytes] = set()
-        seen_q64: set[bytes] = set()
-        seen_q32: set[bytes] = set()
-
-        def _collect_pos_keys(tris_f32: np.ndarray) -> tuple[set[bytes], set[bytes], set[bytes], bool]:
-            pts_f = tris_f32.reshape(-1, 3)
-            f32_keys = {bytes(k.tobytes()) for k in np.unique(pts_f.view(np.dtype((np.void, 12))))}
-            q64_arr = np.round(tris_f32.astype(np.float64) * 1000.0).astype(np.int64)
-            q32_arr = np.round(tris_f32 * 1000.0).astype(np.int64)
-            cr_q64 = np.cross(q64_arr[:, 1] - q64_arr[:, 0], q64_arr[:, 2] - q64_arr[:, 0])
-            cr_q32 = np.cross(q32_arr[:, 1] - q32_arr[:, 0], q32_arr[:, 2] - q32_arr[:, 0])
-            non_deg = bool(np.all(np.any(cr_q64 != 0, axis=1)) and np.all(np.any(cr_q32 != 0, axis=1)))
-            if non_deg:
-                q_idx = np.arange(len(tris_f32) * 3, dtype=np.int64)
-                o32, nm32, d32 = check_mesh_watertight(q32_arr.reshape(-1, 3), q_idx)
-                o64, nm64, d64 = check_mesh_watertight(q64_arr.reshape(-1, 3), q_idx)
-                non_deg = (o32 == 0 and nm32 == 0 and d32 == 0 and o64 == 0 and nm64 == 0 and d64 == 0)
-            q64_keys = {bytes(k.tobytes()) for k in np.unique(q64_arr.reshape(-1, 3).view(np.dtype((np.void, 24))))}
-            q32_keys = {bytes(k.tobytes()) for k in np.unique(q32_arr.reshape(-1, 3).view(np.dtype((np.void, 24))))}
-            return f32_keys, q64_keys, q32_keys, non_deg
-
-        for solid, b_packed_rgb in solid_list:
-            tris = np.asarray(solid, dtype=np.float32)
-            f32_keys, q64_keys, q32_keys, non_deg = _collect_pos_keys(tris)
-            if not non_deg:
-                # Fallback to clean closed box hull of this solid if sliver collapsed at 1mm
-                bmin = tris.reshape(-1, 3).min(axis=0).astype(np.float64)
-                bmax = np.maximum(bmin + 0.08, tris.reshape(-1, 3).max(axis=0).astype(np.float64))
-                box_t, _, _, _ = make_box_prism(
-                    bmin, np.array([1.0, 0.0, 0.0]), np.array([0.0, 0.0, -1.0]), np.array([0.0, 1.0, 0.0]),
-                    0.0, float(bmax[0] - bmin[0]), -float(bmax[2] - bmin[2]), 0.0, 0.0, float(bmax[1] - bmin[1]),
-                    pal_id, pal_id, pal_id,
-                )
-                tris = box_t.astype(np.float32)
-                f32_keys, q64_keys, q32_keys, _ = _collect_pos_keys(tris)
-
-            # Avoid identical exact float32 OR 1mm quantized vertex positions across distinct solids in the same primitive
-            # so whole-primitive position-welded manifold checks report 0 non-manifold edges.
-            if (f32_keys & seen_f32) or (q64_keys & seen_q64) or (q32_keys & seen_q32):
-                pts_s = tris.reshape(-1, 3).astype(np.float64)
-                centroid_s = pts_s.mean(axis=0)
-                span_s = np.maximum(0.05, pts_s.max(axis=0) - pts_s.min(axis=0))
-                shrink = np.minimum(0.025, 0.005 / span_s)
-                base_tris = tris.astype(np.float64)
-                resolved = False
-                for attempt in range(1, 32):
-                    if attempt <= 3:
-                        sc = 1.0 - shrink * attempt
-                        cand = centroid_s[None, None, :] + (base_tris - centroid_s[None, None, :]) * sc[None, None, :]
-                    else:
-                        step = attempt - 3
-                        nudge = np.array([0.0023 * step, 0.0019 * ((step * 3) % 11 + 1), 0.0029 * ((step * 5) % 13 + 1)], dtype=np.float64)
-                        cand = base_tris + nudge[None, None, :]
-                    cand_f32 = cand.astype(np.float32)
-                    cf32, cq64, cq32, c_non_deg = _collect_pos_keys(cand_f32)
-                    if c_non_deg and not ((cf32 & seen_f32) or (cq64 & seen_q64) or (cq32 & seen_q32)):
-                        tris = cand_f32
-                        f32_keys, q64_keys, q32_keys = cf32, cq64, cq32
-                        resolved = True
-                        break
-                if not resolved:
-                    raise RuntimeError(f"Failed to separate colliding LOD2 solid vertices in {out_path.name} pal={pal_id}")
-            seen_f32.update(f32_keys)
-            seen_q64.update(q64_keys)
-            seen_q32.update(q32_keys)
-
-            e1 = tris[:, 1] - tris[:, 0]
-            e2 = tris[:, 2] - tris[:, 0]
-            cross = np.cross(e1, e2)
-            nlen = np.maximum(1e-9, np.linalg.norm(cross, axis=1))
-            n_face = (cross / nlen[:, None]).astype(np.float32)
-            total_tris += len(tris)
-            solid_tri_counts.append(int(len(tris)))
-
-            raw_verts = tris.reshape(-1, 3)
-            raw_norms = np.repeat(n_face, 3, axis=0)
-            # Deduplicate by exact float32 bit position + quantized normal so sub-millimeter
-            # vertices can never snap on one face while remaining distinct on an adjacent face.
-            q_pos = np.ascontiguousarray(raw_verts, dtype="<f4").view(np.int32).astype(np.int64)
-            q_nrm = np.round(raw_norms * 120.0).astype(np.int64)
-            keys = np.ascontiguousarray(np.hstack([q_pos, q_nrm])).view(np.dtype((np.void, 6 * 8))).ravel()
-            _, uniq_idx, inv_idx = np.unique(keys, return_index=True, return_inverse=True)
-            s_verts = np.ascontiguousarray(raw_verts[uniq_idx], dtype="<f4")
-            s_norms = np.ascontiguousarray(raw_norms[uniq_idx], dtype="<f4")
-            has_ortho = 1 if (b_packed_rgb & 0x8000) != 0 else 0
-            r5 = (b_packed_rgb >> 10) & 0x1F
-            g5 = (b_packed_rgb >> 5) & 0x1F
-            b5 = b_packed_rgb & 0x1F
-            u2x_u16 = int(round((((r5 << 5) | g5) / 1023.0) * 65535.0))
-            u2y_u16 = int(round((((b5 << 1) | has_ortho) / 63.0) * 65535.0))
-            s_uv2 = np.empty((len(s_verts), 2), dtype="<u2")
-            s_uv2[:, 0] = u2x_u16
-            s_uv2[:, 1] = u2y_u16
-            s_indices = (inv_idx + vert_offset).astype(np.uint32)
-            vert_offset += len(s_verts)
-            part_verts.append(s_verts)
-            part_norms.append(s_norms)
-            part_uv2s.append(s_uv2)
-            part_indices.append(s_indices)
-
-        if not part_verts:
-            continue
-
-        verts = np.concatenate(part_verts, axis=0)
-        norms = np.concatenate(part_norms, axis=0)
-        uv2s = np.concatenate(part_uv2s, axis=0)
-        all_idx = np.concatenate(part_indices, axis=0)
-        if len(verts) < 65535:
-            indices = all_idx.astype("<u2")
-            idx_comp_type = pygltflib.UNSIGNED_SHORT
-            idx_elem_bytes = 2
-        else:
-            indices = all_idx.astype("<u4")
-            idx_comp_type = pygltflib.UNSIGNED_INT
-            idx_elem_bytes = 4
-
-        while len(blob) % 4 != 0:
-            blob.append(0)
-        pos_off = len(blob)
-        blob.extend(verts.tobytes())
-        pos_bv = len(buffer_views)
-        buffer_views.append(pygltflib.BufferView(buffer=0, byteOffset=pos_off, byteLength=len(verts) * 12, target=pygltflib.ARRAY_BUFFER))
-        pos_acc = len(accessors)
-        accessors.append(pygltflib.Accessor(
-            bufferView=pos_bv, componentType=pygltflib.FLOAT, count=len(verts),
-            type=pygltflib.VEC3, min=verts.min(axis=0).tolist(), max=verts.max(axis=0).tolist(),
-        ))
-
-        nrm_off = len(blob)
-        blob.extend(norms.tobytes())
-        nrm_bv = len(buffer_views)
-        buffer_views.append(pygltflib.BufferView(buffer=0, byteOffset=nrm_off, byteLength=len(norms) * 12, target=pygltflib.ARRAY_BUFFER))
-        nrm_acc = len(accessors)
-        accessors.append(pygltflib.Accessor(
-            bufferView=nrm_bv, componentType=pygltflib.FLOAT, count=len(norms), type=pygltflib.VEC3,
-        ))
-
-        while len(blob) % 4 != 0:
-            blob.append(0)
-        uv2_off = len(blob)
-        blob.extend(uv2s.tobytes())
-        uv2_bv = len(buffer_views)
-        buffer_views.append(pygltflib.BufferView(buffer=0, byteOffset=uv2_off, byteLength=len(uv2s) * 4, target=pygltflib.ARRAY_BUFFER))
-        uv2_acc = len(accessors)
-        accessors.append(pygltflib.Accessor(
-            bufferView=uv2_bv, componentType=pygltflib.UNSIGNED_SHORT, count=len(uv2s), type=pygltflib.VEC2, normalized=True,
-        ))
-
-        while len(blob) % 4 != 0:
-            blob.append(0)
-        idx_off = len(blob)
-        blob.extend(indices.tobytes())
-        idx_bv = len(buffer_views)
-        buffer_views.append(pygltflib.BufferView(buffer=0, byteOffset=idx_off, byteLength=len(indices) * idx_elem_bytes, target=pygltflib.ELEMENT_ARRAY_BUFFER))
-        idx_acc = len(accessors)
-        accessors.append(pygltflib.Accessor(
-            bufferView=idx_bv, componentType=idx_comp_type, count=len(indices), type=pygltflib.SCALAR,
-        ))
-
-        mat_name, col, met, rough = PALETTE_PBR_SPECS.get(pal_id, PALETTE_PBR_SPECS[PAL_CREPIS_SAND])
-        m_id = len(materials)
-        materials.append(pygltflib.Material(
-            name=mat_name,
-            pbrMetallicRoughness=pygltflib.PbrMetallicRoughness(
-                baseColorFactor=list(col), metallicFactor=met, roughnessFactor=rough,
-            ),
-        ))
-        primitives.append(pygltflib.Primitive(
-            attributes=pygltflib.Attributes(POSITION=pos_acc, NORMAL=nrm_acc, TEXCOORD_1=uv2_acc),
-            indices=idx_acc, material=m_id,
-            extras={"solidTriCountsB64": base64.b64encode(zlib.compress(np.asarray(solid_tri_counts, dtype="<u4").tobytes(), level=9)).decode("ascii")},
-        ))
-
-    gltf = pygltflib.GLTF2(
-        asset=pygltflib.Asset(version="2.0", generator="RustToDust Sion CGA LOD2"),
-        scene=0,
-        scenes=[pygltflib.Scene(nodes=[0])],
-        nodes=[pygltflib.Node(mesh=0, name=f"Sion_CityLOD2_{tx}_{tz}")],
-        meshes=[pygltflib.Mesh(name=f"Sion_CityLOD2_{tx}_{tz}", primitives=primitives)],
-        materials=materials,
-        buffers=[pygltflib.Buffer(byteLength=len(blob))],
-        bufferViews=buffer_views,
-        accessors=accessors,
-    )
-    gltf.set_binary_blob(bytes(blob))
-    gltf.save_binary(str(out_path))
-    return total_tris, out_path.stat().st_size
-
-
 def export_buildings_cga_bin(
     buildings: list[CgaBuildingResult],
     rcga_tile_hashes: list[bytes],
@@ -9736,17 +9511,17 @@ def _count_acute_wall_needles(poly: Polygon | MultiPolygon) -> int:
 
 def verify_rcga_outputs(sion_dir, raw_max_y_by_bid: dict[int, float] | None = None) -> dict[str, int | float | str]:
     """
-    Mechanically verify ALL buildings in buildings_cga.bin + tiles/city_*.rcga + tiles/city_lod2_*.glb:
+    Mechanically verify ALL buildings in buildings_cga.bin + tiles/city_*.rcga:
       - SHA-256 integrity of buildings_cga.bin body
-      - open_boundary_edges == 0, non_manifold_edges == 0, degenerate_tris == 0 (RCGA & LOD2 GLB)
-      - LOD2 GLB outward signed_volume > 0 per component
+      - open_boundary_edges == 0, non_manifold_edges == 0, degenerate_tris == 0 (RCGA)
       - support_dag_cycles == 0 & 100% ground reachability
       - grounding: plinth.bmin.y <= min_terrain_under_plinth - 3.90m (0 floating plinths)
       - FloorSlab non-overhang: every FloorSlab XZ lies strictly inside Zone 0 Plinth footprint
       - tx, tz match final building bounds midpoint
       - single city_*.rcga tile <= 2 MiB
-      - combined city_*.rcga + city_lod2_*.glb <= 128 MiB
-      - total assets/maps/sion <= 256 MiB
+      - total city_*.rcga <= 160 MiB
+      - total assets/maps/sion <= 320 MiB
+      - 0 obsolete city_lod2_*.glb files
     """
     if raw_max_y_by_bid is None:
         meta_path = sion_dir / "metadata.json"
@@ -9911,17 +9686,11 @@ def verify_rcga_outputs(sion_dir, raw_max_y_by_bid: dict[int, float] | None = No
     # Verify every RCGA tile mesh slice + Grounding + FloorSlab non-overhang
     tiles_dir = sion_dir / "tiles"
     rcga_files = sorted(tiles_dir.glob("city_[0-9]*_[0-9]*.rcga"))
-    lod2_files = sorted(tiles_dir.glob("city_lod2_*_*.glb"))
+    stale_lod2_files = sorted(tiles_dir.glob("city_lod2_*_*.glb"))
 
     open_edges_total = 0
     non_manifold_total = 0
     degenerate_total = 0
-    lod2_open_total = 0
-    lod2_non_manifold_total = 0
-    lod2_deg_total = 0
-    lod2_inverted_solids = 0
-    lod2_acute_wall_needles = 0
-    lod2_macro_overhangs = 0
     grounding_violations = 0
     floorslab_overhangs = 0
     floorslab_outside_wallbay = 0
@@ -10116,114 +9885,7 @@ def verify_rcga_outputs(sion_dir, raw_max_y_by_bid: dict[int, float] | None = No
                 if max(roof_bmax_ys) > raw_max_y_by_bid[bid] + 0.75:
                     roof_overshoot_violations += 1
 
-    # Verify every city_lod2_*.glb primitive & connected solid component
-    lod2_roof_or_infra_mats = {
-        "roof_terracotta", "roof_lauzes", "roof_industrial",
-        "solar_panel", "cable_stay_steel",
-        "bridge_asphalt", "stadium_turf", "emissive_lamp",
-    }
-    lod2_macro_mats = {"concrete_slab", "galvanized_steel", "window_dark_glass", "solar_panel", "stone_trim", "sandstone_civic"}
-
-    for lpath in lod2_files:
-        gltf = pygltflib.GLTF2().load_binary(str(lpath))
-        blob = gltf.binary_blob()
-        tile_body_solids: list[tuple[Polygon | MultiPolygon, float, float]] = []
-        tile_macro_solids: list[tuple[np.ndarray, float, float, str]] = []
-        for mesh in gltf.meshes:
-            for prim in mesh.primitives:
-                mat_name = gltf.materials[prim.material].name if prim.material is not None else ""
-                pos_acc = gltf.accessors[prim.attributes.POSITION]
-                pos_bv = gltf.bufferViews[pos_acc.bufferView]
-                pos = np.frombuffer(
-                    blob, dtype="<f4", count=pos_acc.count * 3, offset=(pos_bv.byteOffset or 0) + (pos_acc.byteOffset or 0)
-                ).reshape(pos_acc.count, 3)
-
-                idx_acc = gltf.accessors[prim.indices]
-                idx_bv = gltf.bufferViews[idx_acc.bufferView]
-                idx_dtype = "<u2" if idx_acc.componentType == pygltflib.UNSIGNED_SHORT else "<u4"
-                idx = np.frombuffer(
-                    blob, dtype=idx_dtype, count=idx_acc.count, offset=(idx_bv.byteOffset or 0) + (idx_acc.byteOffset or 0)
-                ).astype(np.int64)
-
-                # Verify whole-primitive position-welded manifoldness across float32-exact, float64*1000, and float32*1000
-                all_q32 = np.round(pos * 1000.0).astype(np.int64)
-                p_o32, p_nm32, p_d32 = check_mesh_watertight(all_q32, idx)
-                all_q64 = np.round(pos.astype(np.float64) * 1000.0).astype(np.int64)
-                p_o64, p_nm64, p_d64 = check_mesh_watertight(all_q64, idx)
-                _, inv_f32 = np.unique(np.ascontiguousarray(pos, dtype="<f4").view(np.dtype((np.void, 12))).ravel(), return_inverse=True)
-                tri_f32 = inv_f32[idx.reshape(-1, 3)]
-                dir_f32: Counter[tuple[int, int]] = Counter()
-                undir_f32: Counter[tuple[int, int]] = Counter()
-                deg_f32 = 0
-                for a, b, c in tri_f32:
-                    if a == b or b == c or c == a:
-                        deg_f32 += 1
-                        continue
-                    for u, v in ((int(a), int(b)), (int(b), int(c)), (int(c), int(a))):
-                        dir_f32[(u, v)] += 1
-                        undir_f32[(min(u, v), max(u, v))] += 1
-                open_f32 = sum(1 for (u, v), cnt in dir_f32.items() if cnt == 1 and dir_f32.get((v, u), 0) == 0)
-                nm_f32 = sum(1 for cnt in dir_f32.values() if cnt > 1) + sum(1 for cnt in undir_f32.values() if cnt > 2)
-                lod2_open_total += p_o32 + p_o64 + open_f32
-                lod2_non_manifold_total += p_nm32 + p_nm64 + nm_f32
-                lod2_deg_total += p_d32 + p_d64 + deg_f32
-
-                # Verify each individual solid component via extras["solidTriCountsB64"] / ["solidTriCounts"]
-                tri_idx = idx.reshape(-1, 3)
-                extras_dict = prim.extras or {}
-                if "solidTriCountsB64" in extras_dict:
-                    solid_counts = np.frombuffer(zlib.decompress(base64.b64decode(extras_dict["solidTriCountsB64"])), dtype="<u4").tolist()
-                else:
-                    solid_counts = extras_dict.get("solidTriCounts") or [len(tri_idx)]
-                t_cursor = 0
-                for s_tris in solid_counts:
-                    sub_tri_idx = tri_idx[t_cursor : t_cursor + int(s_tris)]
-                    t_cursor += int(s_tris)
-                    used_v, local_inv = np.unique(sub_tri_idx.ravel(), return_inverse=True)
-                    sub_pos = pos[used_v]
-                    sub_qpos = np.round(sub_pos * 1000.0).astype(np.int64)
-                    lo, lnm, ld = check_mesh_watertight(sub_qpos, local_inv.astype(np.int64))
-                    lod2_open_total += lo
-                    lod2_non_manifold_total += lnm
-                    lod2_deg_total += ld
-                    ct = sub_pos[local_inv.reshape(-1, 3)].astype(np.float64)
-                    vol6 = float(np.sum(np.sum(ct[:, 0, :] * np.cross(ct[:, 1, :], ct[:, 2, :]), axis=1)))
-                    if vol6 <= 1e-4:
-                        lod2_inverted_solids += 1
-
-                    s_ymin = float(sub_pos[:, 1].min())
-                    s_ymax = float(sub_pos[:, 1].max())
-                    s_h = s_ymax - s_ymin
-                    if s_h >= 1.2:
-                        cr_s = np.cross(ct[:, 1] - ct[:, 0], ct[:, 2] - ct[:, 0])
-                        ny_s = cr_s[:, 1] / np.maximum(1e-9, np.linalg.norm(cr_s, axis=1))
-                        top_tris_2d = [Polygon(t2) for t2 in ct[ny_s > 0.95][:, :, [0, 2]]]
-                        top_tris_2d = [tp for tp in top_tris_2d if tp.is_valid and tp.area > 1e-4]
-                        if top_tris_2d:
-                            top_u = unary_union(top_tris_2d)
-                            if mat_name not in lod2_roof_or_infra_mats:
-                                lod2_acute_wall_needles += _count_acute_wall_needles(top_u)
-                            tile_body_solids.append((top_u, s_ymin, s_ymax))
-                    elif mat_name in lod2_macro_mats and 0.14 <= s_h <= 0.85:
-                        tile_macro_solids.append((sub_pos.astype(np.float64), s_ymin, s_ymax, mat_name))
-
-        # Verify every elevated flat-roof LOD2 macro solid sits strictly inside its supporting lod2_body solid
-        for m_pts, m_ymin, m_ymax, _m_mat in tile_macro_solids:
-            mx0, mz0 = float(m_pts[:, 0].min()), float(m_pts[:, 2].min())
-            mx1, mz1 = float(m_pts[:, 0].max()), float(m_pts[:, 2].max())
-            m_box = box(mx0, mz0, mx1, mz1)
-            matched_bodies = [
-                bp for bp, _by0, by1 in tile_body_solids
-                if abs(by1 - m_ymin) <= 0.30 and bp.intersects(m_box)
-            ]
-            if matched_bodies:
-                body_u = unary_union(matched_bodies).buffer(0.01, join_style="bevel")
-                if not bool(np.all(shapely.contains_xy(body_u, m_pts[:, 0], m_pts[:, 2]))):
-                    lod2_macro_overhangs += 1
-
     rcga_bytes = sum(p.stat().st_size for p in rcga_files)
-    lod2_bytes = sum(p.stat().st_size for p in lod2_files)
-    combined_bytes = rcga_bytes + lod2_bytes
     cga_bin_bytes = cga_bin.stat().st_size
     total_sion_bytes = sum(p.stat().st_size for p in sion_dir.rglob("*") if p.is_file())
 
@@ -10232,18 +9894,12 @@ def verify_rcga_outputs(sion_dir, raw_max_y_by_bid: dict[int, float] | None = No
         "verified_buildings": verified_buildings,
         "zones": total_zones,
         "rcga_tiles": len(rcga_files),
-        "lod2_tiles": len(lod2_files),
+        "stale_lod2_tiles": len(stale_lod2_files),
         "render_tris": total_render_tris,
         "col_tris": total_col_tris,
         "open_boundary_edges": open_edges_total,
         "non_manifold_edges": non_manifold_total,
         "degenerate_tris": degenerate_total,
-        "lod2_open_edges": lod2_open_total,
-        "lod2_non_manifold_edges": lod2_non_manifold_total,
-        "lod2_degenerate_tris": lod2_deg_total,
-        "lod2_inverted_solids": lod2_inverted_solids,
-        "lod2_acute_wall_needles": lod2_acute_wall_needles,
-        "lod2_macro_overhangs": lod2_macro_overhangs,
         "grounding_violations": grounding_violations,
         "floorslab_overhangs": floorslab_overhangs,
         "floorslab_outside_wallbay": floorslab_outside_wallbay,
@@ -10259,8 +9915,6 @@ def verify_rcga_outputs(sion_dir, raw_max_y_by_bid: dict[int, float] | None = No
         "support_dag_cycles": dag_cycles,
         "ground_unreachable": ground_unreachable,
         "rcga_bytes": rcga_bytes,
-        "lod2_bytes": lod2_bytes,
-        "combined_bytes": combined_bytes,
         "max_rcga_tile_bytes": max_rcga_tile_bytes,
         "cga_bin_bytes": cga_bin_bytes,
         "total_sion_bytes": total_sion_bytes,
@@ -10273,21 +9927,11 @@ def verify_rcga_outputs(sion_dir, raw_max_y_by_bid: dict[int, float] | None = No
 
     if verified_buildings != bldg_cnt:
         raise RuntimeError(f"Verified buildings mismatch: {verified_buildings} != {bldg_cnt}")
+    if stale_lod2_files:
+        raise RuntimeError(f"Obsolete city_lod2_*.glb files still present: {len(stale_lod2_files)}")
     if open_edges_total != 0 or non_manifold_total != 0 or degenerate_total != 0:
         raise RuntimeError(
             f"RCGA watertight audit FAILED: open={open_edges_total}, non_manifold={non_manifold_total}, deg={degenerate_total}"
-        )
-    if (
-        lod2_open_total != 0
-        or lod2_non_manifold_total != 0
-        or lod2_deg_total != 0
-        or lod2_inverted_solids != 0
-        or lod2_acute_wall_needles != 0
-        or lod2_macro_overhangs != 0
-    ):
-        raise RuntimeError(
-            f"LOD2 GLB audit FAILED: open={lod2_open_total}, nm={lod2_non_manifold_total}, deg={lod2_deg_total}, "
-            f"inv={lod2_inverted_solids}, acute_needles={lod2_acute_wall_needles}, macro_overhangs={lod2_macro_overhangs}"
         )
     if (
         grounding_violations != 0
@@ -10327,10 +9971,10 @@ def verify_rcga_outputs(sion_dir, raw_max_y_by_bid: dict[int, float] | None = No
             f"{len(oversized_rcga_tiles)} RCGA tile(s) exceed {MAX_SINGLE_TILE_RCGA_BYTES // (1024 * 1024)} MiB "
             f"streaming ceiling ({MAX_SINGLE_TILE_RCGA_BYTES:,} bytes): {sample}"
         )
-    if combined_bytes > MAX_RCGA_AND_LOD2_BYTES:
+    if rcga_bytes > MAX_RCGA_BYTES:
         raise RuntimeError(
-            f"Combined city_*.rcga + city_lod2_*.glb exceeds {MAX_RCGA_AND_LOD2_BYTES // (1024 * 1024)} MiB: "
-            f"{combined_bytes:,} bytes > {MAX_RCGA_AND_LOD2_BYTES:,}"
+            f"Total city_*.rcga exceeds {MAX_RCGA_BYTES // (1024 * 1024)} MiB: "
+            f"{rcga_bytes:,} bytes > {MAX_RCGA_BYTES:,}"
         )
     if total_sion_bytes > MAX_TOTAL_ASSETS_BYTES:
         raise RuntimeError(

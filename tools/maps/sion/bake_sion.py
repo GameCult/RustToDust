@@ -120,8 +120,8 @@ SKIRT_DEPTH_M = 4.0
 MAX_LOD1_TRIS = 275_000
 MAX_TILES_GLB_BYTES = 28_000_000
 MAX_SURFACE_PNG_BYTES = 14_000_000
-MAX_TOTAL_ASSETS_BYTES = 320 * 1024 * 1024  # 256 MiB (Hybrid RCGA + LOD2 + Brokkr kits)
-MAX_RCGA_AND_LOD2_BYTES = 160 * 1024 * 1024  # 128 MiB (Hybrid RCGA + LOD2)
+MAX_TOTAL_ASSETS_BYTES = 320 * 1024 * 1024  # 320 MiB (RCGA + Brokkr brickmaps)
+MAX_RCGA_BYTES = 160 * 1024 * 1024  # 160 MiB (RCGA tiles)
 MAX_SINGLE_TILE_RCGA_BYTES = 2 * 1024 * 1024  # 2 MiB/tile streaming ceiling
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -3921,7 +3921,7 @@ def bake_cga_city(
     Build watertight CGA zone decompositions for all buildings inside the 3km arena
     purely from `TLM_GEBAEUDE_FOOTPRINT` + `swissSURFACE3D` Class-6/1 LiDAR,
     sync landmark `replaces_cga_bids`, emit lockstep `buildings_manifest.json`,
-    export `tiles/city_<tx>_<tz>.rcga` + `tiles/city_lod2_<tx>_<tz>.glb` + `buildings_cga.bin`,
+    export `tiles/city_<tx>_<tz>.rcga` + `buildings_cga.bin`,
     and run automated watertightness & SupportMask DAG verification.
     """
     for stale in tiles_dir.glob("city_*.rcga"):
@@ -4184,8 +4184,8 @@ def bake_cga_city(
         f"{len(tile_buildings)}/{TILE_GRID*TILE_GRID} 192m tiles | microZones={dict(sorted(micro_counts.items()))}"
     )
 
-    # Sync landmark replaces_cga_bids BEFORE export_city_lod2_glb
-    replaced_landmark_bids = sync_replaced_landmark_bids(all_cga_buildings, out_dir)
+    # Sync landmark replaces_cga_bids
+    sync_replaced_landmark_bids(all_cga_buildings, out_dir)
 
     # Emit lockstep buildings_manifest.json directly from all_cga_buildings in exact 0..N-1 bIdx order
     arch_names = {
@@ -4237,16 +4237,12 @@ def bake_cga_city(
     cga_tile_entries: list[dict] = []
     for (tx, tz), bldgs in sorted(tile_buildings.items()):
         rcga_path = tiles_dir / f"city_{tx}_{tz}.rcga"
-        lod2_path = tiles_dir / f"city_lod2_{tx}_{tz}.glb"
         r_bytes, r_tris, c_tris = cga_builder.export_rcga_tile(tx, tz, bldgs, rcga_path)
         if r_bytes > MAX_SINGLE_TILE_RCGA_BYTES:
             raise RuntimeError(
                 f"RCGA tile city_{tx}_{tz}.rcga exceeds {MAX_SINGLE_TILE_RCGA_BYTES // (1024 * 1024)} MiB "
                 f"streaming ceiling: {r_bytes:,} bytes > {MAX_SINGLE_TILE_RCGA_BYTES:,}"
             )
-        l2_tris, l2_bytes = cga_builder.export_city_lod2_glb(
-            tx, tz, bldgs, lod2_path, skip_bids=replaced_landmark_bids or None
-        )
         rcga_hashes.append(hashlib.sha256(rcga_path.read_bytes()).digest())
 
         bmins = np.vstack([b.bounds_min for b in bldgs]).min(axis=0)
@@ -4257,13 +4253,10 @@ def bake_cga_city(
             "tx": tx,
             "tz": tz,
             "rcga": f"tiles/city_{tx}_{tz}.rcga",
-            "lod2": f"tiles/city_lod2_{tx}_{tz}.glb",
             "buildingCount": len(bldgs),
             "renderTris": int(r_tris),
             "colTris": int(c_tris),
             "rcgaBytes": int(r_bytes),
-            "lod2Tris": int(l2_tris),
-            "lod2Bytes": int(l2_bytes),
             "center": [round(tile_cx, 2), 0.0, round(tile_cz, 2)],
             "boundsMin": [round(float(v), 3) for v in bmins],
             "boundsMax": [round(float(v), 3) for v in bmaxs],
@@ -4280,9 +4273,8 @@ def bake_cga_city(
         f"open={audit['open_boundary_edges']}, nonManifold={audit['non_manifold_edges']}, "
         f"deg={audit['degenerate_tris']}, cycles={audit['support_dag_cycles']}, "
         f"unreachable={audit['ground_unreachable']}, "
-        f"rcga={audit['rcga_bytes']/1e6:.2f} MB, lod2={audit['lod2_bytes']/1e6:.2f} MB, "
-        f"maxTileRcga={audit['max_rcga_tile_bytes']/1048576:.2f} MiB (<= {MAX_SINGLE_TILE_RCGA_BYTES / 1048576:.1f} MiB), "
-        f"combined={audit['combined_bytes']/1048576:.2f} MiB (<= {MAX_RCGA_AND_LOD2_BYTES / 1048576:.0f} MiB)"
+        f"rcga={audit['rcga_bytes']/1e6:.2f} MB (<= {MAX_RCGA_BYTES / 1048576:.0f} MiB), "
+        f"maxTileRcga={audit['max_rcga_tile_bytes']/1048576:.2f} MiB (<= {MAX_SINGLE_TILE_RCGA_BYTES / 1048576:.1f} MiB)"
     )
     raw_roof_arr = np.array([raw_max_y_by_bid.get(i, np.nan) for i in range(len(all_cga_buildings))], dtype="<f4")
     raw_roof_b64 = base64.b64encode(zlib.compress(raw_roof_arr.tobytes(), level=9)).decode("ascii")
@@ -4303,8 +4295,8 @@ def main() -> None:
     parser.add_argument("--outer-only", action="store_true", help="Bake 49.152km outer DEM (heightmap_outer.u16z), terrain_outer_mask.png & outer* metadata fields only")
     parser.add_argument("--lidar-only", action="store_true", help="Mine swissSURFACE3D LiDAR into terrain_leadr_inner.u16z, terrain_veg_density.png & cached Cut 18b constraints")
     parser.add_argument("--lidar-force", action="store_true", help="Recompute cached per-tile LiDAR intermediates during --lidar-only")
-    parser.add_argument("--cga-only", action="store_true", help="Re-bake Cut 13b CGA city (buildings_cga.bin, city_*.rcga, city_lod2_*.glb) preserving existing DEM & legacy tiles")
-    parser.add_argument("--verify-rcga", action="store_true", help="Mechanically verify buildings_cga.bin + city_*.rcga + city_lod2_*.glb and exit")
+    parser.add_argument("--cga-only", action="store_true", help="Re-bake CGA city (buildings_cga.bin, city_*.rcga) preserving existing DEM & legacy tiles")
+    parser.add_argument("--verify-rcga", action="store_true", help="Mechanically verify buildings_cga.bin + city_*.rcga and exit")
     parser.add_argument("--skip-outer", action="store_true", help="Re-blend inner core into existing heightmap_outer.u16z without fetching alpine_4m STAC")
     parser.add_argument("--clean-legacy", action="store_true", help="Remove legacy lod1/lod2/col tiles (Cut 13c+)")
     args = parser.parse_args()

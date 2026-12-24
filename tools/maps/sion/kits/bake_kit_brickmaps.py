@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
 """
-Offline 2-level sparse 8^3 brickmap baker (.rbrk v1) for Sion Brokkr architectural kit GLBs.
+Offline 2-level sparse 8^3 + horizon prefiltered brickmap baker (.rbrk v2) for Sion Brokkr architectural kit GLBs.
 
 Pure Python + NumPy (reads .glb directly, zero Blender overhead).
 Voxelizes each kit piece at 2 cm resolution (0.02 m) with conservative closest-point-on-triangle
 coverage (radius = 0.5 * sqrt(3) * voxel_size) so thin shutters, mullions, and ironwork never
 pinhole, interpolates smooth vertex normals and COLOR_0.b AO, Cigolle-2014 octahedral-encodes
-normals into uint8[2], packs occupied 8^3 bricks into a power-of-2 3D brick pool, builds
-mip 0 (8^3) -> mip 1 (4^3) -> mip 2 (2^3), and writes ZLib-compressed .rbrk alongside each .glb.
+normals into uint8[2], packs occupied 8^3 bricks into a power-of-2 3D brick pool (mip 0/1/2:
+2/4/8 cm), builds 16 cm coarse_vox_tex (mip 2 -> 1^3) plus 3 full-mip-chain linearly-filterable
+prefiltered coarse 3D textures (normals+occ, semantic weights+AO, fixed PBR RGB+rough) down to
+1x1x1 for horizon rendering, and writes ZLib-compressed .rbrk v2 alongside each .glb.
 """
 
 from __future__ import annotations
@@ -24,9 +26,53 @@ from typing import Dict, List, Tuple
 import numpy as np
 
 RBRK_MAGIC = b"RBRK"
-RBRK_VERSION = 1
+RBRK_VERSION = 2
 HEADER_STRUCT = struct.Struct("<4sI3f3ff3H3HIII2H")
 assert HEADER_STRUCT.size == 64
+
+# Exact linear RGB + roughness table matching get_palette_pbr() in client/sion_building_common.gdshaderinc:71-102.
+PALETTE_PBR_RGB = np.array(
+    [
+        [0.0516, 0.0433, 0.0358],  # 0
+        [0.1332, 0.1056, 0.0760],  # 1
+        [0.5954, 0.3876, 0.1812],  # 2
+        [0.7361, 0.6462, 0.5310],  # 3
+        [0.4250, 0.1620, 0.0920],  # 4
+        [0.3132, 0.3746, 0.2793],  # 5
+        [0.6637, 0.5310, 0.3250],  # 6
+        [0.3746, 0.3494, 0.3132],  # 7
+        [0.1812, 0.1812, 0.1899],  # 8
+        [0.1899, 0.2082, 0.2373],  # 9
+        [0.2684, 0.2273, 0.1726],  # 10
+        [0.0120, 0.0190, 0.0300],  # 11
+        [0.0078, 0.0474, 0.0132],  # 12
+        [0.2578, 0.0112, 0.0078],  # 13
+        [0.0561, 0.0230, 0.0078],  # 14
+        [0.1650, 0.0440, 0.0200],  # 15
+        [0.0433, 0.0561, 0.0707],  # 16
+        [0.0820, 0.0880, 0.0960],  # 17
+        [0.5468, 0.5004, 0.4281],  # 18
+        [0.0395, 0.0300, 0.0242],  # 19
+        [0.2961, 0.3304, 0.3813],  # 20
+        [0.5500, 0.6200, 0.7000],  # 21
+        [0.0242, 0.1470, 0.0176],  # 22
+        [0.5395, 0.5711, 0.6038],  # 23
+        [0.0369, 0.0395, 0.0467],  # 24
+        [0.1620, 0.1329, 0.0953],  # 25
+        [0.4233, 0.3050, 0.1779],  # 26
+        [0.9131, 0.5395, 0.0176],  # 27
+        [0.0150, 0.0250, 0.0550],  # 28
+    ],
+    dtype=np.float64,
+)
+PALETTE_PBR_ROUGH = np.array(
+    [
+        0.92, 0.90, 0.87, 0.85, 0.86, 0.86, 0.86, 0.88, 0.87, 0.50,
+        0.86, 0.07, 0.62, 0.62, 0.66, 0.78, 0.74, 0.86, 0.90, 0.95,
+        0.42, 0.18, 0.88, 0.44, 0.82, 0.92, 0.82, 0.52, 0.22,
+    ],
+    dtype=np.float64,
+)
 
 GLB_MAGIC = 0x46546C67
 GLB_VERSION = 2
@@ -464,6 +510,213 @@ def downsample_bricks_2x2x2(bricks: np.ndarray) -> np.ndarray:
     return out.reshape(n, hs, hs, hs, 4)
 
 
+def dilate_coarse_normals_and_ao(
+    nrm: np.ndarray,
+    ao: np.ndarray,
+    valid_mask: np.ndarray,
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Flood-fill nearest occupied unit normals and AO into empty coarse cells (6-connected)."""
+    filled = valid_mask.copy()
+    out_nrm = nrm.copy()
+    out_ao = ao.copy()
+    if np.all(filled) or not np.any(filled):
+        if not np.any(filled):
+            out_nrm[...] = np.array([0.0, 0.0, 1.0], dtype=np.float64)
+            out_ao[...] = 0.85
+        return out_nrm, out_ao
+
+    d, h, w = filled.shape
+    while not np.all(filled):
+        acc_n = np.zeros_like(out_nrm)
+        acc_ao = np.zeros_like(out_ao)
+        cnt = np.zeros((d, h, w), dtype=np.int32)
+
+        if d > 1:
+            m = filled[:-1, :, :]
+            acc_n[1:, :, :] += np.where(m[..., None], out_nrm[:-1, :, :], 0.0)
+            acc_ao[1:, :, :] += np.where(m, out_ao[:-1, :, :], 0.0)
+            cnt[1:, :, :] += m
+            m = filled[1:, :, :]
+            acc_n[:-1, :, :] += np.where(m[..., None], out_nrm[1:, :, :], 0.0)
+            acc_ao[:-1, :, :] += np.where(m, out_ao[1:, :, :], 0.0)
+            cnt[:-1, :, :] += m
+        if h > 1:
+            m = filled[:, :-1, :]
+            acc_n[:, 1:, :] += np.where(m[..., None], out_nrm[:, :-1, :], 0.0)
+            acc_ao[:, 1:, :] += np.where(m, out_ao[:, :-1, :], 0.0)
+            cnt[:, 1:, :] += m
+            m = filled[:, 1:, :]
+            acc_n[:, :-1, :] += np.where(m[..., None], out_nrm[:, 1:, :], 0.0)
+            acc_ao[:, :-1, :] += np.where(m, out_ao[:, 1:, :], 0.0)
+            cnt[:, :-1, :] += m
+        if w > 1:
+            m = filled[:, :, :-1]
+            acc_n[:, :, 1:] += np.where(m[..., None], out_nrm[:, :, :-1], 0.0)
+            acc_ao[:, :, 1:] += np.where(m, out_ao[:, :, :-1], 0.0)
+            cnt[:, :, 1:] += m
+            m = filled[:, :, 1:]
+            acc_n[:, :, :-1] += np.where(m[..., None], out_nrm[:, :, 1:], 0.0)
+            acc_ao[:, :, :-1] += np.where(m, out_ao[:, :, 1:], 0.0)
+            cnt[:, :, :-1] += m
+
+        newly = (~filled) & (cnt > 0)
+        if not np.any(newly):
+            break
+
+        n_new = acc_n[newly]
+        n_len = np.linalg.norm(n_new, axis=-1, keepdims=True)
+        n_new = np.where(n_len > 1e-6, n_new / np.maximum(n_len, 1e-6), np.array([0.0, 0.0, 1.0]))
+        out_nrm[newly] = n_new
+        out_ao[newly] = acc_ao[newly] / cnt[newly]
+        filled[newly] = True
+
+    return out_nrm, out_ao
+
+
+def _axis_buckets(size: int) -> List[slice]:
+    """Partition an axis of length `size` into `max(1, size // 2)` contiguous slices (last bucket absorbs odd tail)."""
+    if size <= 1:
+        return [slice(0, 1)]
+    new_size = size // 2
+    buckets = [slice(2 * i, 2 * i + 2) for i in range(new_size - 1)]
+    buckets.append(slice(2 * (new_size - 1), size))
+    return buckets
+
+
+def build_prefiltered_coarse_mips(
+    bricks_all: np.ndarray,
+) -> Tuple[List[np.ndarray], List[np.ndarray], List[np.ndarray]]:
+    """
+    Build full mip chains (mip 0 down to 1x1x1) for the 3 linearly-filterable prefiltered coarse 3D textures:
+      - nrm_mips:     (nx*0.5+0.5, ny*0.5+0.5, nz*0.5+0.5, occ)
+      - weights_mips: (w_wall, w_shutter, w_awning, mean_ao)
+      - fixed_mips:   (fixed_r, fixed_g, fixed_b, fixed_rough)
+    """
+    cz_d, cy_d, cx_d = bricks_all.shape[:3]
+    flat = bricks_all.reshape(cz_d, cy_d, cx_d, 512, 4)
+    mats = flat[..., 3]  # (cz, cy, cx, 512)
+    occ_mask = mats != PAL_EMPTY
+    occ_counts = np.sum(occ_mask, axis=-1)  # (cz, cy, cx)
+    has_occ = occ_counts > 0
+
+    # Projected cross-sectional coverage of a 16cm (8x8x8) cell: a full 8x8 wall sheet = 1.0.
+    occ_f = np.minimum(1.0, occ_counts.astype(np.float64) / 64.0)
+
+    nrm_f = np.zeros((cz_d, cy_d, cx_d, 3), dtype=np.float64)
+    ao_f = np.full((cz_d, cy_d, cx_d), 0.85, dtype=np.float64)
+    w_sem_f = np.zeros((cz_d, cy_d, cx_d, 3), dtype=np.float64)  # wall, shutter, awning (occ-premultiplied)
+    fixed_f = np.zeros((cz_d, cy_d, cx_d, 4), dtype=np.float64)  # r, g, b, rough (occ-premultiplied)
+
+    if np.any(has_occ):
+        occ_cells = flat[has_occ]  # (M, 512, 4)
+        occ_m = occ_mask[has_occ]  # (M, 512)
+        occ_cnt = occ_counts[has_occ].astype(np.float64)  # (M,)
+        occ_val = occ_f[has_occ]  # (M,)
+        occ_mats = occ_cells[..., 3]  # (M, 512)
+
+        # Mean AO over occupied voxels
+        ao_sum = np.sum(np.where(occ_m, occ_cells[..., 2].astype(np.float64) / 255.0, 0.0), axis=1)
+        ao_f[has_occ] = np.clip(ao_sum / occ_cnt, 0.25, 1.0)
+
+        # Vector-averaged Cartesian unit normal over occupied voxels
+        dec_n = oct_decode(occ_cells[..., :2]) * occ_m[..., None]  # (M, 512, 3)
+        sum_n = np.sum(dec_n, axis=1)
+        n_len = np.linalg.norm(sum_n, axis=1, keepdims=True)
+        first_idx = np.argmax(occ_m, axis=1)
+        fallback_n = dec_n[np.arange(len(occ_cells)), first_idx]
+        avg_n = np.where(n_len > 1e-6, sum_n / np.maximum(n_len, 1e-6), fallback_n)
+        nrm_f[has_occ] = avg_n
+
+        # Semantic slot fractions (occupancy-premultiplied)
+        f_wall = np.sum(occ_m & (occ_mats == 31), axis=1) / occ_cnt
+        f_shutter = np.sum(occ_m & (occ_mats == 30), axis=1) / occ_cnt
+        f_awning = np.sum(occ_m & (occ_mats == 29), axis=1) / occ_cnt
+        w_sem_f[has_occ, 0] = occ_val * f_wall
+        w_sem_f[has_occ, 1] = occ_val * f_shutter
+        w_sem_f[has_occ, 2] = occ_val * f_awning
+
+        # Fixed materials (0..28): occupancy-premultiplied linear RGB + roughness
+        is_fixed = occ_m & (occ_mats <= 28)
+        safe_mats = np.where(is_fixed, np.minimum(occ_mats, 28), 0)
+        vox_rgb = PALETTE_PBR_RGB[safe_mats] * is_fixed[..., None]  # (M, 512, 3)
+        vox_rough = PALETTE_PBR_ROUGH[safe_mats] * is_fixed  # (M, 512)
+        fixed_f[has_occ, :3] = (np.sum(vox_rgb, axis=1) / occ_cnt[:, None]) * occ_val[:, None]
+        fixed_f[has_occ, 3] = (np.sum(vox_rough, axis=1) / occ_cnt) * occ_val
+
+    nrm_f, ao_f = dilate_coarse_normals_and_ao(nrm_f, ao_f, has_occ)
+
+    def pack_level(
+        n_arr: np.ndarray,
+        o_arr: np.ndarray,
+        w_arr: np.ndarray,
+        a_arr: np.ndarray,
+        fx_arr: np.ndarray,
+    ) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+        nrm_u8 = np.empty(o_arr.shape + (4,), dtype=np.uint8)
+        nrm_u8[..., :3] = np.clip(np.round((n_arr * 0.5 + 0.5) * 255.0), 0, 255).astype(np.uint8)
+        nrm_u8[..., 3] = np.clip(np.round(o_arr * 255.0), 0, 255).astype(np.uint8)
+
+        wt_u8 = np.empty(o_arr.shape + (4,), dtype=np.uint8)
+        wt_u8[..., :3] = np.clip(np.round(w_arr * 255.0), 0, 255).astype(np.uint8)
+        wt_u8[..., 3] = np.clip(np.round(a_arr * 255.0), 0, 255).astype(np.uint8)
+
+        fx_u8 = np.clip(np.round(fx_arr * 255.0), 0, 255).astype(np.uint8)
+        return nrm_u8, wt_u8, fx_u8
+
+    nrm_mips: List[np.ndarray] = []
+    weights_mips: List[np.ndarray] = []
+    fixed_mips: List[np.ndarray] = []
+
+    cur_nrm, cur_occ, cur_w, cur_ao, cur_fx = nrm_f, occ_f, w_sem_f, ao_f, fixed_f
+    n0, w0, fx0 = pack_level(cur_nrm, cur_occ, cur_w, cur_ao, cur_fx)
+    nrm_mips.append(n0)
+    weights_mips.append(w0)
+    fixed_mips.append(fx0)
+
+    while cur_occ.shape[0] > 1 or cur_occ.shape[1] > 1 or cur_occ.shape[2] > 1:
+        zb = _axis_buckets(cur_occ.shape[0])
+        yb = _axis_buckets(cur_occ.shape[1])
+        xb = _axis_buckets(cur_occ.shape[2])
+        nd, nh, nw = len(zb), len(yb), len(xb)
+
+        nxt_occ = np.zeros((nd, nh, nw), dtype=np.float64)
+        nxt_nrm = np.zeros((nd, nh, nw, 3), dtype=np.float64)
+        nxt_ao = np.full((nd, nh, nw), 0.85, dtype=np.float64)
+        nxt_w = np.zeros((nd, nh, nw, 3), dtype=np.float64)
+        nxt_fx = np.zeros((nd, nh, nw, 4), dtype=np.float64)
+        nxt_valid = np.zeros((nd, nh, nw), dtype=bool)
+
+        for iz, sz in enumerate(zb):
+            for iy, sy in enumerate(yb):
+                for ix, sx in enumerate(xb):
+                    sub_o = cur_occ[sz, sy, sx]
+                    mean_o = float(np.mean(sub_o))
+                    nxt_occ[iz, iy, ix] = mean_o
+                    nxt_w[iz, iy, ix] = np.mean(cur_w[sz, sy, sx], axis=(0, 1, 2))
+                    nxt_fx[iz, iy, ix] = np.mean(cur_fx[sz, sy, sx], axis=(0, 1, 2))
+                    sum_o = float(np.sum(sub_o))
+                    if sum_o > 1e-8:
+                        nxt_valid[iz, iy, ix] = True
+                        wn = np.sum(cur_nrm[sz, sy, sx] * sub_o[..., None], axis=(0, 1, 2))
+                        wn_len = float(np.linalg.norm(wn))
+                        if wn_len > 1e-6:
+                            nxt_nrm[iz, iy, ix] = wn / wn_len
+                        else:
+                            un = np.mean(cur_nrm[sz, sy, sx], axis=(0, 1, 2))
+                            un_len = float(np.linalg.norm(un))
+                            nxt_nrm[iz, iy, ix] = un / un_len if un_len > 1e-6 else np.array([0.0, 0.0, 1.0])
+                        nxt_ao[iz, iy, ix] = float(np.sum(cur_ao[sz, sy, sx] * sub_o)) / sum_o
+
+        nxt_nrm, nxt_ao = dilate_coarse_normals_and_ao(nxt_nrm, nxt_ao, nxt_valid)
+        cur_nrm, cur_occ, cur_w, cur_ao, cur_fx = nxt_nrm, nxt_occ, nxt_w, nxt_ao, nxt_fx
+        nm, wm, fxm = pack_level(cur_nrm, cur_occ, cur_w, cur_ao, cur_fx)
+        nrm_mips.append(nm)
+        weights_mips.append(wm)
+        fixed_mips.append(fxm)
+
+    return nrm_mips, weights_mips, fixed_mips
+
+
 def bake_glb_to_rbrk(glb_path: Path, rbrk_path: Path, voxel_size: float = 0.02) -> dict:
     tri_pos, tri_nrm, tri_ao, tri_mat = decode_glb_triangles(glb_path)
 
@@ -631,10 +884,14 @@ def bake_glb_to_rbrk(glb_path: Path, rbrk_path: Path, voxel_size: float = 0.02) 
     mip2 = np.zeros((pz * 2, py * 2, px * 2, 4), dtype=np.uint8)
     mip2[..., 3] = PAL_EMPTY
 
+    coarse_vox = np.zeros((cz_d, cy_d, cx_d, 4), dtype=np.uint8)
+    coarse_vox[..., 3] = PAL_EMPTY
+
     if occupied_brick_count > 0:
         occ_bricks_m0 = bricks_all[occ_coarse_mask]  # (N, 8, 8, 8, 4)
         occ_bricks_m1 = downsample_bricks_2x2x2(occ_bricks_m0)  # (N, 4, 4, 4, 4)
         occ_bricks_m2 = downsample_bricks_2x2x2(occ_bricks_m1)  # (N, 2, 2, 2, 4)
+        occ_bricks_m3 = downsample_bricks_2x2x2(occ_bricks_m2)  # (N, 1, 1, 1, 4)
 
         idxs = np.arange(occupied_brick_count, dtype=np.int32)
         bxs = (idxs % px).astype(np.uint8)
@@ -645,6 +902,7 @@ def bake_glb_to_rbrk(glb_path: Path, rbrk_path: Path, voxel_size: float = 0.02) 
         coarse_grid[occ_coords[:, 0], occ_coords[:, 1], occ_coords[:, 2], 1] = bys
         coarse_grid[occ_coords[:, 0], occ_coords[:, 1], occ_coords[:, 2], 2] = bzs
         coarse_grid[occ_coords[:, 0], occ_coords[:, 1], occ_coords[:, 2], 3] = 255
+        coarse_vox[occ_coords[:, 0], occ_coords[:, 1], occ_coords[:, 2]] = occ_bricks_m3[:, 0, 0, 0, :]
 
         for i in range(occupied_brick_count):
             bx, by, bz = int(bxs[i]), int(bys[i]), int(bzs[i])
@@ -652,11 +910,20 @@ def bake_glb_to_rbrk(glb_path: Path, rbrk_path: Path, voxel_size: float = 0.02) 
             mip1[bz * 4 : (bz + 1) * 4, by * 4 : (by + 1) * 4, bx * 4 : (bx + 1) * 4] = occ_bricks_m1[i]
             mip2[bz * 2 : (bz + 1) * 2, by * 2 : (by + 1) * 2, bx * 2 : (bx + 1) * 2] = occ_bricks_m2[i]
 
+    prefilt_nrm_mips, prefilt_weights_mips, prefilt_fixed_mips = build_prefiltered_coarse_mips(bricks_all)
+    prefilt_nrm_bytes = b"".join(np.ascontiguousarray(m).tobytes() for m in prefilt_nrm_mips)
+    prefilt_weights_bytes = b"".join(np.ascontiguousarray(m).tobytes() for m in prefilt_weights_mips)
+    prefilt_fixed_bytes = b"".join(np.ascontiguousarray(m).tobytes() for m in prefilt_fixed_mips)
+
     raw_payload = (
         np.ascontiguousarray(coarse_grid).tobytes()
         + np.ascontiguousarray(mip0).tobytes()
         + np.ascontiguousarray(mip1).tobytes()
         + np.ascontiguousarray(mip2).tobytes()
+        + np.ascontiguousarray(coarse_vox).tobytes()
+        + prefilt_nrm_bytes
+        + prefilt_weights_bytes
+        + prefilt_fixed_bytes
     )
     compressed_payload = zlib.compress(raw_payload, level=6)
 
@@ -687,7 +954,16 @@ def bake_glb_to_rbrk(glb_path: Path, rbrk_path: Path, voxel_size: float = 0.02) 
 
     total_coarse = cx_d * cy_d * cz_d
     occupancy_pct = 100.0 * occupied_brick_count / max(1, total_coarse)
-    vram_bytes = coarse_grid.nbytes + mip0.nbytes + mip1.nbytes + mip2.nbytes
+    vram_bytes = (
+        coarse_grid.nbytes
+        + mip0.nbytes
+        + mip1.nbytes
+        + mip2.nbytes
+        + coarse_vox.nbytes
+        + len(prefilt_nrm_bytes)
+        + len(prefilt_weights_bytes)
+        + len(prefilt_fixed_bytes)
+    )
     vram_mb = vram_bytes / (1024.0 * 1024.0)
     disk_kb = (len(header) + len(compressed_payload)) / 1024.0
     return {

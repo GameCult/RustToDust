@@ -1,14 +1,20 @@
 shader_type spatial;
-render_mode cull_disabled, depth_draw_opaque, depth_less;
+render_mode cull_front, depth_draw_opaque, depth_less;
 
-// Instanced Sion Brokkr 2-level sparse 8^3 brickmap DDA shader (Cut 51a).
-// Raycasts per-bay 12-triangle CW proxy AABBs via coarse 16 cm grid + mip-tiered 2/4/8 cm
-// brick pool, writes exact Reverse-Z DEPTH, decodes Cigolle-2014 octahedral smooth normals,
-// resolves semantic palette slots (31/30/29/civic) from INSTANCE_CUSTOM, and delegates
-// shading to res://sion_building_common.gdshaderinc (single PBR + weather authority).
+// Instanced Sion Brokkr 2-level sparse 8^3 + horizon prefiltered brickmap shader (cut-vg1).
+// Raycasts per-bay 12-triangle CW proxy AABBs (back-faces via cull_front to halve invocations
+// and eliminate front-vs-back self-z-fighting):
+//   - px_world < 0.12m (~0..130m):   2-level DDA (mip0 2cm / mip1 4cm / mip2 8cm)
+//   - px_world < 0.24m (~130..250m): 1-level coarse DDA on 16cm coarse_vox_tex
+//   - px_world >= 0.24m (~250..1550m): 2-tap front-to-back trilinear on full-mip prefiltered volumes
+// Writes exact Reverse-Z DEPTH and delegates near/mid shading to res://sion_building_common.gdshaderinc.
 
 uniform sampler3D coarse_grid_tex : filter_nearest, repeat_disable;
 uniform sampler3D brick_pool_tex : filter_nearest_mipmap, repeat_disable;
+uniform sampler3D coarse_vox_tex : filter_nearest, repeat_disable;
+uniform sampler3D coarse_prefilt_nrm_tex : filter_linear_mipmap, repeat_disable;
+uniform sampler3D coarse_prefilt_weights_tex : filter_linear_mipmap, repeat_disable;
+uniform sampler3D coarse_prefilt_fixed_tex : filter_linear_mipmap, repeat_disable;
 uniform vec3 brick_bounds_min = vec3(-1.26, -0.01, -0.46);
 uniform vec3 brick_bounds_max = vec3(1.30, 3.19, 0.18);
 uniform ivec3 coarse_dims = ivec3(16, 20, 4);
@@ -20,7 +26,6 @@ uniform float dem_min_y = 0.0;
 uniform float dem_scale_span = 0.0;
 uniform float dem_grid_res = 6145.0;
 uniform float map_size = 3072.0;
-uniform bool is_lod2 = false;
 
 uniform sampler2D valere_albedo_tex : source_color, filter_linear_mipmap, repeat_enable;
 uniform sampler2D valere_normal_tex : hint_normal, filter_linear_mipmap, repeat_enable;
@@ -128,15 +133,115 @@ void fragment() {
 		discard;
 	}
 
+	float coarse_size = voxel_size * 8.0;
 	int mip = 1;
+	bool use_coarse_dda = false;
+	bool use_horizon_prefilt = false;
+	float entry_px_world = 0.0;
 	if (!is_ortho) {
 		vec3 approx_local = ro + rd * t_start;
 		vec3 approx_world = v_model_x * approx_local.x + v_model_y * approx_local.y + v_model_z * approx_local.z + v_model_t;
 		float entry_dist = length(approx_world - CAMERA_POSITION_WORLD);
-		mip = (entry_dist < 32.0) ? 0 : ((entry_dist < 75.0) ? 1 : 2);
+		entry_px_world = entry_dist * (2.0 / max(1e-4, abs(PROJECTION_MATRIX[1][1]))) / max(1.0, VIEWPORT_SIZE.y);
+
+		if (entry_px_world >= 0.24) {
+			use_horizon_prefilt = true;
+		} else if (entry_px_world >= 0.12) {
+			use_coarse_dda = true;
+		} else if (entry_px_world < 0.03) {
+			mip = 0;
+		} else if (entry_px_world < 0.06) {
+			mip = 1;
+		} else {
+			mip = 2;
+		}
 	}
+
+	if (use_horizon_prefilt) {
+		// Horizon tier (~250..1550m): 2-tap front-to-back trilinear on full-mip prefiltered coarse volumes.
+		vec3 box_extent = max(brick_bounds_max - brick_bounds_min, vec3(0.01));
+		float t_tap0 = mix(t_start, t_far, 0.25);
+		float t_tap1 = mix(t_start, t_far, 0.65);
+		vec3 uvw0 = clamp((ro + rd * t_tap0 - brick_bounds_min) / box_extent, vec3(0.001), vec3(0.999));
+		vec3 uvw1 = clamp((ro + rd * t_tap1 - brick_bounds_min) / box_extent, vec3(0.001), vec3(0.999));
+		float lod = log2(max(1.0, entry_px_world / coarse_size));
+
+		vec4 n0 = textureLod(coarse_prefilt_nrm_tex, uvw0, lod);
+		vec4 w0 = textureLod(coarse_prefilt_weights_tex, uvw0, lod);
+		vec4 f0 = textureLod(coarse_prefilt_fixed_tex, uvw0, lod);
+
+		vec4 n1 = textureLod(coarse_prefilt_nrm_tex, uvw1, lod);
+		vec4 w1 = textureLod(coarse_prefilt_weights_tex, uvw1, lod);
+		vec4 f1 = textureLod(coarse_prefilt_fixed_tex, uvw1, lod);
+
+		float occ0 = n0.a;
+		float rem0 = 1.0 - occ0;
+		float occ1 = n1.a;
+		float w_tap1 = rem0 * occ1;
+		float occ_total = occ0 + w_tap1;
+		if (occ_total < 0.22) {
+			discard;
+		}
+
+		float inv_occ = 1.0 / max(occ_total, 1e-4);
+		float w_wall = w0.r + rem0 * w1.r;
+		float w_shutter = w0.g + rem0 * w1.g;
+		float w_awning = w0.b + rem0 * w1.b;
+		vec3 fixed_rgb = f0.rgb + rem0 * f1.rgb;
+		float fixed_rough = f0.a + rem0 * f1.a;
+		float mean_ao = clamp((occ0 * w0.a + w_tap1 * w1.a) * inv_occ, 0.15, 1.0);
+		vec3 nrm_sum = (occ0 * n0.rgb + w_tap1 * n1.rgb) * inv_occ;
+		float prefilt_hit_t = (occ0 * t_tap0 + w_tap1 * t_tap1) * inv_occ;
+
+		vec3 hit_local = ro + rd * prefilt_hit_t;
+		vec3 hit_world = v_model_x * hit_local.x + v_model_y * hit_local.y + v_model_z * hit_local.z + v_model_t;
+		vec4 clip_pos = PROJECTION_MATRIX * VIEW_MATRIX * vec4(hit_world, 1.0);
+		DEPTH = clip_pos.z / clip_pos.w;
+
+		vec3 pal_wall, pal_shutter, pal_awning;
+		float m_wall, r_wall, m_shutter, r_shutter, m_awning, r_awning;
+		get_palette_pbr(v_inst_pals.x, pal_wall, m_wall, r_wall);
+		get_palette_pbr(v_inst_pals.y, pal_shutter, m_shutter, r_shutter);
+		get_palette_pbr(v_inst_pals.z, pal_awning, m_awning, r_awning);
+
+		vec3 albedo = clamp((w_wall * pal_wall + w_shutter * pal_shutter + w_awning * pal_awning + fixed_rgb) * inv_occ, vec3(0.0), vec3(1.0));
+		float rough = clamp((w_wall * r_wall + w_shutter * r_shutter + w_awning * r_awning + fixed_rough) * inv_occ, 0.08, 0.96);
+		float metal = clamp((w_wall * m_wall + w_shutter * m_shutter + w_awning * m_awning) * inv_occ, 0.0, 0.85);
+
+		vec3 raw_n = nrm_sum * 2.0 - 1.0;
+		float raw_n_len = length(raw_n);
+		vec3 local_n = (raw_n_len > 1e-4) ? (raw_n / raw_n_len) : vec3(0.0, 0.0, 1.0);
+		vec3 inv_scale_sq = 1.0 / max(vec3(dot(v_model_x, v_model_x), dot(v_model_y, v_model_y), dot(v_model_z, v_model_z)), vec3(1e-6));
+		vec3 hit_world_normal = normalize(
+			v_model_x * (local_n.x * inv_scale_sq.x) +
+			v_model_y * (local_n.y * inv_scale_sq.y) +
+			v_model_z * (local_n.z * inv_scale_sq.z)
+		);
+
+		float punch_ao = pow(max(mean_ao, 0.0001), 1.60);
+		albedo *= mix(0.45, 1.02, punch_ao);
+		float surf_ao = clamp(mix(0.18, 1.0, punch_ao), 0.12, 1.0);
+
+		float terrain_y = hit_world.y - 6.0;
+		if (has_dem_tex > 0.5) {
+			float max_idx = dem_grid_res - 1.0;
+			vec2 dem_uv = ((hit_world.xz + map_size * 0.5) / map_size * max_idx + 0.5) / dem_grid_res;
+			terrain_y = dem_min_y + textureLod(base_dem_tex, clamp(dem_uv, vec2(0.0), vec2(1.0)), 0.0).r * dem_scale_span;
+		}
+
+		NORMAL = normalize((VIEW_MATRIX * vec4(hit_world_normal, 0.0)).xyz);
+		ALBEDO = albedo;
+		METALLIC = metal;
+		ROUGHNESS = rough;
+		SPECULAR = 0.45;
+		vec3 bounce_gi;
+		apply_sky_visibility_and_bounce(
+			hit_world, hit_world_normal, albedo, terrain_y,
+			surf_ao, 0.58,
+			AO, AO_LIGHT_AFFECT, bounce_gi);
+		EMISSION = bounce_gi;
+	} else {
 	int brick_dim = 8 >> mip;
-	float coarse_size = voxel_size * 8.0;
 	float fine_size = coarse_size / float(brick_dim);
 
 	float t_entry_sample = mix(t_start, t_far, 1e-4);
@@ -163,55 +268,68 @@ void fragment() {
 			break;
 		}
 		float t_c_next = min(t_far, min(min(t_max_c.x, t_max_c.y), t_max_c.z));
-		vec4 coarse_val = texelFetch(coarse_grid_tex, c_cell, 0);
-		if (coarse_val.a > 0.5 && t_c_next > t_c_cur) {
-			ivec3 brick_coord = ivec3(round(coarse_val.rgb * 255.0));
-			vec3 brick_bmin = brick_bounds_min + vec3(c_cell) * coarse_size;
-			float t_f_sample = mix(t_c_cur, t_c_next, 1e-4);
-			vec3 f_pos = (ro + rd * t_f_sample - brick_bmin) / fine_size;
-			ivec3 f_cell = clamp(ivec3(floor(f_pos)), ivec3(0), ivec3(brick_dim - 1));
-			vec3 next_bound_f = (vec3(f_cell) + step_pos_offset) * fine_size + brick_bmin;
-			vec3 t_max_f = max((next_bound_f - ro) * inv_rd, vec3(t_c_cur));
-
-			ivec3 pool_base = brick_coord * brick_dim;
-			float t_f_cur = t_c_cur;
-			for (int fs = 0; fs < max_fine_steps; fs++) {
-				if (any(lessThan(f_cell, ivec3(0))) || any(greaterThanEqual(f_cell, ivec3(brick_dim))) || t_f_cur >= t_c_next) {
-					break;
-				}
-				vec4 vox = texelFetch(brick_pool_tex, pool_base + f_cell, mip);
-				int mat_id = int(round(vox.a * 255.0));
-				if (mat_id <= 31) {
-					hit = true;
-					hit_t = t_f_cur;
-					hit_vox = vox;
-					hit_mat_id = mat_id;
-					break;
-				}
-				if (t_max_f.x < t_max_f.y) {
-					if (t_max_f.x < t_max_f.z) {
-						t_f_cur = t_max_f.x;
-						f_cell.x += step_dir.x;
-						t_max_f.x += t_delta_f.x;
-					} else {
-						t_f_cur = t_max_f.z;
-						f_cell.z += step_dir.z;
-						t_max_f.z += t_delta_f.z;
-					}
-				} else {
-					if (t_max_f.y < t_max_f.z) {
-						t_f_cur = t_max_f.y;
-						f_cell.y += step_dir.y;
-						t_max_f.y += t_delta_f.y;
-					} else {
-						t_f_cur = t_max_f.z;
-						f_cell.z += step_dir.z;
-						t_max_f.z += t_delta_f.z;
-					}
-				}
-			}
-			if (hit) {
+		if (use_coarse_dda) {
+			// Mid-far tier (~130..250m): 1-level coarse DDA on 16cm coarse_vox_tex (zero inner fine loop).
+			vec4 cvox = texelFetch(coarse_vox_tex, c_cell, 0);
+			int cmat = int(round(cvox.a * 255.0));
+			if (cmat <= 31 && t_c_next > t_c_cur) {
+				hit = true;
+				hit_t = t_c_cur;
+				hit_vox = cvox;
+				hit_mat_id = cmat;
 				break;
+			}
+		} else {
+			vec4 coarse_val = texelFetch(coarse_grid_tex, c_cell, 0);
+			if (coarse_val.a > 0.5 && t_c_next > t_c_cur) {
+				ivec3 brick_coord = ivec3(round(coarse_val.rgb * 255.0));
+				vec3 brick_bmin = brick_bounds_min + vec3(c_cell) * coarse_size;
+				float t_f_sample = mix(t_c_cur, t_c_next, 1e-4);
+				vec3 f_pos = (ro + rd * t_f_sample - brick_bmin) / fine_size;
+				ivec3 f_cell = clamp(ivec3(floor(f_pos)), ivec3(0), ivec3(brick_dim - 1));
+				vec3 next_bound_f = (vec3(f_cell) + step_pos_offset) * fine_size + brick_bmin;
+				vec3 t_max_f = max((next_bound_f - ro) * inv_rd, vec3(t_c_cur));
+
+				ivec3 pool_base = brick_coord * brick_dim;
+				float t_f_cur = t_c_cur;
+				for (int fs = 0; fs < max_fine_steps; fs++) {
+					if (any(lessThan(f_cell, ivec3(0))) || any(greaterThanEqual(f_cell, ivec3(brick_dim))) || t_f_cur >= t_c_next) {
+						break;
+					}
+					vec4 vox = texelFetch(brick_pool_tex, pool_base + f_cell, mip);
+					int mat_id = int(round(vox.a * 255.0));
+					if (mat_id <= 31) {
+						hit = true;
+						hit_t = t_f_cur;
+						hit_vox = vox;
+						hit_mat_id = mat_id;
+						break;
+					}
+					if (t_max_f.x < t_max_f.y) {
+						if (t_max_f.x < t_max_f.z) {
+							t_f_cur = t_max_f.x;
+							f_cell.x += step_dir.x;
+							t_max_f.x += t_delta_f.x;
+						} else {
+							t_f_cur = t_max_f.z;
+							f_cell.z += step_dir.z;
+							t_max_f.z += t_delta_f.z;
+						}
+					} else {
+						if (t_max_f.y < t_max_f.z) {
+							t_f_cur = t_max_f.y;
+							f_cell.y += step_dir.y;
+							t_max_f.y += t_delta_f.y;
+						} else {
+							t_f_cur = t_max_f.z;
+							f_cell.z += step_dir.z;
+							t_max_f.z += t_delta_f.z;
+						}
+					}
+				}
+				if (hit) {
+					break;
+				}
 			}
 		}
 
@@ -291,7 +409,7 @@ void fragment() {
 		// Clamp screen-space UV gradients against pixel world footprint so DDA voxel-step jumps
 		// across 2x2 quads never force textureGrad into blurry coarse mips.
 		float hit_dist = length(hit_world - CAMERA_POSITION_WORLD);
-		float px_world = max(0.001, hit_dist * (2.0 / max(1e-4, PROJECTION_MATRIX[1][1])) / max(1.0, VIEWPORT_SIZE.y));
+		float px_world = max(0.001, hit_dist * (2.0 / max(1e-4, abs(PROJECTION_MATRIX[1][1]))) / max(1.0, VIEWPORT_SIZE.y));
 		float max_uv_grad_m = px_world * 3.0;
 
 		eval_sion_building_fragment(
@@ -355,5 +473,6 @@ void fragment() {
 			surf_ao, bldg_ao_affect,
 			AO, AO_LIGHT_AFFECT, bounce_gi);
 		EMISSION = emiss + bounce_gi;
+	}
 	}
 }

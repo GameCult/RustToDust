@@ -1,7 +1,7 @@
 // Shared Sion Building PBR + Abandoned Dark Interior Mapping + Weathering + Stratigraphy module (Cut 19b-1).
 // Included by both sion_building.gdshader (enable_damage_peel=true) and sion_building_intact.gdshader (false).
 // Expects the including shader to declare:
-//   base_dem_tex, has_dem_tex, dem_min_y, dem_scale_span, dem_grid_res, map_size, is_lod2
+//   base_dem_tex, has_dem_tex, dem_min_y, dem_scale_span, dem_grid_res, map_size
 //   valere_{albedo,normal,orm,height_joint}_tex, has_valere_tex
 //   pbr_{albedo,normal,ormh}_tex, pbr_layer_means[10], pbr_layer_scales[10], has_pbr_array
 //   building_quality_tier (0.0=Medium, 1.0=High, 2.0=Ultra)
@@ -239,7 +239,6 @@ void apply_flat_roof_overlays(
 	vec3 wn,
 	float cam_dist,
 	int pal_id,
-	bool lod2_flag,
 	float edge_ao,
 	int has_roof_ortho,
 	inout vec3 albedo,
@@ -641,7 +640,7 @@ void eval_sion_building_fragment(
 	float overcast_dim = clamp(rtd_lighting_env.y, 0.15, 1.0);
 	bool is_wall = abs(base_wn.y) < 0.35;
 	bool is_solar_panel = (pal_id == 28);
-	bool is_flat_roof = (base_wn.y > 0.965 && (pal_id == 17 || (is_lod2 && pal_id >= 2 && pal_id <= 9)))
+	bool is_flat_roof = (base_wn.y > 0.965 && pal_id == 17)
 		|| (base_wn.y > 0.985 && (pal_id == 15 || pal_id == 16));
 
 	// Right-handed wall/roof tangent frame (t_u right, t_v up/upslope, base_wn outward)
@@ -689,7 +688,7 @@ void eval_sion_building_fragment(
 		}
 	} else if (is_solar_panel) {
 		apply_solar_panel_surface(wp, albedo, metal, rough, spec);
-	} else if (has_pbr_array > 0.5 && !(is_lod2 && building_quality_tier < 1.5)) {
+	} else if (has_pbr_array > 0.5) {
 		// 2. Shared 10-layer CC0 1.0 PolyHaven Building PBR Texture2DArray lookup
 		float direct_pbr_w = 0.28;
 		float n_strength = 1.0;
@@ -826,9 +825,7 @@ void eval_sion_building_fragment(
 			// Subtle mineral hue shift between adjacent buildings + true layer-mean normalized crepis micro-contrast
 			target_plaster *= mix(vec3(0.96, 0.99, 1.02), vec3(1.03, 0.99, 0.95), h_var);
 			albedo = target_plaster * pbr_crepis_detail * mix(0.86, 1.12, macro_weather) * mix(0.91, 1.08, h_lum);
-			if (!is_lod2 || building_quality_tier >= 1.5) {
-				rough = clamp(rough + (macro_weather - 0.5) * 0.20, 0.58, 0.96);
-			}
+			rough = clamp(rough + (macro_weather - 0.5) * 0.20, 0.58, 0.96);
 		}
 		// Crisp horizontal louver slats on Old Town wooden shutters (pal 12, 13)
 		if ((pal_id == 12 || pal_id == 13) && abs(base_wn.y) < 0.5 && cam_dist < 75.0) {
@@ -883,10 +880,10 @@ void eval_sion_building_fragment(
 		albedo = clamp(o_alb, vec3(0.015), vec3(0.75)) * pbr_roof_detail * mix(0.90, 1.10, macro_weather);
 	}
 
-	if (is_flat_roof && !is_solar_panel && !(is_lod2 && building_quality_tier < 1.5)) {
-		apply_flat_roof_overlays(wp, base_wn, cam_dist, pal_id, is_lod2, edge_ao, has_roof_ortho, albedo, metal, rough, spec, surf_world_normal);
+	if (is_flat_roof && !is_solar_panel) {
+		apply_flat_roof_overlays(wp, base_wn, cam_dist, pal_id, edge_ao, has_roof_ortho, albedo, metal, rough, spec, surf_world_normal);
 		custom_normal = true;
-	} else if (!is_flat_roof && !is_solar_panel && base_wn.y >= 0.35 && (pal_id == 15 || pal_id == 16) && !(is_lod2 && building_quality_tier < 1.5)) {
+	} else if (!is_flat_roof && !is_solar_panel && base_wn.y >= 0.35 && (pal_id == 15 || pal_id == 16)) {
 		apply_pitched_roof_detail(uv_m, wp, base_wn, t_u, t_v, cam_dist, pal_id, edge_ao, albedo, metal, rough, spec, surf_world_normal, custom_normal);
 	}
 
@@ -1258,95 +1255,9 @@ void eval_sion_building_fragment(
 			custom_normal = true;
 		}
 	} else {
-		// Distant LOD2 (> win_max_dist): world-metric LOD2 silhouettes (LOD1 facades are real 3D Brokkr kits)
+		// Distant (> win_max_dist): facades are real 3D Brokkr brickmaps; shells only need roofs/glass/damage.
 		vec3 far_glass = mix(vec3(0.015, 0.024, 0.038) * mix(0.55, 1.0, overcast_dim), vec3(0.004, 0.007, 0.012), night_f);
-		if (is_lod2 && is_wall) {
-			vec2 wall_t = normalize(vec2(-base_wn.z, base_wn.x));
-			float u_m = dot(wp.xz, wall_t);
-			float y_m = wp.y;
-			float b_seed = hash21(floor(wp.xz * 0.08) + vec2(float(pal_id) * 3.17, 1.3));
-
-			if (pal_id == 9 || facade_style == 3) {
-				float cl_y = fract(y_m / 6.0);
-				float aa_cl = clamp(fwidth(y_m / 6.0) * 1.1, 0.015, 0.22);
-				float cl_nyq = 1.0 - smoothstep(0.35, 0.72, fwidth(y_m / 6.0));
-				float cl_win = smoothstep(0.72 - aa_cl, 0.72 + aa_cl, cl_y) * (1.0 - smoothstep(0.88 - aa_cl, 0.88 + aa_cl, cl_y)) * cl_nyq;
-				albedo = mix(albedo, far_glass, cl_win * 0.85);
-				rough = mix(rough, 0.28, cl_win);
-			} else if (pal_id == 8) {
-				// Cut 21c: PAL_CONCRETE_SLAB (retaining plinth / subterranean foundation) NEVER receives procedural residential window grids.
-				if (sampled_dem || has_dem_tex > 0.5) {
-					float far_ty = terrain_y;
-					if (!sampled_dem) {
-						float max_idx = dem_grid_res - 1.0;
-						vec2 dem_uv = ((wp.xz + map_size * 0.5) / map_size * max_idx + 0.5) / dem_grid_res;
-						far_ty = dem_min_y + textureLod(base_dem_tex, clamp(dem_uv, vec2(0.0), vec2(1.0)), 0.0).r * dem_scale_span;
-					}
-					float h_local = max(0.0, wp.y - far_ty);
-					float plinth_m = 1.0 - smoothstep(0.65, 1.45, h_local);
-					albedo *= mix(1.0, 0.72, plinth_m);
-					rough = mix(rough, 0.94, plinth_m);
-				}
-			} else if ((pal_id >= 2 && pal_id <= 7) || pal_id == 10 || pal_id == 26) {
-				float plinth_clear = 1.0;
-				float far_weather_fade = 1.0 - smoothstep(120.0, 185.0, cam_dist);
-				if (sampled_dem || has_dem_tex > 0.5) {
-					float far_ty = terrain_y;
-					if (!sampled_dem) {
-						float max_idx = dem_grid_res - 1.0;
-						vec2 dem_uv = ((wp.xz + map_size * 0.5) / map_size * max_idx + 0.5) / dem_grid_res;
-						far_ty = dem_min_y + textureLod(base_dem_tex, clamp(dem_uv, vec2(0.0), vec2(1.0)), 0.0).r * dem_scale_span;
-					}
-					float h_local = max(0.0, wp.y - far_ty);
-					float plinth_m = 1.0 - smoothstep(0.75, 1.60, h_local);
-					albedo *= mix(1.0, 0.62, plinth_m);
-					rough = mix(rough, 0.90, plinth_m);
-					plinth_clear = smoothstep(0.85, 1.30, h_local);
-				}
-				if (far_weather_fade > 0.01) {
-					float far_streak = smoothstep(0.34, 0.82, value_noise(vec2(u_m * 0.68, y_m * 0.08 + 3.1)));
-					float far_grime = clamp((far_streak * 0.40 + (1.0 - smoothstep(0.68, 0.96, edge_ao)) * 0.34) * far_weather_fade, 0.0, 0.78);
-					albedo = mix(albedo, albedo * vec3(0.42, 0.43, 0.38) + vec3(0.008, 0.009, 0.007), far_grime * 0.65);
-					rough = mix(rough, 0.94, far_grime * 0.70);
-				}
-
-				float u_phase = u_m / 2.70 + b_seed * 1.37;
-				float y_phase = y_m / 3.15 + b_seed * 0.27;
-				float fw_u = fwidth(u_phase);
-				float fw_y = fwidth(y_phase);
-				float fw_max = max(fw_u, fw_y);
-				float aa_u = clamp(fw_u * 1.15, 0.015, 0.28);
-				float aa_y = clamp(fw_y * 1.15, 0.015, 0.28);
-				float nyq = 1.0 - smoothstep(0.28, 0.88, fw_max);
-				float dist_atten = 1.0 - smoothstep(1350.0, 2200.0, cam_dist);
-				float win_atten = nyq * dist_atten * plinth_clear;
-
-				float fu = fract(u_phase);
-				float fy = fract(y_phase);
-				if (facade_style == 0) {
-					float band_w = (1.0 - smoothstep(0.18 - aa_y, 0.18 + aa_y, fy)) * smoothstep(0.0, aa_y, fy);
-					albedo = mix(albedo, albedo + vec3(0.05), band_w * win_atten);
-				}
-
-				float win_u = smoothstep(0.22 - aa_u, 0.22 + aa_u, fu) * (1.0 - smoothstep(0.78 - aa_u, 0.78 + aa_u, fu));
-				float win_y = smoothstep(0.34 - aa_y, 0.34 + aa_y, fy) * (1.0 - smoothstep(0.82 - aa_y, 0.82 + aa_y, fy));
-				float win_m = win_u * win_y * win_atten;
-
-				vec3 view_dir_w = normalize(cam_world_pos - wp);
-				float ndotv = clamp(dot(base_wn, view_dir_w), 0.0, 1.0);
-				float one_m_ndv = 1.0 - ndotv;
-				float fresnel = one_m_ndv * one_m_ndv * one_m_ndv;
-				float top_reveal = smoothstep(0.68, 0.82, fy);
-				vec3 glass_col = mix(far_glass, far_glass * 0.55, top_reveal * 0.60);
-				vec3 lod2_sky = mix(vec3(0.14, 0.22, 0.34) * mix(0.5, 1.0, overcast_dim), vec3(0.018, 0.028, 0.048), night_f);
-				glass_col = mix(glass_col, lod2_sky, fresnel * 0.35);
-
-				albedo = mix(albedo, glass_col, win_m);
-				rough = mix(rough, 0.28, win_m);
-				metal = mix(metal, 0.06, win_m);
-				spec = mix(spec, 0.75, win_m);
-			}
-		} else if (!is_flat_roof && base_wn.y >= 0.35 && (pal_id == 15 || pal_id == 16)) {
+		if (!is_flat_roof && base_wn.y >= 0.35 && (pal_id == 15 || pal_id == 16)) {
 			float ridge_shade = mix(0.88, 1.08, clamp(base_wn.y, 0.35, 1.0));
 			albedo *= ridge_shade;
 		}
@@ -1383,7 +1294,7 @@ void eval_sion_building_fragment(
 			float snow_alt = smoothstep(rtd_weather_surface.z - 90.0, rtd_weather_surface.z + 140.0, wp.y);
 			float snow_mask = clamp(rtd_weather_surface.y, 0.0, 1.0) * smoothstep(0.48, 0.88, base_wn.y) * snow_alt;
 			float wet = clamp(rtd_weather_surface.x, 0.0, 1.0) * roof_mask * (1.0 - snow_mask);
-			if (base_wn.y > 0.85 && !(is_lod2 && building_quality_tier < 1.5) && (building_quality_tier >= 1.5 || cam_dist < 140.0)) {
+			if (base_wn.y > 0.85 && (building_quality_tier >= 1.5 || cam_dist < 140.0)) {
 				float pond_macro = value_noise(wp.xz * 0.055 + vec2(13.1, 7.4));
 				float pond_n = pond_macro * 0.45 + value_noise(wp.xz * 0.16 + vec2(4.7, 11.2)) * 0.38 + value_noise(wp.xz * 0.48) * 0.17;
 				float puddle = smoothstep(0.66, 0.80, pond_n) * smoothstep(0.42, 0.68, pond_macro) * wet * smoothstep(0.92, 0.99, base_wn.y);
