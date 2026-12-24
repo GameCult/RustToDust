@@ -58,7 +58,7 @@ namespace RustToDust.Core
         byte MaterialId)
     {
         public bool IsRoot => float.IsPositiveInfinity(ParentError);
-        public int VertexBytes => VertexCount * ClusterLodAsset.Vertex16Stride;
+        public int GetVertexBytes(int vertexStride) => VertexCount * vertexStride;
         public int IndexBytes => TriangleCount * 3;
     }
 

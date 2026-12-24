@@ -9,7 +9,6 @@ namespace RustToDust.Client;
 
 public enum SionTileStageKind : byte
 {
-    Lod1Rcga = 1,
     IntactKit = 2,
     StreetRstr = 3,
     Custom = 4,
@@ -129,12 +128,6 @@ public sealed class SionAsyncTileStageQueue : IDisposable
             }
         }
     }
-
-    public bool EnqueueRcga(SionCityCatalog catalog, int tx, int tz, int tileIdx, float distanceSq) =>
-        EnqueueInternal(
-            SionTileStageKind.Lod1Rcga, tx, tz, tileIdx, distanceSq,
-            qualityTier: 0, renderVer: 0,
-            cityCatalog: catalog, streetCatalog: null, terrain: null, kitSnapshot: null, occluderSnapshot: null, customWork: null);
 
     public bool EnqueueIntactKit(SionCityCatalog catalog, int tx, int tz, int tileIdx, float distanceSq) =>
         EnqueueInternal(
@@ -591,7 +584,6 @@ public sealed class SionAsyncTileStageQueue : IDisposable
                         SionTileStageKind.RcgaCollapsePatch => 0,
                         SionTileStageKind.FortressBreach => 0,
                         SionTileStageKind.DamagedKit => 0,
-                        SionTileStageKind.Lod1Rcga => 1,
                         SionTileStageKind.StreetRstr => 1,
                         SionTileStageKind.IntactKit => 1,
                         SionTileStageKind.Occluder => 2,
@@ -621,7 +613,6 @@ public sealed class SionAsyncTileStageQueue : IDisposable
             {
                 payload = next!.Kind switch
                 {
-                    SionTileStageKind.Lod1Rcga => SionTileMeshStaging.BuildRcgaTile(next.CityCatalog!, next.Tx, next.Tz),
                     SionTileStageKind.IntactKit => SionTileMeshStaging.BuildKitTile(
                         next.CityCatalog!, next.Tx, next.Tz,
                         destruction: null, terrain: null, renderVer: next.RenderVer),

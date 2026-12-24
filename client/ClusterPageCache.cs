@@ -12,9 +12,10 @@ using RustToDust.Core;
 namespace RustToDust.Client;
 
 /// <summary>
-/// Fixed-budget GPU LRU page cache (default 64 MiB: 8192 x 1024 RGBA16UI = 1024 x 64 KiB pages)
-/// with pinned root residency, 4-frame eviction grace window, single-row <c>TextureCopy</c> uploads,
-/// 2-frame <c>BufferGetDataAsync</c> feedback ring, and background <c>.clod</c> page decompression.
+/// Shared fixed-budget multi-stream GPU LRU page cache (default 64 MiB: 8192 x 1024 RGBA16UI = 1024 x 64 KiB pages)
+/// with dynamic pinned root residency across concurrent streams, 4-frame eviction grace window, single-row
+/// <c>TextureCopy</c> uploads, per-stream 2-frame <c>BufferGetDataAsync</c> feedback rings, and background
+/// <c>.clod</c> page decompression.
 /// </summary>
 public sealed class ClusterPageCache
 {
@@ -23,11 +24,12 @@ public sealed class ClusterPageCache
     public const int DefaultMaxAtlasSlots = 1024;             // 1024 * 64 KiB = 64 MiB
     public const uint NonResidentSlot = 0xFFFFFFFFu;
     public const int EvictionGraceFrames = 4;
-    public const int DefaultMaxUploadsPerFrame = 8;           // 512 KiB/frame cap
+    public const int DefaultMaxUploadsPerFrame = 8;           // 512 KiB/frame cap per stream
     public const int FeedbackRingSize = 2;
 
     private struct SlotEntry
     {
+        public int StreamId;
         public ushort PageId;
         public bool Occupied;
         public bool Pinned;
@@ -48,51 +50,60 @@ public sealed class ClusterPageCache
         }
     }
 
+    private sealed class StreamState
+    {
+        public readonly int StreamId;
+        public ClusterLodAsset? Asset;
+        public uint MountGeneration;
+        public int PinnedPageCount;
+        public int ResidentPageCount;
+        public int PageBitsetWordCount = 1;
+        public int GroupBitsetWordCount = 1;
+        public uint FeedbackByteSize = 8u;
+        public uint[] PageToSlot = Array.Empty<uint>();
+        public bool[] PageResident = Array.Empty<bool>();
+        public bool[] PageQueued = Array.Empty<bool>();
+        public uint[] GroupResidentBitset = Array.Empty<uint>();
+        public byte[] PageResidentBytes = Array.Empty<byte>();
+        public byte[] GroupResidentBytes = Array.Empty<byte>();
+        public Rid PageResidentSsboRd;
+        public Rid GroupResidentSsboRd;
+        public readonly Rid[] FeedbackSsboRd = new Rid[FeedbackRingSize];
+        public readonly bool[] FeedbackInFlight = new bool[FeedbackRingSize];
+        public readonly List<CompletedPage> DeferredUploads = new(16);
+        public bool ResidencyDirty;
+        public CancellationTokenSource? WorkerCts;
+        public Channel<ushort>? IoChannel;
+        public Task? WorkerTask;
+        public ConcurrentQueue<CompletedPage> CompletedPages = new();
+
+        public StreamState(int streamId)
+        {
+            StreamId = streamId;
+        }
+    }
+
     private readonly object _stateLock = new();
     private readonly byte[] _stagingUploadBuf = new byte[PageByteSize];
     private readonly List<ushort> _tmpMissingPages = new(64);
     private readonly List<int> _tmpCutClusters = new(1024);
-    private readonly List<CompletedPage> _deferredUploads = new(16);
-
-    private readonly Rid[] _feedbackSsboRd = new Rid[FeedbackRingSize];
-    private readonly bool[] _feedbackInFlight = new bool[FeedbackRingSize];
+    private readonly Dictionary<int, StreamState> _streams = new(4);
 
     private Rid _pageAtlasTexRd;
     private Rid _stagingRowTexRd;
-    private Rid _pageResidentSsboRd;
-    private Rid _groupResidentSsboRd;
     private int _allocatedAtlasSlots;
 
-    private ClusterLodAsset? _asset;
     private SlotEntry[] _slots = Array.Empty<SlotEntry>();
-    private uint[] _pageToSlot = Array.Empty<uint>();
-    private bool[] _pageResident = Array.Empty<bool>();
-    private bool[] _pageQueued = Array.Empty<bool>();
-    private uint[] _groupResidentBitset = Array.Empty<uint>();
-    private byte[] _pageResidentBytes = Array.Empty<byte>();
-    private byte[] _groupResidentBytes = Array.Empty<byte>();
-
     private int _maxAtlasSlots = DefaultMaxAtlasSlots;
     private int _maxUploadsPerFrame = DefaultMaxUploadsPerFrame;
     private int _pinnedPageCount;
     private int _residentPageCount;
     private int _pendingIoCount;
     private int _evictionCount;
-    private int _pageBitsetWordCount = 1;
-    private int _groupBitsetWordCount = 1;
-    private uint _feedbackByteSize = 8u;
     private ulong _frameIndex;
-    private uint _mountGeneration;
     private bool _disposed;
 
-    private CancellationTokenSource? _workerCts;
-    private Channel<ushort>? _ioChannel;
-    private Task? _workerTask;
-    private ConcurrentQueue<CompletedPage> _completedPages = new();
-
     public Rid PageAtlasTexRd => _pageAtlasTexRd;
-    public Rid PageResidentSsboRd => _pageResidentSsboRd;
-    public Rid GroupResidentSsboRd => _groupResidentSsboRd;
 
     public int MaxAtlasSlots
     {
@@ -125,28 +136,70 @@ public sealed class ClusterPageCache
         get { lock (_stateLock) return _evictionCount; }
     }
 
-    public int PageBitsetWordCount
-    {
-        get { lock (_stateLock) return _pageBitsetWordCount; }
-    }
-
-    public int GroupBitsetWordCount
-    {
-        get { lock (_stateLock) return _groupBitsetWordCount; }
-    }
-
-    public bool IsMounted
+    public bool IsAnyStreamMounted
     {
         get
         {
             lock (_stateLock)
             {
-                return !_disposed
-                    && _asset is not null
-                    && _pageAtlasTexRd.IsValid
-                    && _pageResidentSsboRd.IsValid
-                    && _groupResidentSsboRd.IsValid;
+                if (_disposed || !_pageAtlasTexRd.IsValid)
+                {
+                    return false;
+                }
+                foreach (StreamState s in _streams.Values)
+                {
+                    if (s.Asset is not null && s.PageResidentSsboRd.IsValid && s.GroupResidentSsboRd.IsValid)
+                    {
+                        return true;
+                    }
+                }
+                return false;
             }
+        }
+    }
+
+    public bool IsStreamMounted(int streamId)
+    {
+        lock (_stateLock)
+        {
+            return !_disposed
+                && _pageAtlasTexRd.IsValid
+                && _streams.TryGetValue(streamId, out StreamState? s)
+                && s.Asset is not null
+                && s.PageResidentSsboRd.IsValid
+                && s.GroupResidentSsboRd.IsValid;
+        }
+    }
+
+    public Rid GetPageResidentSsboRd(int streamId)
+    {
+        lock (_stateLock)
+        {
+            return _streams.TryGetValue(streamId, out StreamState? s) ? s.PageResidentSsboRd : new Rid();
+        }
+    }
+
+    public Rid GetGroupResidentSsboRd(int streamId)
+    {
+        lock (_stateLock)
+        {
+            return _streams.TryGetValue(streamId, out StreamState? s) ? s.GroupResidentSsboRd : new Rid();
+        }
+    }
+
+    public int GetPageBitsetWordCount(int streamId)
+    {
+        lock (_stateLock)
+        {
+            return _streams.TryGetValue(streamId, out StreamState? s) ? s.PageBitsetWordCount : 1;
+        }
+    }
+
+    public int GetGroupBitsetWordCount(int streamId)
+    {
+        lock (_stateLock)
+        {
+            return _streams.TryGetValue(streamId, out StreamState? s) ? s.GroupBitsetWordCount : 1;
         }
     }
 
@@ -159,42 +212,56 @@ public sealed class ClusterPageCache
     }
 
     /// <summary>
-    /// Mounts <paramref name="asset"/> on the render thread: ensures the fixed-budget atlas + 64 KiB staging row,
-    /// uploads only pinned root pages into slots <c>[0 .. pinnedCount - 1]</c>, initializes residency SSBOs and
-    /// the 2-frame feedback ring, and starts the background decompression worker.
+    /// Mounts <paramref name="asset"/> into <paramref name="streamId"/> on the render thread:
+    /// ensures the shared fixed-budget atlas + 64 KiB staging row, dynamically allocates pinned root slots,
+    /// initializes per-stream residency SSBOs and 2-frame feedback ring, and starts the stream's background worker.
     /// </summary>
-    public bool MountAsset(RenderingDevice rd, ClusterLodAsset asset)
+    public bool MountStream(RenderingDevice rd, int streamId, ClusterLodAsset asset)
     {
         ArgumentNullException.ThrowIfNull(rd);
         ArgumentNullException.ThrowIfNull(asset);
 
-        StopWorker();
-
-        int targetSlots;
-        uint generation;
+        StreamState stream;
         lock (_stateLock)
         {
             _disposed = false;
-            _mountGeneration++;
-            generation = _mountGeneration;
-            _asset = asset;
-            _pinnedPageCount = asset.PinnedPageCount;
-            targetSlots = Math.Max(_maxAtlasSlots, Math.Max(1, _pinnedPageCount));
-            _maxAtlasSlots = targetSlots;
-            _residentPageCount = 0;
-            _pendingIoCount = 0;
-            _evictionCount = 0;
-            _frameIndex = 0;
-            _deferredUploads.Clear();
-            _completedPages = new ConcurrentQueue<CompletedPage>();
-            _feedbackInFlight[0] = false;
-            _feedbackInFlight[1] = false;
+            if (!_streams.TryGetValue(streamId, out stream!))
+            {
+                stream = new StreamState(streamId);
+                _streams[streamId] = stream;
+            }
         }
 
-        // Free previous per-asset SSBOs
-        FreePerAssetBuffers(rd);
+        // Cleanly release any prior mount on this streamId
+        StopStreamWorker(stream);
+        FreeStreamBuffers(rd, stream);
 
-        // Ensure 8192 x 1 (64 KiB) staging row texture
+        int otherPinnedCount;
+        int targetSlots;
+        uint generation;
+        bool needAtlasRealloc;
+        lock (_stateLock)
+        {
+            ReleaseStreamSlotsLocked(stream);
+
+            stream.MountGeneration++;
+            generation = stream.MountGeneration;
+            stream.Asset = asset;
+            stream.PinnedPageCount = asset.PinnedPageCount;
+            stream.ResidentPageCount = 0;
+            stream.DeferredUploads.Clear();
+            stream.CompletedPages = new ConcurrentQueue<CompletedPage>();
+            stream.FeedbackInFlight[0] = false;
+            stream.FeedbackInFlight[1] = false;
+            stream.ResidencyDirty = false;
+
+            otherPinnedCount = _pinnedPageCount;
+            targetSlots = Math.Max(_maxAtlasSlots, Math.Max(1, otherPinnedCount + asset.PinnedPageCount));
+            _maxAtlasSlots = targetSlots;
+            needAtlasRealloc = !_pageAtlasTexRd.IsValid || _allocatedAtlasSlots != targetSlots;
+        }
+
+        // Ensure shared 8192 x 1 (64 KiB) staging row texture
         if (!_stagingRowTexRd.IsValid)
         {
             var stageFmt = new RDTextureFormat
@@ -217,8 +284,8 @@ public sealed class ClusterPageCache
             }
         }
 
-        // Ensure fixed-cap 8192 x targetSlots atlas texture
-        if (!_pageAtlasTexRd.IsValid || _allocatedAtlasSlots != targetSlots)
+        // Ensure shared fixed-cap 8192 x targetSlots atlas texture
+        if (needAtlasRealloc)
         {
             if (_pageAtlasTexRd.IsValid)
             {
@@ -255,175 +322,276 @@ public sealed class ClusterPageCache
 
         lock (_stateLock)
         {
-            _slots = new SlotEntry[targetSlots];
-            _pageToSlot = new uint[pageCount];
-            Array.Fill(_pageToSlot, NonResidentSlot);
-            _pageResident = new bool[pageCount];
-            _pageQueued = new bool[pageCount];
-            _groupResidentBitset = new uint[groupWords];
-            _pageResidentBytes = new byte[pageCount * 4];
-            _groupResidentBytes = new byte[groupWords * 4];
-            _pageBitsetWordCount = pageWords;
-            _groupBitsetWordCount = groupWords;
-            _feedbackByteSize = feedbackBytes;
-
-            // Upload pinned root pages permanently into slots [0 .. pinnedCount - 1]
-            for (int p = 0; p < _pinnedPageCount; p++)
+            if (needAtlasRealloc)
             {
-                ReadOnlySpan<byte> pinnedBytes = asset.GetPinnedPageBytes((ushort)p);
-                UploadPageRow(rd, p, pinnedBytes);
-                _slots[p] = new SlotEntry
+                _slots = new SlotEntry[targetSlots];
+                _pinnedPageCount = 0;
+                _residentPageCount = 0;
+
+                // Re-upload pinned roots for any already-mounted peer streams after atlas reallocation
+                foreach (StreamState peer in _streams.Values)
                 {
+                    if (ReferenceEquals(peer, stream) || peer.Asset is null)
+                    {
+                        continue;
+                    }
+                    Array.Fill(peer.PageToSlot, NonResidentSlot);
+                    Array.Clear(peer.PageResident, 0, peer.PageResident.Length);
+                    Array.Clear(peer.PageQueued, 0, peer.PageQueued.Length);
+                    peer.ResidentPageCount = 0;
+                    peer.DeferredUploads.Clear();
+                    for (int p = 0; p < peer.PinnedPageCount; p++)
+                    {
+                        if (!TryAllocatePinnedSlotLocked(out int pSlot))
+                        {
+                            GD.PrintErr($"ClusterPageCache: out of atlas slots re-pinning stream {peer.StreamId}.");
+                            return false;
+                        }
+                        UploadPageRow(rd, pSlot, peer.Asset.GetPinnedPageBytes((ushort)p));
+                        _slots[pSlot] = new SlotEntry
+                        {
+                            StreamId = peer.StreamId,
+                            PageId = (ushort)p,
+                            Occupied = true,
+                            Pinned = true,
+                            LastUsedFrame = _frameIndex
+                        };
+                        peer.PageToSlot[p] = (uint)pSlot;
+                        peer.PageResident[p] = true;
+                        peer.ResidentPageCount++;
+                        _pinnedPageCount++;
+                        _residentPageCount++;
+                    }
+                    peer.ResidencyDirty = true;
+                }
+            }
+
+            stream.PageToSlot = new uint[pageCount];
+            Array.Fill(stream.PageToSlot, NonResidentSlot);
+            stream.PageResident = new bool[pageCount];
+            stream.PageQueued = new bool[pageCount];
+            stream.GroupResidentBitset = new uint[groupWords];
+            stream.PageResidentBytes = new byte[pageCount * 4];
+            stream.GroupResidentBytes = new byte[groupWords * 4];
+            stream.PageBitsetWordCount = pageWords;
+            stream.GroupBitsetWordCount = groupWords;
+            stream.FeedbackByteSize = feedbackBytes;
+
+            // Dynamically allocate pinned root slots from free (or evictable dynamic) slots
+            for (int p = 0; p < stream.PinnedPageCount; p++)
+            {
+                if (!TryAllocatePinnedSlotLocked(out int slot))
+                {
+                    GD.PrintErr($"ClusterPageCache: out of atlas slots pinning root page {p} for stream {streamId} (budget={_slots.Length}).");
+                    return false;
+                }
+
+                EvictSlotIfOccupiedLocked(slot);
+                ReadOnlySpan<byte> pinnedBytes = asset.GetPinnedPageBytes((ushort)p);
+                UploadPageRow(rd, slot, pinnedBytes);
+                _slots[slot] = new SlotEntry
+                {
+                    StreamId = streamId,
                     PageId = (ushort)p,
                     Occupied = true,
                     Pinned = true,
-                    LastUsedFrame = 0
+                    LastUsedFrame = _frameIndex
                 };
-                _pageToSlot[p] = (uint)p;
-                _pageResident[p] = true;
+                stream.PageToSlot[p] = (uint)slot;
+                stream.PageResident[p] = true;
+                stream.ResidentPageCount++;
+                _pinnedPageCount++;
                 _residentPageCount++;
             }
 
-            asset.ComputePrefixResidentGroups(_pageResident, _groupResidentBitset);
-            MemoryMarshal.AsBytes(_pageToSlot.AsSpan()).CopyTo(_pageResidentBytes);
-            MemoryMarshal.AsBytes(_groupResidentBitset.AsSpan()).CopyTo(_groupResidentBytes);
+            asset.ComputePrefixResidentGroups(stream.PageResident, stream.GroupResidentBitset);
+            MemoryMarshal.AsBytes(stream.PageToSlot.AsSpan()).CopyTo(stream.PageResidentBytes);
+            MemoryMarshal.AsBytes(stream.GroupResidentBitset.AsSpan()).CopyTo(stream.GroupResidentBytes);
+            stream.ResidencyDirty = false;
+
+            // Flush any peer stream whose dynamic pages were evicted or re-pinned
+            FlushDirtyPeerResidencyLocked(rd, excludeStream: stream);
         }
 
-        _pageResidentSsboRd = rd.StorageBufferCreate((uint)_pageResidentBytes.Length, _pageResidentBytes);
-        _groupResidentSsboRd = rd.StorageBufferCreate((uint)_groupResidentBytes.Length, _groupResidentBytes);
+        stream.PageResidentSsboRd = rd.StorageBufferCreate((uint)stream.PageResidentBytes.Length, stream.PageResidentBytes);
+        stream.GroupResidentSsboRd = rd.StorageBufferCreate((uint)stream.GroupResidentBytes.Length, stream.GroupResidentBytes);
         byte[] zeroFeedback = new byte[feedbackBytes];
         for (int i = 0; i < FeedbackRingSize; i++)
         {
-            _feedbackSsboRd[i] = rd.StorageBufferCreate(feedbackBytes, zeroFeedback);
+            stream.FeedbackSsboRd[i] = rd.StorageBufferCreate(feedbackBytes, zeroFeedback);
         }
 
-        if (!_pageResidentSsboRd.IsValid || !_groupResidentSsboRd.IsValid
-            || !_feedbackSsboRd[0].IsValid || !_feedbackSsboRd[1].IsValid)
+        if (!stream.PageResidentSsboRd.IsValid || !stream.GroupResidentSsboRd.IsValid
+            || !stream.FeedbackSsboRd[0].IsValid || !stream.FeedbackSsboRd[1].IsValid)
         {
-            GD.PrintErr("ClusterPageCache: failed to allocate residency or feedback SSBOs.");
+            GD.PrintErr($"ClusterPageCache: failed to allocate residency or feedback SSBOs for stream {streamId}.");
             return false;
         }
 
-        StartWorker(asset, generation);
+        StartStreamWorker(stream, asset, generation);
         return true;
     }
 
+    public void UnmountStream(RenderingDevice? rd, int streamId)
+    {
+        StreamState? stream;
+        lock (_stateLock)
+        {
+            if (!_streams.TryGetValue(streamId, out stream))
+            {
+                return;
+            }
+        }
+
+        StopStreamWorker(stream);
+
+        lock (_stateLock)
+        {
+            ReleaseStreamSlotsLocked(stream);
+            stream.MountGeneration++;
+            stream.Asset = null;
+            stream.PinnedPageCount = 0;
+            stream.ResidentPageCount = 0;
+            stream.DeferredUploads.Clear();
+            stream.CompletedPages = new ConcurrentQueue<CompletedPage>();
+            stream.FeedbackInFlight[0] = false;
+            stream.FeedbackInFlight[1] = false;
+            stream.ResidencyDirty = false;
+        }
+
+        if (rd is not null)
+        {
+            FreeStreamBuffers(rd, stream);
+        }
+    }
+
     /// <summary>
-    /// Advances the cache frame on the render thread: drains completed background-decompressed pages
-    /// into free or grace-aged LRU slots (capped at <see cref="MaxUploadsPerFrame"/>), updates residency
-    /// SSBOs when changed, and selects a free feedback ring slot for Phase 1.
+    /// Advances the global LRU frame clock once per render frame before dispatching active streams.
     /// </summary>
-    public void BeginFrame(
+    public void AdvanceFrame()
+    {
+        lock (_stateLock)
+        {
+            _frameIndex++;
+        }
+    }
+
+    /// <summary>
+    /// Drains completed background-decompressed pages for <paramref name="streamId"/> into free or
+    /// grace-aged LRU slots (capped at <see cref="MaxUploadsPerFrame"/>), updates residency SSBOs for
+    /// any stream touched (including evicted peers), and selects a free feedback ring slot for Phase 1.
+    /// </summary>
+    public void BeginFrameStream(
         RenderingDevice rd,
+        int streamId,
         out Rid feedbackSsboRd,
         out int ringIdx,
         out bool feedbackEnabled)
     {
-        bool residencyDirty = false;
         feedbackSsboRd = new Rid();
         ringIdx = 0;
         feedbackEnabled = false;
+        uint feedbackByteSize = 0u;
 
         lock (_stateLock)
         {
-            if (_disposed || _asset is null || !_pageAtlasTexRd.IsValid)
+            if (_disposed || !_pageAtlasTexRd.IsValid
+                || !_streams.TryGetValue(streamId, out StreamState? stream)
+                || stream.Asset is null
+                || !stream.PageResidentSsboRd.IsValid)
             {
                 return;
             }
 
-            _frameIndex++;
             int uploadsThisFrame = 0;
 
             // 1. Retry deferred pages from previous frame(s) first
-            if (_deferredUploads.Count > 0)
+            if (stream.DeferredUploads.Count > 0)
             {
                 int writeIdx = 0;
-                for (int i = 0; i < _deferredUploads.Count; i++)
+                for (int i = 0; i < stream.DeferredUploads.Count; i++)
                 {
-                    CompletedPage item = _deferredUploads[i];
-                    if (item.Generation != _mountGeneration)
+                    CompletedPage item = stream.DeferredUploads[i];
+                    if (item.Generation != stream.MountGeneration)
                     {
                         continue;
                     }
-                    if (_pageResident[item.PageId])
+                    if (stream.PageResident[item.PageId])
                     {
-                        _pageQueued[item.PageId] = false;
+                        stream.PageQueued[item.PageId] = false;
                         continue;
                     }
                     if (uploadsThisFrame < _maxUploadsPerFrame && TryAllocateSlotLocked(allowForceEvict: false, out int slot))
                     {
-                        InstallPageInSlotLocked(rd, slot, item.PageId, item.Bytes);
+                        InstallPageInSlotLocked(rd, stream, slot, item.PageId, item.Bytes);
                         uploadsThisFrame++;
-                        residencyDirty = true;
                     }
                     else
                     {
-                        _deferredUploads[writeIdx++] = item;
+                        stream.DeferredUploads[writeIdx++] = item;
                     }
                 }
-                if (writeIdx < _deferredUploads.Count)
+                if (writeIdx < stream.DeferredUploads.Count)
                 {
-                    _deferredUploads.RemoveRange(writeIdx, _deferredUploads.Count - writeIdx);
+                    stream.DeferredUploads.RemoveRange(writeIdx, stream.DeferredUploads.Count - writeIdx);
                 }
             }
 
             // 2. Drain newly completed pages from background worker
-            while (uploadsThisFrame < _maxUploadsPerFrame && _completedPages.TryDequeue(out CompletedPage item))
+            while (uploadsThisFrame < _maxUploadsPerFrame && stream.CompletedPages.TryDequeue(out CompletedPage item))
             {
-                if (item.Generation != _mountGeneration)
+                if (item.Generation != stream.MountGeneration)
                 {
                     continue;
                 }
-                if (_pageResident[item.PageId])
+                if (stream.PageResident[item.PageId])
                 {
-                    _pageQueued[item.PageId] = false;
+                    stream.PageQueued[item.PageId] = false;
                     continue;
                 }
 
                 if (TryAllocateSlotLocked(allowForceEvict: false, out int slot))
                 {
-                    InstallPageInSlotLocked(rd, slot, item.PageId, item.Bytes);
+                    InstallPageInSlotLocked(rd, stream, slot, item.PageId, item.Bytes);
                     uploadsThisFrame++;
-                    residencyDirty = true;
                 }
                 else
                 {
-                    _deferredUploads.Add(item);
+                    stream.DeferredUploads.Add(item);
                     break;
                 }
             }
 
-            if (residencyDirty)
-            {
-                UploadResidencyBuffersLocked(rd);
-            }
+            // Flush this stream and any peer stream whose page was evicted from the shared atlas
+            FlushAllDirtyResidencyLocked(rd);
 
             // 3. Pick a feedback ring slot not currently in flight
             int preferred = (int)(_frameIndex & 1UL);
             int alternate = 1 - preferred;
-            if (!_feedbackInFlight[preferred])
+            if (!stream.FeedbackInFlight[preferred])
             {
                 ringIdx = preferred;
-                feedbackSsboRd = _feedbackSsboRd[preferred];
+                feedbackSsboRd = stream.FeedbackSsboRd[preferred];
                 feedbackEnabled = true;
             }
-            else if (!_feedbackInFlight[alternate])
+            else if (!stream.FeedbackInFlight[alternate])
             {
                 ringIdx = alternate;
-                feedbackSsboRd = _feedbackSsboRd[alternate];
+                feedbackSsboRd = stream.FeedbackSsboRd[alternate];
                 feedbackEnabled = true;
             }
             else
             {
                 ringIdx = preferred;
-                feedbackSsboRd = _feedbackSsboRd[preferred];
+                feedbackSsboRd = stream.FeedbackSsboRd[preferred];
                 feedbackEnabled = false;
             }
+            feedbackByteSize = stream.FeedbackByteSize;
         }
 
-        if (feedbackEnabled && feedbackSsboRd.IsValid)
+        if (feedbackEnabled && feedbackSsboRd.IsValid && feedbackByteSize > 0u)
         {
-            rd.BufferClear(feedbackSsboRd, 0u, _feedbackByteSize);
+            rd.BufferClear(feedbackSsboRd, 0u, feedbackByteSize);
         }
     }
 
@@ -431,43 +599,46 @@ public sealed class ClusterPageCache
     /// Submits a non-stalling <c>BufferGetDataAsync</c> readback for the feedback ring buffer written
     /// by Phase 1 compute. Must be called on the render thread after <c>ComputeListEnd()</c>.
     /// </summary>
-    public void SubmitFeedbackReadback(RenderingDevice rd, int ringIdx)
+    public void SubmitFeedbackReadback(RenderingDevice rd, int streamId, int ringIdx)
     {
         Rid ssbo;
         uint generation;
+        StreamState? stream;
         lock (_stateLock)
         {
-            if (_disposed || _asset is null || ringIdx < 0 || ringIdx >= FeedbackRingSize)
+            if (_disposed || ringIdx < 0 || ringIdx >= FeedbackRingSize
+                || !_streams.TryGetValue(streamId, out stream)
+                || stream.Asset is null)
             {
                 return;
             }
-            if (_feedbackInFlight[ringIdx] || !_feedbackSsboRd[ringIdx].IsValid)
+            if (stream.FeedbackInFlight[ringIdx] || !stream.FeedbackSsboRd[ringIdx].IsValid)
             {
                 return;
             }
-            _feedbackInFlight[ringIdx] = true;
-            ssbo = _feedbackSsboRd[ringIdx];
-            generation = _mountGeneration;
+            stream.FeedbackInFlight[ringIdx] = true;
+            ssbo = stream.FeedbackSsboRd[ringIdx];
+            generation = stream.MountGeneration;
         }
 
-        Error err = rd.BufferGetDataAsync(ssbo, Callable.From<byte[]>(data => OnFeedbackReadback(ringIdx, generation, data)));
+        Error err = rd.BufferGetDataAsync(ssbo, Callable.From<byte[]>(data => OnFeedbackReadback(streamId, ringIdx, generation, data)));
         if (err != Error.Ok)
         {
             lock (_stateLock)
             {
-                if (generation == _mountGeneration)
+                if (_streams.TryGetValue(streamId, out StreamState? cur) && generation == cur.MountGeneration)
                 {
-                    _feedbackInFlight[ringIdx] = false;
+                    cur.FeedbackInFlight[ringIdx] = false;
                 }
             }
         }
     }
 
     /// <summary>
-    /// Synchronously resolves and uploads all pages needed by the current camera cut on the render thread
-    /// (used by <c>RendererDaemonHost</c> and deterministic <c>Smoke.cs</c> captures).
+    /// Synchronously resolves and uploads all pages needed by the current camera cut across all
+    /// mounted streams on the render thread (used by <c>RendererDaemonHost</c> and deterministic captures).
     /// </summary>
-    public void FlushPagesForCameraSync(
+    public void FlushAllStreamsForCameraSync(
         RenderingDevice rd,
         System.Numerics.Vector3 camPos,
         float pxPerMeterAtUnitDist,
@@ -476,90 +647,110 @@ public sealed class ClusterPageCache
     {
         lock (_stateLock)
         {
-            if (_disposed || _asset is null || !_pageAtlasTexRd.IsValid)
+            if (_disposed || !_pageAtlasTexRd.IsValid)
             {
                 return;
             }
 
             _frameIndex++;
-            bool anyUploaded = false;
             const int maxIterations = 16;
 
-            for (int iter = 0; iter < maxIterations; iter++)
+            foreach (StreamState stream in _streams.Values)
             {
-                _asset.SelectResidentCut(
-                    camPos,
-                    pxPerMeterAtUnitDist,
-                    maxScreenErrorPx,
-                    pid => pid < _pageResident.Length && _pageResident[pid],
-                    _tmpCutClusters,
-                    _tmpMissingPages,
-                    nearPlaneM);
-
-                // Touch LRU for currently selected cut pages
-                for (int i = 0; i < _tmpCutClusters.Count; i++)
+                if (stream.Asset is null || !stream.PageResidentSsboRd.IsValid)
                 {
-                    ushort pid = _asset.GetCluster(_tmpCutClusters[i]).PageId;
-                    uint slot = _pageToSlot[pid];
-                    if (slot != NonResidentSlot)
-                    {
-                        _slots[slot].LastUsedFrame = _frameIndex;
-                    }
+                    continue;
                 }
 
-                if (_tmpMissingPages.Count == 0)
+                for (int iter = 0; iter < maxIterations; iter++)
                 {
-                    break;
-                }
+                    stream.Asset.SelectResidentCut(
+                        camPos,
+                        pxPerMeterAtUnitDist,
+                        maxScreenErrorPx,
+                        pid => pid < stream.PageResident.Length && stream.PageResident[pid],
+                        _tmpCutClusters,
+                        _tmpMissingPages,
+                        nearPlaneM);
 
-                bool uploadedInPass = false;
-                for (int i = 0; i < _tmpMissingPages.Count; i++)
-                {
-                    ushort pid = _tmpMissingPages[i];
-                    if (_pageResident[pid])
+                    // Touch LRU for currently selected cut pages
+                    for (int i = 0; i < _tmpCutClusters.Count; i++)
                     {
-                        continue;
+                        ushort pid = stream.Asset.GetCluster(_tmpCutClusters[i]).PageId;
+                        uint slot = stream.PageToSlot[pid];
+                        if (slot != NonResidentSlot)
+                        {
+                            _slots[slot].LastUsedFrame = _frameIndex;
+                        }
                     }
 
-                    if (!TryAllocateSlotLocked(allowForceEvict: true, out int slot))
+                    if (_tmpMissingPages.Count == 0)
                     {
                         break;
                     }
 
-                    byte[] pageBytes = _asset.ReadPage(pid);
-                    InstallPageInSlotLocked(rd, slot, pid, pageBytes);
-                    uploadedInPass = true;
-                    anyUploaded = true;
-                }
+                    bool uploadedInPass = false;
+                    for (int i = 0; i < _tmpMissingPages.Count; i++)
+                    {
+                        ushort pid = _tmpMissingPages[i];
+                        if (stream.PageResident[pid])
+                        {
+                            continue;
+                        }
 
-                if (!uploadedInPass)
-                {
-                    break;
+                        if (!TryAllocateSlotLocked(allowForceEvict: true, out int slot))
+                        {
+                            break;
+                        }
+
+                        byte[] pageBytes = stream.Asset.ReadPage(pid);
+                        InstallPageInSlotLocked(rd, stream, slot, pid, pageBytes);
+                        uploadedInPass = true;
+                    }
+
+                    if (!uploadedInPass)
+                    {
+                        break;
+                    }
                 }
             }
 
-            if (anyUploaded)
-            {
-                UploadResidencyBuffersLocked(rd);
-            }
+            FlushAllDirtyResidencyLocked(rd);
         }
     }
 
     public void DisposeRdResources(RenderingDevice? rd)
     {
-        StopWorker();
-
+        List<StreamState> allStreams;
         lock (_stateLock)
         {
             _disposed = true;
-            _mountGeneration++;
-            _asset = null;
+            allStreams = new List<StreamState>(_streams.Values);
+        }
+
+        for (int i = 0; i < allStreams.Count; i++)
+        {
+            StopStreamWorker(allStreams[i]);
+        }
+
+        lock (_stateLock)
+        {
+            for (int i = 0; i < allStreams.Count; i++)
+            {
+                StreamState s = allStreams[i];
+                s.MountGeneration++;
+                s.Asset = null;
+                s.PinnedPageCount = 0;
+                s.ResidentPageCount = 0;
+                s.DeferredUploads.Clear();
+                s.FeedbackInFlight[0] = false;
+                s.FeedbackInFlight[1] = false;
+                s.ResidencyDirty = false;
+            }
             _residentPageCount = 0;
             _pinnedPageCount = 0;
             _pendingIoCount = 0;
-            _deferredUploads.Clear();
-            _feedbackInFlight[0] = false;
-            _feedbackInFlight[1] = false;
+            _slots = Array.Empty<SlotEntry>();
         }
 
         if (rd is null)
@@ -567,7 +758,10 @@ public sealed class ClusterPageCache
             return;
         }
 
-        FreePerAssetBuffers(rd);
+        for (int i = 0; i < allStreams.Count; i++)
+        {
+            FreeStreamBuffers(rd, allStreams[i]);
+        }
 
         if (_pageAtlasTexRd.IsValid)
         {
@@ -582,29 +776,33 @@ public sealed class ClusterPageCache
         }
     }
 
-    private void OnFeedbackReadback(int ringIdx, uint generation, byte[] data)
+    private void OnFeedbackReadback(int streamId, int ringIdx, uint generation, byte[] data)
     {
         lock (_stateLock)
         {
-            if (generation == _mountGeneration && ringIdx >= 0 && ringIdx < FeedbackRingSize)
-            {
-                _feedbackInFlight[ringIdx] = false;
-            }
-            if (_disposed || generation != _mountGeneration || _asset is null)
+            if (!_streams.TryGetValue(streamId, out StreamState? stream))
             {
                 return;
             }
-            if (data is null || data.Length < _feedbackByteSize)
+            if (generation == stream.MountGeneration && ringIdx >= 0 && ringIdx < FeedbackRingSize)
+            {
+                stream.FeedbackInFlight[ringIdx] = false;
+            }
+            if (_disposed || generation != stream.MountGeneration || stream.Asset is null)
+            {
+                return;
+            }
+            if (data is null || data.Length < stream.FeedbackByteSize)
             {
                 return;
             }
 
-            ReadOnlySpan<uint> words = MemoryMarshal.Cast<byte, uint>(data.AsSpan(0, (int)_feedbackByteSize));
-            ReadOnlySpan<uint> pageUsedMask = words.Slice(0, _pageBitsetWordCount);
-            ReadOnlySpan<uint> groupReqMask = words.Slice(_pageBitsetWordCount, _groupBitsetWordCount);
+            ReadOnlySpan<uint> words = MemoryMarshal.Cast<byte, uint>(data.AsSpan(0, (int)stream.FeedbackByteSize));
+            ReadOnlySpan<uint> pageUsedMask = words.Slice(0, stream.PageBitsetWordCount);
+            ReadOnlySpan<uint> groupReqMask = words.Slice(stream.PageBitsetWordCount, stream.GroupBitsetWordCount);
 
             // 1. Touch LRU timestamps for every page drawn/queued in Phase 1
-            int pageCount = _pageToSlot.Length;
+            int pageCount = stream.PageToSlot.Length;
             for (int w = 0; w < pageUsedMask.Length; w++)
             {
                 uint bits = pageUsedMask[w];
@@ -617,7 +815,7 @@ public sealed class ClusterPageCache
                     {
                         break;
                     }
-                    uint slot = _pageToSlot[pid];
+                    uint slot = stream.PageToSlot[pid];
                     if (slot != NonResidentSlot)
                     {
                         _slots[slot].LastUsedFrame = _frameIndex;
@@ -626,23 +824,23 @@ public sealed class ClusterPageCache
             }
 
             // 2. Enqueue missing pages for requested DAG refinement groups
-            _asset.CollectMissingPagesForRequestedGroups(groupReqMask, _pageResident, _tmpMissingPages);
-            ChannelWriter<ushort>? writer = _ioChannel?.Writer;
+            stream.Asset.CollectMissingPagesForRequestedGroups(groupReqMask, stream.PageResident, _tmpMissingPages);
+            ChannelWriter<ushort>? writer = stream.IoChannel?.Writer;
             if (writer is not null)
             {
                 for (int i = 0; i < _tmpMissingPages.Count; i++)
                 {
                     ushort pid = _tmpMissingPages[i];
-                    if (pid < _pageResident.Length && !_pageResident[pid] && !_pageQueued[pid])
+                    if (pid < stream.PageResident.Length && !stream.PageResident[pid] && !stream.PageQueued[pid])
                     {
-                        _pageQueued[pid] = true;
+                        stream.PageQueued[pid] = true;
                         if (writer.TryWrite(pid))
                         {
                             _pendingIoCount++;
                         }
                         else
                         {
-                            _pageQueued[pid] = false;
+                            stream.PageQueued[pid] = false;
                         }
                     }
                 }
@@ -650,7 +848,7 @@ public sealed class ClusterPageCache
         }
     }
 
-    private void StartWorker(ClusterLodAsset asset, uint generation)
+    private void StartStreamWorker(StreamState stream, ClusterLodAsset asset, uint generation)
     {
         var cts = new CancellationTokenSource();
         var channel = Channel.CreateBounded<ushort>(new BoundedChannelOptions(256)
@@ -660,11 +858,11 @@ public sealed class ClusterPageCache
             FullMode = BoundedChannelFullMode.DropWrite
         });
 
-        _workerCts = cts;
-        _ioChannel = channel;
+        stream.WorkerCts = cts;
+        stream.IoChannel = channel;
         CancellationToken ct = cts.Token;
 
-        _workerTask = Task.Run(async () =>
+        stream.WorkerTask = Task.Run(async () =>
         {
             try
             {
@@ -682,24 +880,24 @@ public sealed class ClusterPageCache
                     }
                     catch (Exception ex)
                     {
-                        GD.PrintErr($"ClusterPageCache: async ReadPage({pageId}) failed: {ex.Message}");
+                        GD.PrintErr($"ClusterPageCache: async ReadPage({pageId}) failed for stream {stream.StreamId}: {ex.Message}");
                     }
 
                     lock (_stateLock)
                     {
-                        if (_pendingIoCount > 0)
+                        if (generation == stream.MountGeneration && _pendingIoCount > 0)
                         {
                             _pendingIoCount--;
                         }
-                        if (pageBytes is null && generation == _mountGeneration && pageId < _pageQueued.Length)
+                        if (pageBytes is null && generation == stream.MountGeneration && pageId < stream.PageQueued.Length)
                         {
-                            _pageQueued[pageId] = false;
+                            stream.PageQueued[pageId] = false;
                         }
                     }
 
                     if (pageBytes is not null && !ct.IsCancellationRequested)
                     {
-                        _completedPages.Enqueue(new CompletedPage(generation, pageId, pageBytes));
+                        stream.CompletedPages.Enqueue(new CompletedPage(generation, pageId, pageBytes));
                     }
                 }
             }
@@ -710,23 +908,41 @@ public sealed class ClusterPageCache
         }, ct);
     }
 
-    private void StopWorker()
+    private static void StopStreamWorker(StreamState stream)
     {
-        CancellationTokenSource? cts = _workerCts;
-        Channel<ushort>? ch = _ioChannel;
-        _workerCts = null;
-        _ioChannel = null;
-        _workerTask = null;
+        CancellationTokenSource? cts = stream.WorkerCts;
+        Channel<ushort>? ch = stream.IoChannel;
+        stream.WorkerCts = null;
+        stream.IoChannel = null;
+        stream.WorkerTask = null;
 
         try { ch?.Writer.TryComplete(); } catch { }
         try { cts?.Cancel(); } catch { }
         try { cts?.Dispose(); } catch { }
     }
 
-    private bool TryAllocateSlotLocked(bool allowForceEvict, out int outSlot)
+    private void ReleaseStreamSlotsLocked(StreamState stream)
     {
-        // 1. Prefer any unoccupied dynamic slot
-        for (int s = _pinnedPageCount; s < _slots.Length; s++)
+        for (int s = 0; s < _slots.Length; s++)
+        {
+            if (_slots[s].Occupied && _slots[s].StreamId == stream.StreamId)
+            {
+                if (_slots[s].Pinned && _pinnedPageCount > 0)
+                {
+                    _pinnedPageCount--;
+                }
+                if (_residentPageCount > 0)
+                {
+                    _residentPageCount--;
+                }
+                _slots[s] = default;
+            }
+        }
+    }
+
+    private bool TryAllocatePinnedSlotLocked(out int outSlot)
+    {
+        for (int s = 0; s < _slots.Length; s++)
         {
             if (!_slots[s].Occupied)
             {
@@ -735,10 +951,42 @@ public sealed class ClusterPageCache
             }
         }
 
-        // 2. Otherwise pick the least-recently-used dynamic slot respecting the 4-frame grace window
+        // Fall back to evicting the oldest non-pinned dynamic slot
         int bestSlot = -1;
         ulong bestFrame = ulong.MaxValue;
-        for (int s = _pinnedPageCount; s < _slots.Length; s++)
+        for (int s = 0; s < _slots.Length; s++)
+        {
+            if (_slots[s].Pinned)
+            {
+                continue;
+            }
+            if (_slots[s].LastUsedFrame < bestFrame)
+            {
+                bestFrame = _slots[s].LastUsedFrame;
+                bestSlot = s;
+            }
+        }
+
+        outSlot = bestSlot;
+        return bestSlot >= 0;
+    }
+
+    private bool TryAllocateSlotLocked(bool allowForceEvict, out int outSlot)
+    {
+        // 1. Prefer any unoccupied dynamic slot
+        for (int s = 0; s < _slots.Length; s++)
+        {
+            if (!_slots[s].Occupied)
+            {
+                outSlot = s;
+                return true;
+            }
+        }
+
+        // 2. Otherwise pick the least-recently-used non-pinned slot respecting the 4-frame grace window
+        int bestSlot = -1;
+        ulong bestFrame = ulong.MaxValue;
+        for (int s = 0; s < _slots.Length; s++)
         {
             if (_slots[s].Pinned)
             {
@@ -773,32 +1021,54 @@ public sealed class ClusterPageCache
         return false;
     }
 
-    private void InstallPageInSlotLocked(RenderingDevice rd, int slot, ushort pageId, ReadOnlySpan<byte> pageBytes)
+    private void EvictSlotIfOccupiedLocked(int slot)
     {
-        if (_slots[slot].Occupied)
+        if (!_slots[slot].Occupied)
         {
-            ushort evictedPage = _slots[slot].PageId;
-            if (evictedPage < _pageToSlot.Length && _pageToSlot[evictedPage] == (uint)slot)
-            {
-                _pageToSlot[evictedPage] = NonResidentSlot;
-                _pageResident[evictedPage] = false;
-                _residentPageCount--;
-                _evictionCount++;
-            }
+            return;
         }
+
+        int evictedStreamId = _slots[slot].StreamId;
+        ushort evictedPage = _slots[slot].PageId;
+        if (_streams.TryGetValue(evictedStreamId, out StreamState? evictedStream)
+            && evictedPage < evictedStream.PageToSlot.Length
+            && evictedStream.PageToSlot[evictedPage] == (uint)slot)
+        {
+            evictedStream.PageToSlot[evictedPage] = NonResidentSlot;
+            evictedStream.PageResident[evictedPage] = false;
+            if (evictedStream.ResidentPageCount > 0)
+            {
+                evictedStream.ResidentPageCount--;
+            }
+            evictedStream.ResidencyDirty = true;
+            if (_residentPageCount > 0)
+            {
+                _residentPageCount--;
+            }
+            _evictionCount++;
+        }
+        _slots[slot] = default;
+    }
+
+    private void InstallPageInSlotLocked(RenderingDevice rd, StreamState stream, int slot, ushort pageId, ReadOnlySpan<byte> pageBytes)
+    {
+        EvictSlotIfOccupiedLocked(slot);
 
         UploadPageRow(rd, slot, pageBytes);
 
         _slots[slot] = new SlotEntry
         {
+            StreamId = stream.StreamId,
             PageId = pageId,
             Occupied = true,
             Pinned = false,
             LastUsedFrame = _frameIndex
         };
-        _pageToSlot[pageId] = (uint)slot;
-        _pageResident[pageId] = true;
-        _pageQueued[pageId] = false;
+        stream.PageToSlot[pageId] = (uint)slot;
+        stream.PageResident[pageId] = true;
+        stream.PageQueued[pageId] = false;
+        stream.ResidentPageCount++;
+        stream.ResidencyDirty = true;
         _residentPageCount++;
     }
 
@@ -824,37 +1094,61 @@ public sealed class ClusterPageCache
             0u);
     }
 
-    private void UploadResidencyBuffersLocked(RenderingDevice rd)
+    private void FlushDirtyPeerResidencyLocked(RenderingDevice rd, StreamState excludeStream)
     {
-        if (_asset is null)
+        foreach (StreamState s in _streams.Values)
+        {
+            if (!ReferenceEquals(s, excludeStream) && s.ResidencyDirty && s.Asset is not null && s.PageResidentSsboRd.IsValid)
+            {
+                UploadResidencyBuffersLocked(rd, s);
+                s.ResidencyDirty = false;
+            }
+        }
+    }
+
+    private void FlushAllDirtyResidencyLocked(RenderingDevice rd)
+    {
+        foreach (StreamState s in _streams.Values)
+        {
+            if (s.ResidencyDirty && s.Asset is not null && s.PageResidentSsboRd.IsValid)
+            {
+                UploadResidencyBuffersLocked(rd, s);
+                s.ResidencyDirty = false;
+            }
+        }
+    }
+
+    private static void UploadResidencyBuffersLocked(RenderingDevice rd, StreamState stream)
+    {
+        if (stream.Asset is null)
         {
             return;
         }
-        _asset.ComputePrefixResidentGroups(_pageResident, _groupResidentBitset);
-        MemoryMarshal.AsBytes(_pageToSlot.AsSpan()).CopyTo(_pageResidentBytes);
-        MemoryMarshal.AsBytes(_groupResidentBitset.AsSpan()).CopyTo(_groupResidentBytes);
-        rd.BufferUpdate(_pageResidentSsboRd, 0u, (uint)_pageResidentBytes.Length, _pageResidentBytes);
-        rd.BufferUpdate(_groupResidentSsboRd, 0u, (uint)_groupResidentBytes.Length, _groupResidentBytes);
+        stream.Asset.ComputePrefixResidentGroups(stream.PageResident, stream.GroupResidentBitset);
+        MemoryMarshal.AsBytes(stream.PageToSlot.AsSpan()).CopyTo(stream.PageResidentBytes);
+        MemoryMarshal.AsBytes(stream.GroupResidentBitset.AsSpan()).CopyTo(stream.GroupResidentBytes);
+        rd.BufferUpdate(stream.PageResidentSsboRd, 0u, (uint)stream.PageResidentBytes.Length, stream.PageResidentBytes);
+        rd.BufferUpdate(stream.GroupResidentSsboRd, 0u, (uint)stream.GroupResidentBytes.Length, stream.GroupResidentBytes);
     }
 
-    private void FreePerAssetBuffers(RenderingDevice rd)
+    private static void FreeStreamBuffers(RenderingDevice rd, StreamState stream)
     {
-        if (_pageResidentSsboRd.IsValid)
+        if (stream.PageResidentSsboRd.IsValid)
         {
-            rd.FreeRid(_pageResidentSsboRd);
-            _pageResidentSsboRd = new Rid();
+            rd.FreeRid(stream.PageResidentSsboRd);
+            stream.PageResidentSsboRd = new Rid();
         }
-        if (_groupResidentSsboRd.IsValid)
+        if (stream.GroupResidentSsboRd.IsValid)
         {
-            rd.FreeRid(_groupResidentSsboRd);
-            _groupResidentSsboRd = new Rid();
+            rd.FreeRid(stream.GroupResidentSsboRd);
+            stream.GroupResidentSsboRd = new Rid();
         }
         for (int i = 0; i < FeedbackRingSize; i++)
         {
-            if (_feedbackSsboRd[i].IsValid)
+            if (stream.FeedbackSsboRd[i].IsValid)
             {
-                rd.FreeRid(_feedbackSsboRd[i]);
-                _feedbackSsboRd[i] = new Rid();
+                rd.FreeRid(stream.FeedbackSsboRd[i]);
+                stream.FeedbackSsboRd[i] = new Rid();
             }
         }
     }

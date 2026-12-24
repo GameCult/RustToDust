@@ -6,21 +6,36 @@ using RustToDust.Core;
 
 namespace RustToDust.Client;
 
+public enum ClusterStreamId
+{
+    ValereCliffs = 0,
+    CityRcga = 1
+}
+
 /// <summary>
-/// Runtime GPU-driven cluster-LOD renderer (cut-vg3, Option A: Stock Godot 4.9 Indirect MultiMesh +
-/// <see cref="Texture2Drd"/> vertex pulling + 2-phase Reverse-Z Hi-Z via <see cref="ClusterHiZCompositorEffect"/>
-/// + native 4-cascade <see cref="DirectionalLight3D"/> shadows).
+/// Multi-stream runtime GPU-driven cluster-LOD renderer (cut-vg3 / cut-vg4a / cut-vg4b2):
+/// Stock Godot 4.9 Indirect MultiMesh + shared <see cref="Texture2Drd"/> vertex pulling from a single
+/// 64 MiB <see cref="ClusterPageCache"/> + 2-phase Reverse-Z Hi-Z via <see cref="ClusterHiZCompositorEffect"/>
+/// (for <see cref="ClusterStreamId.ValereCliffs"/>) + native 4-cascade <see cref="DirectionalLight3D"/> shadows.
 /// </summary>
 public sealed partial class ClusterLodRenderer : Node3D
 {
     public const string CullPhase1ShaderPath = "res://shaders/clod_cull_phase1.glsl";
     public const string CliffMaterialShaderPath = "res://shaders/clod_cluster_cliff.gdshader";
+    public const string RcgaMaterialShaderPath = "res://shaders/clod_cluster_rcga.gdshader";
 
     public const int MaxMainVisibleClusters = 16_384;
     public const int MaxShadowVisibleClusters = 8_192;
     public const int MaxCandidateOccludedClusters = 16_384;
+
+    public const int RcgaMaxMainVisibleClusters = 65_536;
+    public const int RcgaMaxShadowVisibleClusters = 24_576;
+    public const int RcgaMaxCandidateOccludedClusters = 64;
+
     public const int DummyMeshVertexCount = 372; // 124 tris * 3 verts (non-indexed)
     public const int PageAtlasWidthTexels = 8192; // 8192 * 8B (RGBA16UI) = 65536B (exact 1 page per row)
+
+    private const int StreamCount = 2;
 
     [StructLayout(LayoutKind.Sequential, Pack = 4)]
     private struct GpuClodCluster
@@ -84,6 +99,54 @@ public sealed partial class ClusterLodRenderer : Node3D
         }
     }
 
+    private sealed class ClusterStream
+    {
+        public readonly ClusterStreamId Id;
+        public readonly string ShaderPath;
+        public readonly int MaxMainInstances;
+        public readonly int MaxShadowInstances;
+        public readonly int MaxCandidateOccluded;
+        public readonly bool EnableHiZCulling;
+
+        public ShaderMaterial? Material;
+        public Rid MainMmRid;
+        public Rid ShadowMmRid;
+        public Rid MainInstRid;
+        public Rid ShadowInstRid;
+        public bool MultiMeshesAllocated;
+
+        // Render-thread owned RD resources
+        public Rid MainCmdRd;
+        public Rid MainBufRd;
+        public Rid ShadowCmdRd;
+        public Rid ShadowBufRd;
+        public Rid ClusterDescSsboRd;
+        public Rid CandidateOccludedSsboRd;
+        public int UploadedClusterCount;
+        public int UploadedPageCount;
+        public int UploadedGroupCount;
+
+        public ClusterLodAsset? Asset;
+        public string? LoadedClodPath;
+        public bool IsActive;
+
+        public ClusterStream(
+            ClusterStreamId id,
+            string shaderPath,
+            int maxMainInstances,
+            int maxShadowInstances,
+            int maxCandidateOccluded,
+            bool enableHiZCulling)
+        {
+            Id = id;
+            ShaderPath = shaderPath;
+            MaxMainInstances = maxMainInstances;
+            MaxShadowInstances = maxShadowInstances;
+            MaxCandidateOccluded = maxCandidateOccluded;
+            EnableHiZCulling = enableHiZCulling;
+        }
+    }
+
     private static readonly uint CullPhase1UboBytes = (uint)Marshal.SizeOf<CullPhase1Ubo>();
     private static readonly int GpuClusterBytes = Marshal.SizeOf<GpuClodCluster>();
 
@@ -93,22 +156,18 @@ public sealed partial class ClusterLodRenderer : Node3D
     private readonly byte[] _mode1PushBytes = new byte[16];
     private readonly byte[] _mode2PushBytes = new byte[16];
     private readonly ClusterPageCache _pageCache = new();
+    private readonly ClusterStream[] _streams;
 
     private Camera3D? _camera;
     private Viewport? _viewport;
     private ClusterHiZCompositorEffect? _hiZEffect;
 
+    // Shared RS objects
     private ArrayMesh? _dummyMesh;
-    private ShaderMaterial? _cliffMat;
     private Texture2Drd? _pageAtlasTex2dRd;
+    private bool _sharedRsAllocated;
 
-    private Rid _mainMmRid;
-    private Rid _shadowMmRid;
-    private Rid _mainInstRid;
-    private Rid _shadowInstRid;
-    private bool _multiMeshesAllocated;
-
-    // Render-thread owned RD resources
+    // Shared render-thread owned RD resources
     private RenderingDevice? _rd;
     private bool _rdInitialized;
     private bool _rdFailed;
@@ -119,28 +178,46 @@ public sealed partial class ClusterLodRenderer : Node3D
     private Rid _fallbackHiZRid;
     private Rid _dummyPageAtlasRd;
 
-    private Rid _mainCmdRd;
-    private Rid _mainBufRd;
-    private Rid _shadowCmdRd;
-    private Rid _shadowBufRd;
-
-    private Rid _clusterDescSsboRd;
-    private Rid _candidateOccludedSsboRd;
-    private int _uploadedClusterCount;
-    private int _uploadedPageCount;
-    private int _uploadedGroupCount;
-
-    private ClusterLodAsset? _asset;
-    private string? _loadedClodPath;
-    private bool _isActive;
     private bool _framePreDrawConnected;
     private float _mainErrorBudgetPx = 1.0f;
     private float _shadowErrorBudgetPx = 4.0f;
     private float _shadowMaxDistM = 280f;
 
-    public bool IsActive => _isActive && _asset is not null && !_rdFailed && !_isHeadless;
-    public int LoadedClusterCount => _asset?.ClusterCount ?? 0;
-    public int LoadedPageCount => _asset?.PageCount ?? 0;
+    public bool IsActive =>
+        !_rdFailed && !_isHeadless && (IsStreamActive(ClusterStreamId.ValereCliffs) || IsStreamActive(ClusterStreamId.CityRcga));
+
+    public bool IsStreamActive(ClusterStreamId streamId)
+    {
+        ClusterStream s = _streams[(int)streamId];
+        return s.IsActive && s.Asset is not null && !_rdFailed && !_isHeadless;
+    }
+
+    public int LoadedClusterCount
+    {
+        get
+        {
+            int sum = 0;
+            for (int i = 0; i < _streams.Length; i++)
+            {
+                sum += _streams[i].Asset?.ClusterCount ?? 0;
+            }
+            return sum;
+        }
+    }
+
+    public int LoadedPageCount
+    {
+        get
+        {
+            int sum = 0;
+            for (int i = 0; i < _streams.Length; i++)
+            {
+                sum += _streams[i].Asset?.PageCount ?? 0;
+            }
+            return sum;
+        }
+    }
+
     public int PinnedPageCount => _pageCache.PinnedPageCount;
     public int ResidentPageCount => _pageCache.ResidentPageCount;
     public int PendingIoCount => _pageCache.PendingIoCount;
@@ -154,21 +231,48 @@ public sealed partial class ClusterLodRenderer : Node3D
         BitConverter.TryWriteBytes(_mode0PushBytes.AsSpan(0, 4), 0u);
         BitConverter.TryWriteBytes(_mode1PushBytes.AsSpan(0, 4), 1u);
         BitConverter.TryWriteBytes(_mode2PushBytes.AsSpan(0, 4), 2u);
+
+        _streams = new ClusterStream[StreamCount];
+        _streams[(int)ClusterStreamId.ValereCliffs] = new ClusterStream(
+            ClusterStreamId.ValereCliffs,
+            CliffMaterialShaderPath,
+            MaxMainVisibleClusters,
+            MaxShadowVisibleClusters,
+            MaxCandidateOccludedClusters,
+            enableHiZCulling: true);
+        _streams[(int)ClusterStreamId.CityRcga] = new ClusterStream(
+            ClusterStreamId.CityRcga,
+            RcgaMaterialShaderPath,
+            RcgaMaxMainVisibleClusters,
+            RcgaMaxShadowVisibleClusters,
+            RcgaMaxCandidateOccludedClusters,
+            enableHiZCulling: false);
     }
 
     public void ConfigureCacheBudgetForTest(int maxAtlasSlots)
     {
         _pageCache.ConfigureCacheBudgetForTest(maxAtlasSlots);
-        if (_asset is not null && !_isHeadless && !_rdFailed && RenderingServer.GetRenderingDevice() is not null)
+        if (!_isHeadless && !_rdFailed && RenderingServer.GetRenderingDevice() is not null)
         {
-            UploadAssetToGpu(_asset);
-            RenderingServer.ForceSync();
+            bool anyMounted = false;
+            for (int i = 0; i < _streams.Length; i++)
+            {
+                if (_streams[i].Asset is { } asset)
+                {
+                    UploadStreamAssetToGpu(_streams[i], asset);
+                    anyMounted = true;
+                }
+            }
+            if (anyMounted)
+            {
+                RenderingServer.ForceSync();
+            }
         }
     }
 
     public void FlushPendingPagesSync()
     {
-        if (!_isActive || _asset is null || _rdFailed || _isHeadless || RenderingServer.GetRenderingDevice() is null)
+        if (!IsActive || _rdFailed || _isHeadless || RenderingServer.GetRenderingDevice() is null)
         {
             return;
         }
@@ -179,9 +283,9 @@ public sealed partial class ClusterLodRenderer : Node3D
         float budgetPx = _mainErrorBudgetPx;
         RenderingServer.CallOnRenderThread(Callable.From(() =>
         {
-            if (_rdInitialized && !_rdFailed && _rd is not null && _pageCache.IsMounted)
+            if (_rdInitialized && !_rdFailed && _rd is not null && _pageCache.IsAnyStreamMounted)
             {
-                _pageCache.FlushPagesForCameraSync(_rd, camPos, pxPerM, nearM, budgetPx);
+                _pageCache.FlushAllStreamsForCameraSync(_rd, camPos, pxPerM, nearM, budgetPx);
             }
         }));
         RenderingServer.ForceSync();
@@ -223,7 +327,7 @@ public sealed partial class ClusterLodRenderer : Node3D
         {
             return;
         }
-        EnsureRenderingServerObjects();
+        EnsureSharedRenderingServerObjects();
         if (!_framePreDrawConnected && RenderingServer.Singleton is not null)
         {
             RenderingServer.Singleton.FramePreDraw += OnFramePreDraw;
@@ -244,16 +348,28 @@ public sealed partial class ClusterLodRenderer : Node3D
 
     public void SetActive(bool active)
     {
-        _isActive = active && _asset is not null && !_rdFailed && !_isHeadless;
-        if (_mainInstRid.IsValid)
+        for (int i = 0; i < _streams.Length; i++)
         {
-            RenderingServer.InstanceSetVisible(_mainInstRid, _isActive);
+            SetStreamActive((ClusterStreamId)i, active);
         }
-        if (_shadowInstRid.IsValid)
+    }
+
+    public void SetStreamActive(ClusterStreamId streamId, bool active)
+    {
+        ClusterStream stream = _streams[(int)streamId];
+        stream.IsActive = active && stream.Asset is not null && !_rdFailed && !_isHeadless;
+        if (stream.MainInstRid.IsValid)
         {
-            RenderingServer.InstanceSetVisible(_shadowInstRid, _isActive);
+            RenderingServer.InstanceSetVisible(stream.MainInstRid, stream.IsActive);
         }
-        _hiZEffect?.SetClusterActive(_isActive);
+        if (stream.ShadowInstRid.IsValid)
+        {
+            RenderingServer.InstanceSetVisible(stream.ShadowInstRid, stream.IsActive);
+        }
+        if (stream.EnableHiZCulling)
+        {
+            _hiZEffect?.SetClusterActive(stream.IsActive);
+        }
     }
 
     public bool TryMountClodFile(
@@ -262,71 +378,129 @@ public sealed partial class ClusterLodRenderer : Node3D
         AtmosphereSystem atmosphere,
         float elapsedSeconds)
     {
+        ClusterStream stream = _streams[(int)ClusterStreamId.ValereCliffs];
         if (_isHeadless || _rdFailed || RenderingServer.GetRenderingDevice() is null)
         {
-            SetActive(false);
+            SetStreamActive(ClusterStreamId.ValereCliffs, false);
             return false;
         }
 
         if (string.IsNullOrWhiteSpace(clodPath) || !File.Exists(clodPath))
         {
-            SetActive(false);
+            SetStreamActive(ClusterStreamId.ValereCliffs, false);
             return false;
         }
 
-        EnsureRenderingServerObjects();
+        EnsureSharedRenderingServerObjects();
+        EnsureStreamRenderingServerObjects(stream);
 
-        if (!string.Equals(_loadedClodPath, clodPath, StringComparison.OrdinalIgnoreCase) || _asset is null)
+        if (!string.Equals(stream.LoadedClodPath, clodPath, StringComparison.OrdinalIgnoreCase) || stream.Asset is null)
         {
             try
             {
                 ClusterLodAsset loaded = ClusterLodAsset.Open(clodPath);
-                _asset = loaded;
-                _loadedClodPath = clodPath;
-                UploadAssetToGpu(loaded);
+                stream.Asset = loaded;
+                stream.LoadedClodPath = clodPath;
+                UploadStreamAssetToGpu(stream, loaded);
             }
             catch (Exception ex)
             {
                 GD.PrintErr($"ClusterLodRenderer: failed to load '{clodPath}': {ex.Message}");
-                _asset = null;
-                _loadedClodPath = null;
-                SetActive(false);
+                stream.Asset = null;
+                stream.LoadedClodPath = null;
+                SetStreamActive(ClusterStreamId.ValereCliffs, false);
                 return false;
             }
         }
 
         SyncCliffMaterialAndHiZBinding(terrain, atmosphere, elapsedSeconds);
-        SetActive(true);
-        return IsActive;
+        SetStreamActive(ClusterStreamId.ValereCliffs, true);
+        return IsStreamActive(ClusterStreamId.ValereCliffs);
+    }
+
+    public bool TryMountRcgaStream(
+        string clodPath,
+        WorldCityRenderer worldCity,
+        AtmosphereSystem atmosphere)
+    {
+        ClusterStream stream = _streams[(int)ClusterStreamId.CityRcga];
+        if (_isHeadless || _rdFailed || RenderingServer.GetRenderingDevice() is null)
+        {
+            SetStreamActive(ClusterStreamId.CityRcga, false);
+            return false;
+        }
+
+        if (string.IsNullOrWhiteSpace(clodPath) || !File.Exists(clodPath))
+        {
+            SetStreamActive(ClusterStreamId.CityRcga, false);
+            return false;
+        }
+
+        EnsureSharedRenderingServerObjects();
+        EnsureStreamRenderingServerObjects(stream);
+
+        if (!string.Equals(stream.LoadedClodPath, clodPath, StringComparison.OrdinalIgnoreCase) || stream.Asset is null)
+        {
+            try
+            {
+                ClusterLodAsset loaded = ClusterLodAsset.Open(clodPath);
+                stream.Asset = loaded;
+                stream.LoadedClodPath = clodPath;
+                UploadStreamAssetToGpu(stream, loaded);
+            }
+            catch (Exception ex)
+            {
+                GD.PrintErr($"ClusterLodRenderer: failed to load RCGA '{clodPath}': {ex.Message}");
+                stream.Asset = null;
+                stream.LoadedClodPath = null;
+                SetStreamActive(ClusterStreamId.CityRcga, false);
+                return false;
+            }
+        }
+
+        if (stream.Material is not null)
+        {
+            worldCity.ApplyRcgaClodMaterialParams(stream.Material);
+        }
+
+        if (atmosphere.Sun is not null && GodotObject.IsInstanceValid(atmosphere.Sun))
+        {
+            _shadowMaxDistM = atmosphere.Sun.DirectionalShadowMaxDistance;
+        }
+
+        SetStreamActive(ClusterStreamId.CityRcga, true);
+        return IsStreamActive(ClusterStreamId.CityRcga);
     }
 
     public void SyncCliffMaterialAndHiZBinding(TerrainRenderer terrain, AtmosphereSystem atmosphere, float elapsedSeconds)
     {
-        if (_asset is null || _cliffMat is null)
+        ClusterStream stream = _streams[(int)ClusterStreamId.ValereCliffs];
+        if (stream.Asset is null || stream.Material is null)
         {
             return;
         }
 
+        ShaderMaterial cliffMat = stream.Material;
         TerrainPbrAssets? pbr = terrain.PbrAssets;
         if (pbr is not null)
         {
-            _cliffMat.SetShaderParameter("u_pbr_albedo_arr", pbr.AlbedoArray);
-            _cliffMat.SetShaderParameter("u_pbr_normal_arr", pbr.NormalArray);
-            _cliffMat.SetShaderParameter("u_pbr_ormh_arr", pbr.OrmhArray);
+            cliffMat.SetShaderParameter("u_pbr_albedo_arr", pbr.AlbedoArray);
+            cliffMat.SetShaderParameter("u_pbr_normal_arr", pbr.NormalArray);
+            cliffMat.SetShaderParameter("u_pbr_ormh_arr", pbr.OrmhArray);
             if (pbr.LayerMeanLinearRgb.Length >= 7)
             {
                 Vector3 m0 = pbr.LayerMeanLinearRgb[0];
                 Vector3 m1 = pbr.LayerMeanLinearRgb[1];
                 Vector3 m2 = pbr.LayerMeanLinearRgb[2];
                 Vector3 m6 = pbr.LayerMeanLinearRgb[6];
-                _cliffMat.SetShaderParameter("u_layer_means_0", new Vector4(m0.X, m0.Y, m0.Z, 1f));
-                _cliffMat.SetShaderParameter("u_layer_means_1", new Vector4(m1.X, m1.Y, m1.Z, 1f));
-                _cliffMat.SetShaderParameter("u_layer_means_2", new Vector4(m2.X, m2.Y, m2.Z, 1f));
-                _cliffMat.SetShaderParameter("u_layer_means_6", new Vector4(m6.X, m6.Y, m6.Z, 1f));
+                cliffMat.SetShaderParameter("u_layer_means_0", new Vector4(m0.X, m0.Y, m0.Z, 1f));
+                cliffMat.SetShaderParameter("u_layer_means_1", new Vector4(m1.X, m1.Y, m1.Z, 1f));
+                cliffMat.SetShaderParameter("u_layer_means_2", new Vector4(m2.X, m2.Y, m2.Z, 1f));
+                cliffMat.SetShaderParameter("u_layer_means_6", new Vector4(m6.X, m6.Y, m6.Z, 1f));
             }
             if (pbr.LayerWorldScales.Length >= 7)
             {
-                _cliffMat.SetShaderParameter("u_layer_world_scales", new Vector4(
+                cliffMat.SetShaderParameter("u_layer_world_scales", new Vector4(
                     pbr.LayerWorldScales[0],
                     pbr.LayerWorldScales[1],
                     pbr.LayerWorldScales[2],
@@ -336,13 +510,13 @@ public sealed partial class ClusterLodRenderer : Node3D
 
         if (terrain.SionSurfaceTex is not null)
         {
-            _cliffMat.SetShaderParameter("u_surface_tex", terrain.SionSurfaceTex);
+            cliffMat.SetShaderParameter("u_surface_tex", terrain.SionSurfaceTex);
         }
         if (terrain.SionMaskTex is not null)
         {
-            _cliffMat.SetShaderParameter("u_base_mask_tex", terrain.SionMaskTex);
+            cliffMat.SetShaderParameter("u_base_mask_tex", terrain.SionMaskTex);
         }
-        _cliffMat.SetShaderParameter("u_map_size_meters", terrain.MapSizeMeters);
+        cliffMat.SetShaderParameter("u_map_size_meters", terrain.MapSizeMeters);
 
         _shadowMaxDistM = atmosphere.Sun is not null && GodotObject.IsInstanceValid(atmosphere.Sun)
             ? atmosphere.Sun.DirectionalShadowMaxDistance
@@ -358,17 +532,17 @@ public sealed partial class ClusterLodRenderer : Node3D
                 weather.GetSnowLineWorldY(),
                 elapsedSeconds);
 
-            Vector3 bMin = new(_asset.Header.BoundsMin.X, _asset.Header.BoundsMin.Y, _asset.Header.BoundsMin.Z);
+            Vector3 bMin = new(stream.Asset.Header.BoundsMin.X, stream.Asset.Header.BoundsMin.Y, stream.Asset.Header.BoundsMin.Z);
             Vector3 bSize = new(
-                _asset.Header.BoundsMax.X - _asset.Header.BoundsMin.X,
-                _asset.Header.BoundsMax.Y - _asset.Header.BoundsMin.Y,
-                _asset.Header.BoundsMax.Z - _asset.Header.BoundsMin.Z);
+                stream.Asset.Header.BoundsMax.X - stream.Asset.Header.BoundsMin.X,
+                stream.Asset.Header.BoundsMax.Y - stream.Asset.Header.BoundsMin.Y,
+                stream.Asset.Header.BoundsMax.Z - stream.Asset.Header.BoundsMin.Z);
 
             _hiZEffect.UpdateClusterBinding(b =>
             {
                 b.Active = true;
-                b.ClusterCount = _asset.ClusterCount;
-                b.MaxCandidateOccluded = MaxCandidateOccludedClusters;
+                b.ClusterCount = stream.Asset.ClusterCount;
+                b.MaxCandidateOccluded = stream.MaxCandidateOccluded;
                 b.BoundsMin = bMin;
                 b.BoundsSize = bSize;
                 b.PbrAssets = pbr;
@@ -388,14 +562,14 @@ public sealed partial class ClusterLodRenderer : Node3D
         }
     }
 
-    private void EnsureRenderingServerObjects()
+    private void EnsureSharedRenderingServerObjects()
     {
-        if (_multiMeshesAllocated)
+        if (_sharedRsAllocated)
         {
             return;
         }
 
-        // 1. Dummy non-indexed 372-vertex ArrayMesh (124 tris max)
+        // 1. Shared dummy non-indexed 372-vertex ArrayMesh (124 tris max)
         var verts = new Vector3[DummyMeshVertexCount];
         var arrays = new Godot.Collections.Array();
         arrays.Resize((int)Mesh.ArrayType.Max);
@@ -403,85 +577,97 @@ public sealed partial class ClusterLodRenderer : Node3D
         _dummyMesh = new ArrayMesh();
         _dummyMesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, arrays);
 
-        Shader cliffShader = GD.Load<Shader>(CliffMaterialShaderPath)
-            ?? throw new InvalidOperationException($"ClusterLodRenderer: failed to load '{CliffMaterialShaderPath}'.");
-        _cliffMat = new ShaderMaterial { Shader = cliffShader };
         _pageAtlasTex2dRd = new Texture2Drd();
-        _cliffMat.SetShaderParameter("u_page_atlas", _pageAtlasTex2dRd);
+        _sharedRsAllocated = true;
 
-        // 2-4. Exact MultiMesh setup sequence (Soul Fix #2):
-        //      SetMesh BEFORE AllocateData; NEVER call SetVisibleInstances/SetTransform/SetBuffer after allocation!
-        var initialBounds = new Aabb(new Vector3(-2000f, -500f, -2000f), new Vector3(4000f, 2000f, 4000f));
-
-        _mainMmRid = RenderingServer.MultimeshCreate();
-        RenderingServer.MultimeshSetMesh(_mainMmRid, _dummyMesh.GetRid());
-        RenderingServer.MultimeshAllocateData(
-            _mainMmRid,
-            MaxMainVisibleClusters,
-            RenderingServer.MultimeshTransformFormat.Transform3D,
-            colorFormat: false,
-            customDataFormat: true,
-            useIndirect: true);
-        RenderingServer.MultimeshSetCustomAabb(_mainMmRid, initialBounds);
-
-        _shadowMmRid = RenderingServer.MultimeshCreate();
-        RenderingServer.MultimeshSetMesh(_shadowMmRid, _dummyMesh.GetRid());
-        RenderingServer.MultimeshAllocateData(
-            _shadowMmRid,
-            MaxShadowVisibleClusters,
-            RenderingServer.MultimeshTransformFormat.Transform3D,
-            colorFormat: false,
-            customDataFormat: true,
-            useIndirect: true);
-        RenderingServer.MultimeshSetCustomAabb(_shadowMmRid, initialBounds);
-
-        Rid scenarioRid = GetWorld3D()?.Scenario ?? new Rid();
-
-        _mainInstRid = RenderingServer.InstanceCreate();
-        RenderingServer.InstanceSetBase(_mainInstRid, _mainMmRid);
-        if (scenarioRid.IsValid)
-        {
-            RenderingServer.InstanceSetScenario(_mainInstRid, scenarioRid);
-        }
-        RenderingServer.InstanceGeometrySetMaterialOverride(_mainInstRid, _cliffMat.GetRid());
-        RenderingServer.InstanceGeometrySetCastShadowsSetting(_mainInstRid, RenderingServer.ShadowCastingSetting.Off);
-        RenderingServer.InstanceSetVisible(_mainInstRid, false);
-
-        _shadowInstRid = RenderingServer.InstanceCreate();
-        RenderingServer.InstanceSetBase(_shadowInstRid, _shadowMmRid);
-        if (scenarioRid.IsValid)
-        {
-            RenderingServer.InstanceSetScenario(_shadowInstRid, scenarioRid);
-        }
-        RenderingServer.InstanceGeometrySetMaterialOverride(_shadowInstRid, _cliffMat.GetRid());
-        RenderingServer.InstanceGeometrySetCastShadowsSetting(_shadowInstRid, RenderingServer.ShadowCastingSetting.ShadowsOnly);
-        RenderingServer.InstanceSetVisible(_shadowInstRid, false);
-
-        _multiMeshesAllocated = true;
-
-        // Initialize RD resources + bind valid dummy 4096x1 RGBA32UI page atlas before first draw
+        // Initialize shared RD resources + bind valid dummy 8192x1 RGBA16UI page atlas before first draw
         RenderingServer.CallOnRenderThread(Callable.From(RenderThreadInitBaseResources));
     }
 
-    private void UploadAssetToGpu(ClusterLodAsset asset)
+    private void EnsureStreamRenderingServerObjects(ClusterStream stream)
+    {
+        if (stream.MultiMeshesAllocated)
+        {
+            return;
+        }
+
+        EnsureSharedRenderingServerObjects();
+
+        Shader shader = GD.Load<Shader>(stream.ShaderPath)
+            ?? throw new InvalidOperationException($"ClusterLodRenderer: failed to load '{stream.ShaderPath}'.");
+        stream.Material = new ShaderMaterial { Shader = shader };
+        stream.Material.SetShaderParameter("u_page_atlas", _pageAtlasTex2dRd!);
+
+        // Exact MultiMesh setup sequence (Soul Fix #2):
+        // SetMesh BEFORE AllocateData; NEVER call SetVisibleInstances/SetTransform/SetBuffer after allocation!
+        var initialBounds = new Aabb(new Vector3(-2000f, -500f, -2000f), new Vector3(4000f, 2000f, 4000f));
+
+        stream.MainMmRid = RenderingServer.MultimeshCreate();
+        RenderingServer.MultimeshSetMesh(stream.MainMmRid, _dummyMesh!.GetRid());
+        RenderingServer.MultimeshAllocateData(
+            stream.MainMmRid,
+            stream.MaxMainInstances,
+            RenderingServer.MultimeshTransformFormat.Transform3D,
+            colorFormat: false,
+            customDataFormat: true,
+            useIndirect: true);
+        RenderingServer.MultimeshSetCustomAabb(stream.MainMmRid, initialBounds);
+
+        stream.ShadowMmRid = RenderingServer.MultimeshCreate();
+        RenderingServer.MultimeshSetMesh(stream.ShadowMmRid, _dummyMesh.GetRid());
+        RenderingServer.MultimeshAllocateData(
+            stream.ShadowMmRid,
+            stream.MaxShadowInstances,
+            RenderingServer.MultimeshTransformFormat.Transform3D,
+            colorFormat: false,
+            customDataFormat: true,
+            useIndirect: true);
+        RenderingServer.MultimeshSetCustomAabb(stream.ShadowMmRid, initialBounds);
+
+        Rid scenarioRid = GetWorld3D()?.Scenario ?? new Rid();
+
+        stream.MainInstRid = RenderingServer.InstanceCreate();
+        RenderingServer.InstanceSetBase(stream.MainInstRid, stream.MainMmRid);
+        if (scenarioRid.IsValid)
+        {
+            RenderingServer.InstanceSetScenario(stream.MainInstRid, scenarioRid);
+        }
+        RenderingServer.InstanceGeometrySetMaterialOverride(stream.MainInstRid, stream.Material.GetRid());
+        RenderingServer.InstanceGeometrySetCastShadowsSetting(stream.MainInstRid, RenderingServer.ShadowCastingSetting.Off);
+        RenderingServer.InstanceSetVisible(stream.MainInstRid, false);
+
+        stream.ShadowInstRid = RenderingServer.InstanceCreate();
+        RenderingServer.InstanceSetBase(stream.ShadowInstRid, stream.ShadowMmRid);
+        if (scenarioRid.IsValid)
+        {
+            RenderingServer.InstanceSetScenario(stream.ShadowInstRid, scenarioRid);
+        }
+        RenderingServer.InstanceGeometrySetMaterialOverride(stream.ShadowInstRid, stream.Material.GetRid());
+        RenderingServer.InstanceGeometrySetCastShadowsSetting(stream.ShadowInstRid, RenderingServer.ShadowCastingSetting.ShadowsOnly);
+        RenderingServer.InstanceSetVisible(stream.ShadowInstRid, false);
+
+        stream.MultiMeshesAllocated = true;
+    }
+
+    private void UploadStreamAssetToGpu(ClusterStream stream, ClusterLodAsset asset)
     {
         Vector3 bMin = new(asset.Header.BoundsMin.X, asset.Header.BoundsMin.Y, asset.Header.BoundsMin.Z);
         Vector3 bMax = new(asset.Header.BoundsMax.X, asset.Header.BoundsMax.Y, asset.Header.BoundsMax.Z);
         Vector3 bSize = bMax - bMin;
         var boundsAabb = new Aabb(bMin, bSize);
 
-        if (_mainMmRid.IsValid)
+        if (stream.MainMmRid.IsValid)
         {
-            RenderingServer.MultimeshSetCustomAabb(_mainMmRid, boundsAabb);
+            RenderingServer.MultimeshSetCustomAabb(stream.MainMmRid, boundsAabb);
         }
-        if (_shadowMmRid.IsValid)
+        if (stream.ShadowMmRid.IsValid)
         {
-            RenderingServer.MultimeshSetCustomAabb(_shadowMmRid, boundsAabb);
+            RenderingServer.MultimeshSetCustomAabb(stream.ShadowMmRid, boundsAabb);
         }
-        if (_cliffMat is not null)
+        if (stream.Material is not null)
         {
-            _cliffMat.SetShaderParameter("u_bounds_min", bMin);
-            _cliffMat.SetShaderParameter("u_bounds_size", bSize);
+            stream.Material.SetShaderParameter("u_bounds_min", bMin);
+            stream.Material.SetShaderParameter("u_bounds_size", bSize);
         }
 
         // Pack 80-byte cluster descriptors (logical PageId + DAG group indices; dynamic pages stream on demand)
@@ -514,7 +700,7 @@ public sealed partial class ClusterLodRenderer : Node3D
         byte[] clusterBytes = new byte[clusterCount * GpuClusterBytes];
         MemoryMarshal.AsBytes(gpuClusters.AsSpan()).CopyTo(clusterBytes);
 
-        RenderingServer.CallOnRenderThread(Callable.From(() => RenderThreadUploadAsset(asset, clusterBytes, clusterCount)));
+        RenderingServer.CallOnRenderThread(Callable.From(() => RenderThreadUploadStreamAsset(stream, asset, clusterBytes, clusterCount)));
     }
 
     private bool TryComputeCameraCutParams(out System.Numerics.Vector3 camPos, out float pxPerM, out float nearM)
@@ -548,7 +734,7 @@ public sealed partial class ClusterLodRenderer : Node3D
 
     private void OnFramePreDraw()
     {
-        if (!_isActive || _asset is null || _rdFailed || _isHeadless || RenderingServer.GetRenderingDevice() is null)
+        if (!IsActive || _rdFailed || _isHeadless || RenderingServer.GetRenderingDevice() is null)
         {
             return;
         }
@@ -604,7 +790,34 @@ public sealed partial class ClusterLodRenderer : Node3D
             _shadowErrorBudgetPx,
             _shadowMaxDistM);
 
-        RenderingServer.CallOnRenderThread(Callable.From(() => RenderThreadDispatchPhase1(frameParams)));
+        bool activeCliffs = IsStreamActive(ClusterStreamId.ValereCliffs);
+        bool activeRcga = IsStreamActive(ClusterStreamId.CityRcga);
+
+        RenderingServer.CallOnRenderThread(Callable.From(() =>
+        {
+            if (!_rdInitialized || _rdFailed || _rd is null || !_pageCache.IsAnyStreamMounted)
+            {
+                return;
+            }
+            if (SynchronousStreaming)
+            {
+                _pageCache.FlushAllStreamsForCameraSync(
+                    _rd,
+                    new System.Numerics.Vector3(frameParams.CamPos.X, frameParams.CamPos.Y, frameParams.CamPos.Z),
+                    frameParams.PxPerMeterAtUnitDist,
+                    frameParams.NearM,
+                    frameParams.MainErrorBudgetPx);
+            }
+            _pageCache.AdvanceFrame();
+            if (activeCliffs)
+            {
+                RenderThreadDispatchPhase1(_streams[(int)ClusterStreamId.ValereCliffs], frameParams);
+            }
+            if (activeRcga)
+            {
+                RenderThreadDispatchPhase1(_streams[(int)ClusterStreamId.CityRcga], frameParams);
+            }
+        }));
     }
 
     private void RenderThreadInitBaseResources()
@@ -629,7 +842,6 @@ public sealed partial class ClusterLodRenderer : Node3D
         }
 
         _cullUboRid = rd.UniformBufferCreate(CullPhase1UboBytes);
-        _candidateOccludedSsboRd = rd.StorageBufferCreate((uint)((1 + MaxCandidateOccludedClusters) * 4));
 
         _nearestMipSamplerRid = rd.SamplerCreate(new RDSamplerState
         {
@@ -677,23 +889,10 @@ public sealed partial class ClusterLodRenderer : Node3D
             _pageAtlasTex2dRd.TextureRdRid = _dummyPageAtlasRd;
         }
 
-        // Cache indirect MultiMesh RD RIDs on the render thread
-        _mainCmdRd = RenderingServer.MultimeshGetCommandBufferRdRid(_mainMmRid);
-        _mainBufRd = RenderingServer.MultimeshGetBufferRdRid(_mainMmRid);
-        _shadowCmdRd = RenderingServer.MultimeshGetCommandBufferRdRid(_shadowMmRid);
-        _shadowBufRd = RenderingServer.MultimeshGetBufferRdRid(_shadowMmRid);
-
-        if (!_mainCmdRd.IsValid || !_mainBufRd.IsValid || !_shadowCmdRd.IsValid || !_shadowBufRd.IsValid)
-        {
-            GD.PrintErr("ClusterLodRenderer: failed to obtain indirect MultiMesh RD buffer RIDs.");
-            _rdFailed = true;
-            return;
-        }
-
         _rdInitialized = true;
     }
 
-    private void RenderThreadUploadAsset(ClusterLodAsset asset, byte[] clusterBytes, int clusterCount)
+    private void RenderThreadUploadStreamAsset(ClusterStream stream, ClusterLodAsset asset, byte[] clusterBytes, int clusterCount)
     {
         if (!_rdInitialized)
         {
@@ -704,21 +903,41 @@ public sealed partial class ClusterLodRenderer : Node3D
             return;
         }
 
-        if (_clusterDescSsboRd.IsValid)
+        if (!stream.MainCmdRd.IsValid && stream.MainMmRid.IsValid && stream.ShadowMmRid.IsValid)
         {
-            _rd.FreeRid(_clusterDescSsboRd);
-            _clusterDescSsboRd = new Rid();
+            stream.MainCmdRd = RenderingServer.MultimeshGetCommandBufferRdRid(stream.MainMmRid);
+            stream.MainBufRd = RenderingServer.MultimeshGetBufferRdRid(stream.MainMmRid);
+            stream.ShadowCmdRd = RenderingServer.MultimeshGetCommandBufferRdRid(stream.ShadowMmRid);
+            stream.ShadowBufRd = RenderingServer.MultimeshGetBufferRdRid(stream.ShadowMmRid);
+            if (!stream.MainCmdRd.IsValid || !stream.MainBufRd.IsValid || !stream.ShadowCmdRd.IsValid || !stream.ShadowBufRd.IsValid)
+            {
+                GD.PrintErr($"ClusterLodRenderer: failed to obtain indirect MultiMesh RD buffer RIDs for stream {stream.Id}.");
+                _rdFailed = true;
+                return;
+            }
         }
-        if (_pageAtlasTex2dRd is not null && _dummyPageAtlasRd.IsValid)
+
+        if (!stream.CandidateOccludedSsboRd.IsValid)
+        {
+            stream.CandidateOccludedSsboRd = _rd.StorageBufferCreate((uint)((1 + stream.MaxCandidateOccluded) * 4));
+        }
+
+        if (stream.ClusterDescSsboRd.IsValid)
+        {
+            _rd.FreeRid(stream.ClusterDescSsboRd);
+            stream.ClusterDescSsboRd = new Rid();
+        }
+
+        if (_pageAtlasTex2dRd is not null && _dummyPageAtlasRd.IsValid && !_pageCache.PageAtlasTexRd.IsValid)
         {
             _pageAtlasTex2dRd.TextureRdRid = _dummyPageAtlasRd;
         }
 
-        _clusterDescSsboRd = _rd.StorageBufferCreate((uint)clusterBytes.Length, clusterBytes);
-        bool cacheOk = _pageCache.MountAsset(_rd, asset);
-        if (!_clusterDescSsboRd.IsValid || !cacheOk || !_pageCache.PageAtlasTexRd.IsValid)
+        stream.ClusterDescSsboRd = _rd.StorageBufferCreate((uint)clusterBytes.Length, clusterBytes);
+        bool cacheOk = _pageCache.MountStream(_rd, (int)stream.Id, asset);
+        if (!stream.ClusterDescSsboRd.IsValid || !cacheOk || !_pageCache.PageAtlasTexRd.IsValid)
         {
-            GD.PrintErr("ClusterLodRenderer: failed to upload cluster descriptors or mount ClusterPageCache.");
+            GD.PrintErr($"ClusterLodRenderer: failed to upload cluster descriptors or mount ClusterPageCache for stream {stream.Id}.");
             _rdFailed = true;
             return;
         }
@@ -727,51 +946,52 @@ public sealed partial class ClusterLodRenderer : Node3D
         {
             _pageAtlasTex2dRd.TextureRdRid = _pageCache.PageAtlasTexRd;
         }
-        _uploadedClusterCount = clusterCount;
-        _uploadedPageCount = asset.PageCount;
-        _uploadedGroupCount = asset.DagGroupCount;
+        stream.UploadedClusterCount = clusterCount;
+        stream.UploadedPageCount = asset.PageCount;
+        stream.UploadedGroupCount = asset.DagGroupCount;
 
         if (_hiZEffect is not null)
         {
-            Rid descRd = _clusterDescSsboRd;
-            Rid candRd = _candidateOccludedSsboRd;
-            Rid atlasRd = _pageCache.PageAtlasTexRd;
-            Rid pageResRd = _pageCache.PageResidentSsboRd;
-            int pageCount = asset.PageCount;
-            _hiZEffect.UpdateClusterBinding(b =>
+            if (stream.EnableHiZCulling)
             {
-                b.ClusterDescSsboRd = descRd;
-                b.CandidateOccludedSsboRd = candRd;
-                b.PageAtlasTexRd = atlasRd;
-                b.PageResidentSsboRd = pageResRd;
-                b.PageCount = pageCount;
-            });
-            _hiZEffect.ResetTemporalHistory();
+                Rid descRd = stream.ClusterDescSsboRd;
+                Rid candRd = stream.CandidateOccludedSsboRd;
+                Rid atlasRd = _pageCache.PageAtlasTexRd;
+                Rid pageResRd = _pageCache.GetPageResidentSsboRd((int)stream.Id);
+                int pageCount = asset.PageCount;
+                _hiZEffect.UpdateClusterBinding(b =>
+                {
+                    b.ClusterDescSsboRd = descRd;
+                    b.CandidateOccludedSsboRd = candRd;
+                    b.PageAtlasTexRd = atlasRd;
+                    b.PageResidentSsboRd = pageResRd;
+                    b.PageCount = pageCount;
+                });
+                _hiZEffect.ResetTemporalHistory();
+            }
+            else if (_pageCache.IsStreamMounted((int)ClusterStreamId.ValereCliffs))
+            {
+                // Keep Hi-Z atlas RID in sync in case MountStream reallocated the shared atlas
+                Rid atlasRd = _pageCache.PageAtlasTexRd;
+                _hiZEffect.UpdateClusterBinding(b => { b.PageAtlasTexRd = atlasRd; });
+            }
         }
     }
 
-    private void RenderThreadDispatchPhase1(FrameDispatchParams p)
+    private void RenderThreadDispatchPhase1(ClusterStream stream, FrameDispatchParams p)
     {
-        if (!_rdInitialized || _rdFailed || _rd is null || _uploadedClusterCount <= 0 || !_pageCache.IsMounted)
+        int streamId = (int)stream.Id;
+        if (!_rdInitialized || _rdFailed || _rd is null || stream.UploadedClusterCount <= 0 || !_pageCache.IsStreamMounted(streamId))
         {
             return;
         }
-        if (!_clusterDescSsboRd.IsValid || !_mainCmdRd.IsValid || !_mainBufRd.IsValid || !_shadowCmdRd.IsValid || !_shadowBufRd.IsValid)
+        if (!stream.ClusterDescSsboRd.IsValid || !stream.MainCmdRd.IsValid || !stream.MainBufRd.IsValid
+            || !stream.ShadowCmdRd.IsValid || !stream.ShadowBufRd.IsValid || !stream.CandidateOccludedSsboRd.IsValid)
         {
             return;
         }
 
-        if (SynchronousStreaming)
-        {
-            _pageCache.FlushPagesForCameraSync(
-                _rd,
-                new System.Numerics.Vector3(p.CamPos.X, p.CamPos.Y, p.CamPos.Z),
-                p.PxPerMeterAtUnitDist,
-                p.NearM,
-                p.MainErrorBudgetPx);
-        }
-
-        _pageCache.BeginFrame(_rd, out Rid feedbackSsboRd, out int ringIdx, out bool feedbackEnabled);
+        _pageCache.BeginFrameStream(_rd, streamId, out Rid feedbackSsboRd, out int ringIdx, out bool feedbackEnabled);
         if (!feedbackSsboRd.IsValid)
         {
             return;
@@ -784,7 +1004,8 @@ public sealed partial class ClusterLodRenderer : Node3D
         Projection prevVp = Projection.Identity;
         Vector3 prevCamPos = p.CamPos;
 
-        if (_hiZEffect is not null &&
+        if (stream.EnableHiZCulling &&
+            _hiZEffect is not null &&
             _hiZEffect.TryGetPrevHiZState(out Rid candHiZ, out Vector2I candSize, out int candMips, out Projection candVp, out Vector3 candCamPos) &&
             _rd.TextureIsValid(candHiZ))
         {
@@ -810,18 +1031,18 @@ public sealed partial class ClusterLodRenderer : Node3D
             Frustum5 = p.Frustum5,
             CamPosAndNear = new Vector4(p.CamPos.X, p.CamPos.Y, p.CamPos.Z, p.NearM),
             LodParams = new Vector4(p.PxPerMeterAtUnitDist, p.MainErrorBudgetPx, p.ShadowErrorBudgetPx, p.ShadowMaxDistM),
-            ClusterCount = (uint)_uploadedClusterCount,
-            MaxMainInstances = MaxMainVisibleClusters,
-            MaxShadowInstances = MaxShadowVisibleClusters,
-            MaxCandidateOccluded = MaxCandidateOccludedClusters,
+            ClusterCount = (uint)stream.UploadedClusterCount,
+            MaxMainInstances = (uint)stream.MaxMainInstances,
+            MaxShadowInstances = (uint)stream.MaxShadowInstances,
+            MaxCandidateOccluded = (uint)stream.MaxCandidateOccluded,
             HasPrevHiZ = hasPrevHiZ ? 1u : 0u,
             HiZWidth = (uint)hiZSize.X,
             HiZHeight = (uint)hiZSize.Y,
             HiZMipCount = (uint)hiZMips,
             PrevCamPos = new Vector4(prevCamPos.X, prevCamPos.Y, prevCamPos.Z, 0f),
-            PageCount = (uint)_uploadedPageCount,
-            GroupCount = (uint)_uploadedGroupCount,
-            FeedbackGroupOffsetWords = (uint)_pageCache.PageBitsetWordCount,
+            PageCount = (uint)stream.UploadedPageCount,
+            GroupCount = (uint)stream.UploadedGroupCount,
+            FeedbackGroupOffsetWords = (uint)_pageCache.GetPageBitsetWordCount(streamId),
             FeedbackEnabled = feedbackEnabled ? 1u : 0u
         };
         MemoryMarshal.Write(_cullUboBytes.AsSpan(0, (int)CullPhase1UboBytes), in ubo);
@@ -830,24 +1051,24 @@ public sealed partial class ClusterLodRenderer : Node3D
         var u0 = new RDUniform { UniformType = RenderingDevice.UniformType.UniformBuffer, Binding = 0 };
         u0.AddId(_cullUboRid);
         var u1 = new RDUniform { UniformType = RenderingDevice.UniformType.StorageBuffer, Binding = 1 };
-        u1.AddId(_clusterDescSsboRd);
+        u1.AddId(stream.ClusterDescSsboRd);
         var u2 = new RDUniform { UniformType = RenderingDevice.UniformType.StorageBuffer, Binding = 2 };
-        u2.AddId(_mainCmdRd);
+        u2.AddId(stream.MainCmdRd);
         var u3 = new RDUniform { UniformType = RenderingDevice.UniformType.StorageBuffer, Binding = 3 };
-        u3.AddId(_mainBufRd);
+        u3.AddId(stream.MainBufRd);
         var u4 = new RDUniform { UniformType = RenderingDevice.UniformType.StorageBuffer, Binding = 4 };
-        u4.AddId(_shadowCmdRd);
+        u4.AddId(stream.ShadowCmdRd);
         var u5 = new RDUniform { UniformType = RenderingDevice.UniformType.StorageBuffer, Binding = 5 };
-        u5.AddId(_shadowBufRd);
+        u5.AddId(stream.ShadowBufRd);
         var u6 = new RDUniform { UniformType = RenderingDevice.UniformType.StorageBuffer, Binding = 6 };
-        u6.AddId(_candidateOccludedSsboRd);
+        u6.AddId(stream.CandidateOccludedSsboRd);
         var u7 = new RDUniform { UniformType = RenderingDevice.UniformType.SamplerWithTexture, Binding = 7 };
         u7.AddId(_nearestMipSamplerRid);
         u7.AddId(prevHiZRd);
         var u8 = new RDUniform { UniformType = RenderingDevice.UniformType.StorageBuffer, Binding = 8 };
-        u8.AddId(_pageCache.PageResidentSsboRd);
+        u8.AddId(_pageCache.GetPageResidentSsboRd(streamId));
         var u9 = new RDUniform { UniformType = RenderingDevice.UniformType.StorageBuffer, Binding = 9 };
-        u9.AddId(_pageCache.GroupResidentSsboRd);
+        u9.AddId(_pageCache.GetGroupResidentSsboRd(streamId));
         var u10 = new RDUniform { UniformType = RenderingDevice.UniformType.StorageBuffer, Binding = 10 };
         u10.AddId(feedbackSsboRd);
 
@@ -856,7 +1077,7 @@ public sealed partial class ClusterLodRenderer : Node3D
             0,
             new Godot.Collections.Array<RDUniform> { u0, u1, u2, u3, u4, u5, u6, u7, u8, u9, u10 });
 
-        uint groups = (uint)((_uploadedClusterCount + 63) / 64);
+        uint groups = (uint)((stream.UploadedClusterCount + 63) / 64);
 
         long cl = _rd.ComputeListBegin();
         _rd.ComputeListBindComputePipeline(cl, _cullPipeRid);
@@ -868,7 +1089,7 @@ public sealed partial class ClusterLodRenderer : Node3D
 
         _rd.ComputeListAddBarrier(cl);
 
-        // Mode 1: evaluate resident DAG cut + frustum + previous-frame Hi-Z + shadow distance + feedback
+        // Mode 1: evaluate resident DAG cut + frustum + optional previous-frame Hi-Z + shadow distance + feedback
         _rd.ComputeListSetPushConstant(cl, _mode1PushBytes, (uint)_mode1PushBytes.Length);
         _rd.ComputeListDispatch(cl, Math.Max(1u, groups), 1u, 1u);
 
@@ -881,7 +1102,7 @@ public sealed partial class ClusterLodRenderer : Node3D
 
         if (feedbackEnabled)
         {
-            _pageCache.SubmitFeedbackReadback(_rd, ringIdx);
+            _pageCache.SubmitFeedbackReadback(_rd, streamId, ringIdx);
         }
     }
 
@@ -954,11 +1175,16 @@ public sealed partial class ClusterLodRenderer : Node3D
         {
             _pageAtlasTex2dRd.TextureRdRid = new Rid();
         }
-        if (_mainInstRid.IsValid) { RenderingServer.FreeRid(_mainInstRid); _mainInstRid = new Rid(); }
-        if (_shadowInstRid.IsValid) { RenderingServer.FreeRid(_shadowInstRid); _shadowInstRid = new Rid(); }
-        if (_mainMmRid.IsValid) { RenderingServer.FreeRid(_mainMmRid); _mainMmRid = new Rid(); }
-        if (_shadowMmRid.IsValid) { RenderingServer.FreeRid(_shadowMmRid); _shadowMmRid = new Rid(); }
-        _multiMeshesAllocated = false;
+        for (int i = 0; i < _streams.Length; i++)
+        {
+            ClusterStream s = _streams[i];
+            if (s.MainInstRid.IsValid) { RenderingServer.FreeRid(s.MainInstRid); s.MainInstRid = new Rid(); }
+            if (s.ShadowInstRid.IsValid) { RenderingServer.FreeRid(s.ShadowInstRid); s.ShadowInstRid = new Rid(); }
+            if (s.MainMmRid.IsValid) { RenderingServer.FreeRid(s.MainMmRid); s.MainMmRid = new Rid(); }
+            if (s.ShadowMmRid.IsValid) { RenderingServer.FreeRid(s.ShadowMmRid); s.ShadowMmRid = new Rid(); }
+            s.MultiMeshesAllocated = false;
+        }
+        _sharedRsAllocated = false;
 
         if (RenderingServer.GetRenderingDevice() is not null)
         {
@@ -977,13 +1203,17 @@ public sealed partial class ClusterLodRenderer : Node3D
         }
 
         _pageCache.DisposeRdResources(rd);
+        for (int i = 0; i < _streams.Length; i++)
+        {
+            ClusterStream s = _streams[i];
+            if (s.ClusterDescSsboRd.IsValid) { rd.FreeRid(s.ClusterDescSsboRd); s.ClusterDescSsboRd = new Rid(); }
+            if (s.CandidateOccludedSsboRd.IsValid) { rd.FreeRid(s.CandidateOccludedSsboRd); s.CandidateOccludedSsboRd = new Rid(); }
+        }
         if (_cullPipeRid.IsValid) { rd.FreeRid(_cullPipeRid); _cullPipeRid = new Rid(); }
         if (_cullShaderRid.IsValid) { rd.FreeRid(_cullShaderRid); _cullShaderRid = new Rid(); }
         if (_cullUboRid.IsValid) { rd.FreeRid(_cullUboRid); _cullUboRid = new Rid(); }
         if (_nearestMipSamplerRid.IsValid) { rd.FreeRid(_nearestMipSamplerRid); _nearestMipSamplerRid = new Rid(); }
         if (_fallbackHiZRid.IsValid) { rd.FreeRid(_fallbackHiZRid); _fallbackHiZRid = new Rid(); }
-        if (_clusterDescSsboRd.IsValid) { rd.FreeRid(_clusterDescSsboRd); _clusterDescSsboRd = new Rid(); }
-        if (_candidateOccludedSsboRd.IsValid) { rd.FreeRid(_candidateOccludedSsboRd); _candidateOccludedSsboRd = new Rid(); }
         if (_dummyPageAtlasRd.IsValid) { rd.FreeRid(_dummyPageAtlasRd); _dummyPageAtlasRd = new Rid(); }
     }
 }

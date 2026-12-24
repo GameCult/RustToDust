@@ -332,12 +332,20 @@ public sealed class WorldRenderRig
             return;
         }
 
-        string clodPath = Path.Combine(sionMap.DirectoryPath, "valere_tourbillon_cliffs.clod");
-        bool active = ClusterLod.TryMountClodFile(clodPath, Terrain, Atmosphere, elapsedSeconds);
-        if (active && flushSync)
+        string cliffClodPath = Path.Combine(sionMap.DirectoryPath, "valere_tourbillon_cliffs.clod");
+        bool cliffsActive = ClusterLod.TryMountClodFile(cliffClodPath, Terrain, Atmosphere, elapsedSeconds);
+
+        bool rcgaActive = false;
+        if (WorldCity is not null)
+        {
+            string rcgaClodPath = Path.Combine(sionMap.DirectoryPath, "city_rcga.clod");
+            rcgaActive = ClusterLod.TryMountRcgaStream(rcgaClodPath, WorldCity, Atmosphere);
+        }
+
+        if ((cliffsActive || rcgaActive) && flushSync)
         {
             ClusterLod.FlushPendingPagesSync();
         }
-        Terrain.SetHeroCliffActive(active);
+        Terrain.SetHeroCliffActive(cliffsActive);
     }
 }

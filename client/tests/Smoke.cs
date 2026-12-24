@@ -3546,33 +3546,6 @@ public partial class Smoke : Node
             }
             Check(fracs.Count > 0, "Expected SionCityDestructionState.ApplyBlastDamage to emit BuildingFractureEvent in Smoke");
 
-            // Cut 32b: verify WorldCityRenderer RCGA index stride parity (<= 65536 -> 2B, > 65536 -> 4B)
-            {
-                foreach (int testVertCount in new[] { 3, 65537 })
-                {
-                    var probeMesh = new ArrayMesh();
-                    var verts = new Vector3[testVertCount];
-                    var norms = new Vector3[testVertCount];
-                    for (int vi = 0; vi < testVertCount; vi++)
-                    {
-                        verts[vi] = new Vector3(vi * 0.01f, 0f, 0f);
-                        norms[vi] = Vector3.Up;
-                    }
-                    var probeArr = new Godot.Collections.Array();
-                    probeArr.Resize((int)Mesh.ArrayType.Max);
-                    probeArr[(int)Mesh.ArrayType.Vertex] = verts;
-                    probeArr[(int)Mesh.ArrayType.Normal] = norms;
-                    probeArr[(int)Mesh.ArrayType.Index] = new[] { 0, 1, 2 };
-                    probeMesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, probeArr);
-                    int godotStride = (int)RenderingServer.MeshSurfaceGetFormatIndexStride(
-                        (RenderingServer.ArrayFormat)(ulong)probeMesh.SurfaceGetFormat(0),
-                        testVertCount);
-                    int fastStride = WorldCityRenderer.ComputeRcgaIndexStrideBytes(testVertCount);
-                    Check(fastStride == godotStride,
-                        $"Cut 32b RCGA stride parity mismatch at vertCount={testVertCount}: fast={fastStride}, godot={godotStride}");
-                }
-            }
-
             string? breachPreviewOut = System.Environment.GetEnvironmentVariable("RTD_SMOKE_BREACH_PREVIEW");
             if (!string.IsNullOrWhiteSpace(breachPreviewOut) && DisplayServer.GetName() != "headless")
             {
