@@ -4976,12 +4976,14 @@ def build_cga_building(
     lidar_valere = (lidar_constraints or {}).get("valere", {}) if (u_up == UUID_VALERE) else {}
     has_lidar_superstructure = False
     if lidar_c6_pts is not None and len(lidar_c6_pts) >= 16:
-        c6_p50_y = float(np.median(lidar_c6_pts[:, 1]))
-        sup_m = lidar_c6_pts[:, 1] > (c6_p50_y + 0.6)
-        if int(np.count_nonzero(sup_m)) >= 3:
-            sup_cells = np.floor(lidar_c6_pts[sup_m][:, (0, 2)]).astype(np.int32)
-            _, cell_counts = np.unique(sup_cells, axis=0, return_counts=True)
-            has_lidar_superstructure = bool(np.any(cell_counts >= 3))
+        pts_f = lidar_c6_pts[np.all(np.isfinite(lidar_c6_pts), axis=1)]
+        if len(pts_f) >= 16:
+            c6_p50_y = float(np.median(pts_f[:, 1]))
+            sup_m = pts_f[:, 1] > (c6_p50_y + 0.6)
+            if int(np.count_nonzero(sup_m)) >= 3:
+                sup_cells = np.floor(pts_f[sup_m][:, (0, 2)]).astype(np.int32)
+                _, cell_counts = np.unique(sup_cells, axis=0, return_counts=True)
+                has_lidar_superstructure = bool(np.any(cell_counts >= 3))
     constructive_segments: list[ConstructiveSegmentRecord] = []
     constructive_slabs: list[ConstructiveFloorSlabRecord] = []
 
@@ -8405,7 +8407,7 @@ def build_gare_perrons_and_catenary(
             cx, cz = 0.5 * (bx0 + bx1), 0.5 * (bz0 + bz1)
             tx = max(0, min(TILE_GRID - 1, int(math.floor((cx + HALF_EXTENT_M) / TILE_SIZE_M))))
             tz = max(0, min(TILE_GRID - 1, int(math.floor((cz + HALF_EXTENT_M) / TILE_SIZE_M))))
-            if tile_slot_counter[(tx, tz)] >= 60:
+            if tile_slot_counter[(tx, tz)] >= 254:
                 continue
             tmin, tmax = _sample_terrain_over_polygons([cg], sample_terrain_fn)
             uv_cg = Polygon([(x, -z) for x, z in cg.exterior.coords])
@@ -8471,7 +8473,7 @@ def build_gare_perrons_and_catenary(
                 continue
             tx = max(0, min(TILE_GRID - 1, int(math.floor((mx + HALF_EXTENT_M) / TILE_SIZE_M))))
             tz = max(0, min(TILE_GRID - 1, int(math.floor((mz + HALF_EXTENT_M) / TILE_SIZE_M))))
-            if tile_slot_counter[(tx, tz)] >= 60:
+            if tile_slot_counter[(tx, tz)] >= 254:
                 continue
             placed_x.append(mx)
             u_r = np.array([ux, 0.0, uz], dtype=np.float64)
@@ -8750,7 +8752,7 @@ def build_clavau_drystone_walls(
             if free_slots <= 0:
                 continue
             for _, pts_c in cands:
-                if len(results) >= target_walls or tile_slot_counter[(tx, tz)] >= 62:
+                if len(results) >= target_walls or tile_slot_counter[(tx, tz)] >= 255:
                     break
                 ls_c = LineString(pts_c)
                 if any(ls_c.distance(LineString(prev[0])) < 3.0 for prev in kept_chains):
