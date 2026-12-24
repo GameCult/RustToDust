@@ -361,7 +361,7 @@ namespace RustToDust.Core
                     {
                         throw new InvalidDataException($"CLOD '{sourceName}' page {i} invalid CompressedBytes {compBytes}.");
                     }
-                    if (fileOffset < (ulong)tablesEnd || fileOffset + compBytes > (ulong)fileLength)
+                    if (fileOffset < (ulong)tablesEnd || fileOffset > (ulong)fileLength || compBytes > (ulong)fileLength - fileOffset)
                     {
                         throw new InvalidDataException($"CLOD '{sourceName}' page {i} payload out of file bounds.");
                     }
@@ -415,6 +415,10 @@ namespace RustToDust.Core
                     if (pageId >= pageCountU)
                     {
                         throw new InvalidDataException($"CLOD '{sourceName}' cluster {i} PageId {pageId} >= PageCount {pageCountU}.");
+                    }
+                    if ((pageOff & 15) != 0)
+                    {
+                        throw new InvalidDataException($"CLOD '{sourceName}' cluster {i} PageDataOffset {pageOff} is not 16-byte aligned.");
                     }
                     int endOff = pageOff + vCnt * Vertex16Stride + tCnt * 3;
                     if (endOff > (int)pages[pageId].UncompressedBytes)
@@ -724,7 +728,15 @@ namespace RustToDust.Core
                 outVerts[i] = new ClodDecodedVertex(pos, nrm, uv, v[12], v[13], v[14], v[15]);
             }
 
-            rawTris.CopyTo(outTris);
+            for (int i = 0; i < rawTris.Length; i++)
+            {
+                byte idx = rawTris[i];
+                if (idx >= c.VertexCount)
+                {
+                    throw new InvalidDataException($"CLOD cluster local triangle index {idx} >= VertexCount {c.VertexCount}.");
+                }
+                outTris[i] = idx;
+            }
         }
 
         public static Vector3 DecodeOctNormal(sbyte qx, sbyte qy)

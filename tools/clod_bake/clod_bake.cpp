@@ -1384,7 +1384,7 @@ static void writeClodV1(
             const BuiltCluster& bc = allClusters[idx];
             size_t vertBytes = bc.verts.size() * sizeof(ClodVertex16);
             size_t triBytes = bc.tris.size();
-            size_t paddedBytes = (vertBytes + triBytes + 3u) & ~size_t(3u);
+            size_t paddedBytes = (vertBytes + triBytes + 15u) & ~size_t(15u);
 
             if (cur.rawBytes.size() + paddedBytes > kPageMaxBytes || cur.entry.clusterCount == 65535u)
             {

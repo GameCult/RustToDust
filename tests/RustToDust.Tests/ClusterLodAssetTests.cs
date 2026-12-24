@@ -80,7 +80,9 @@ namespace RustToDust.Tests
             bool corruptPinnedCrc = false,
             bool corruptNonPinnedCrc = false,
             bool placeRootInNonPinnedPage = false,
-            bool violateMonotonicError = false)
+            bool violateMonotonicError = false,
+            bool misalignPageDataOffset = false,
+            bool outOfRangeLocalIndex = false)
         {
             var bMin = new Vector3(-10f, 0f, -20f);
             var bMax = new Vector3(10f, 20f, 20f);
@@ -119,25 +121,31 @@ namespace RustToDust.Tests
                 return b;
             }
 
-            // Page 0 (pinned root): 1 cluster (LOD 1, 3 verts, 1 tri)
+            // Page 0 (pinned root): 1 cluster (LOD 1, 3 verts, 1 tri, 16-byte aligned)
             var p0Raw = new List<byte>();
             p0Raw.AddRange(PackVert(new Vector3(-5f, 2f, -4f), new Vector3(0f, 1f, 0f), new Vector2(0.25f, 0.5f), 1, 2, 3, 4));
             p0Raw.AddRange(PackVert(new Vector3(5f, 2f, -4f), new Vector3(0.2f, 0.9f, -0.3f), new Vector2(1.5f, -0.75f), 5, 6, 7, 8));
             p0Raw.AddRange(PackVert(new Vector3(0f, 10f, 6f), new Vector3(-0.4f, 0.5f, 0.7f), new Vector2(0.0f, 2.0f), 9, 10, 11, 12));
-            p0Raw.AddRange(new byte[] { 0, 1, 2, 0 }); // 1 tri + 1B align pad
+            p0Raw.AddRange(new byte[] { 0, 1, outOfRangeLocalIndex ? (byte)3 : (byte)2 });
+            while ((p0Raw.Count & 15) != 0) p0Raw.Add(0);
 
-            // Page 1 (non-pinned LOD 0): 2 child clusters (each 3 verts, 1 tri)
+            // Page 1 (non-pinned LOD 0): 2 child clusters (each 3 verts, 1 tri, 16-byte aligned)
             var p1Raw = new List<byte>();
             int c1Off = 0;
             p1Raw.AddRange(PackVert(new Vector3(-5f, 2f, -4f), new Vector3(0f, 1f, 0f), new Vector2(0.25f, 0.5f), 10, 20, 30, 40));
             p1Raw.AddRange(PackVert(new Vector3(0f, 2f, -4f), new Vector3(0f, 1f, 0f), new Vector2(0.75f, 0.5f), 11, 21, 31, 41));
             p1Raw.AddRange(PackVert(new Vector3(0f, 10f, 6f), new Vector3(0f, 0f, -1f), new Vector2(0.5f, 1.0f), 12, 22, 32, 42));
-            p1Raw.AddRange(new byte[] { 0, 1, 2, 0 });
+            p1Raw.AddRange(new byte[] { 0, 1, 2 });
+            if (misalignPageDataOffset)
+                p1Raw.Add(0); // 52B -> intentionally misaligned (mod 16 != 0)
+            else
+                while ((p1Raw.Count & 15) != 0) p1Raw.Add(0);
             int c2Off = p1Raw.Count;
             p1Raw.AddRange(PackVert(new Vector3(0f, 2f, -4f), new Vector3(0f, 1f, 0f), new Vector2(0.75f, 0.5f), 11, 21, 31, 41));
             p1Raw.AddRange(PackVert(new Vector3(5f, 2f, -4f), new Vector3(0f, 1f, 0f), new Vector2(1.25f, 0.5f), 13, 23, 33, 43));
             p1Raw.AddRange(PackVert(new Vector3(0f, 10f, 6f), new Vector3(0f, 0f, -1f), new Vector2(0.5f, 1.0f), 12, 22, 32, 42));
-            p1Raw.AddRange(new byte[] { 0, 1, 2, 0 });
+            p1Raw.AddRange(new byte[] { 0, 1, 2 });
+            while ((p1Raw.Count & 15) != 0) p1Raw.Add(0);
 
             byte[] p0Arr = p0Raw.ToArray();
             byte[] p1Arr = p1Raw.ToArray();
@@ -312,9 +320,18 @@ namespace RustToDust.Tests
             Assert.Throws<InvalidDataException>(() => ClusterLodAsset.Open(new MemoryStream(BuildSyntheticClodV1(corruptPinnedCrc: true))));
             Assert.Throws<InvalidDataException>(() => ClusterLodAsset.Open(new MemoryStream(BuildSyntheticClodV1(placeRootInNonPinnedPage: true))));
             Assert.Throws<InvalidDataException>(() => ClusterLodAsset.Open(new MemoryStream(BuildSyntheticClodV1(violateMonotonicError: true))));
+            Assert.Throws<InvalidDataException>(() => ClusterLodAsset.Open(new MemoryStream(BuildSyntheticClodV1(misalignPageDataOffset: true))));
 
             var badChildCrcAsset = ClusterLodAsset.Open(new MemoryStream(BuildSyntheticClodV1(corruptNonPinnedCrc: true)));
             Assert.Throws<InvalidDataException>(() => badChildCrcAsset.ReadPage(1));
+
+            var badLocalIdxAsset = ClusterLodAsset.Open(new MemoryStream(BuildSyntheticClodV1(outOfRangeLocalIndex: true)));
+            Assert.Throws<InvalidDataException>(() =>
+            {
+                var v = new ClodDecodedVertex[3];
+                var t = new byte[3];
+                badLocalIdxAsset.DecodeCluster(badLocalIdxAsset.GetPinnedPageBytes(0), in badLocalIdxAsset.GetCluster(0), v, t);
+            });
         }
 
         // ====================================================================
