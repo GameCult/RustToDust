@@ -261,7 +261,7 @@ public static class SionKitLibrary
                 new Vector3(bmax.X, bmax.Y, bmax.Z),
                 new Vector3(bmin.X, bmax.Y, bmax.Z),
             };
-            // 12-triangle Godot CW front-facing box (renders under render_mode cull_back, depth_less).
+            // 12-triangle Godot CW front-facing box (renders under render_mode cull_front, depth_greater).
             var indices = new[]
             {
                 4, 6, 5, 4, 7, 6, // +Z

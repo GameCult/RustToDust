@@ -555,7 +555,7 @@ public partial class WorldCityRenderer : Node3D
                     ?? throw new InvalidOperationException("Failed to open res://sion_building_kit_brickmap.gdshader");
                 _kitBrickmapShader = new Shader
                 {
-                    Code = shaderFile.GetAsText().Replace(", depth_less", string.Empty)
+                    Code = shaderFile.GetAsText().Replace(", depth_greater", string.Empty)
                 };
             }
             _brickmapSlotMaterials = new ShaderMaterial?[SionKitCatalog.TotalSlotCount];

@@ -1,5 +1,5 @@
 shader_type spatial;
-render_mode cull_front, depth_draw_opaque, depth_less;
+render_mode cull_front, depth_draw_opaque, depth_greater;
 
 // Instanced Sion Brokkr 2-level sparse 8^3 + horizon prefiltered brickmap shader (cut-vg1).
 // Raycasts per-bay 12-triangle CW proxy AABBs (back-faces via cull_front to halve invocations
