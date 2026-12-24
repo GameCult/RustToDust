@@ -121,17 +121,23 @@ public partial class AtmosphereSystem : Node
             BackgroundMode = Godot.Environment.BGMode.Sky,
             Sky = _sky,
             AmbientLightSource = Godot.Environment.AmbientSource.Sky,
-            AmbientLightSkyContribution = 0.68f,
-            AmbientLightEnergy = 0.66f,
+            AmbientLightSkyContribution = 0.72f,
+            AmbientLightEnergy = 0.48f,
 
             // SDFGI permanently disabled; SkyVisibilitySystem + clamped sky cubemap is the single GI/ambient authority
             SdfgiEnabled = false,
 
-            // AgX tonemapping preserves orange/amber combat hues while rolling off HDR emitters smoothly
+            // Punchy AgX alpine tonemapping: crisp sunlit limestone/snow vs deep cool shadows
             TonemapMode = Godot.Environment.ToneMapper.Agx,
             TonemapAgxWhite = 6.0f,
-            TonemapAgxContrast = 1.24f,
-            TonemapExposure = 0.84f,
+            TonemapAgxContrast = 1.48f,
+            TonemapExposure = 0.96f,
+
+            // Restrained post-tonemap grading for high-altitude Valais punch without cartoon saturation
+            AdjustmentEnabled = true,
+            AdjustmentBrightness = 1.0f,
+            AdjustmentContrast = 1.06f,
+            AdjustmentSaturation = 1.12f,
 
             // Normalized additive bloom strictly above GlowHdrThreshold=1.0 (zero diffuse screen smear)
             GlowEnabled = true,
@@ -668,11 +674,11 @@ public partial class AtmosphereSystem : Node
         // Supply clamped sky-hemisphere + cool mineral ground-bounce fill so shadowed
         // canyon facades, streets, and rain banks lift off #000000 with warm-sun vs cool-shade contrast.
         float overcastT = Math.Clamp((1.0f - _lastOvercastDim) / 0.66f, 0f, 1f);
-        float skyContrib = Mathf.Lerp(0.62f, 0.68f, overcastT);
-        float daySkyEnergy = Mathf.Lerp(0.56f, 0.62f, overcastT);
+        float skyContrib = Mathf.Lerp(0.72f, 0.76f, overcastT);
+        float daySkyEnergy = Mathf.Lerp(0.46f, 0.54f, overcastT);
         Color clearGroundBounce = _currentMapKind == ArenaMapKind.Desert
             ? new Color(0.64f, 0.47f, 0.32f)
-            : new Color(0.46f, 0.50f, 0.56f);
+            : new Color(0.42f, 0.48f, 0.56f);
         Color overcastGroundBounce = new(0.42f, 0.44f, 0.48f);
         Color nightFill = new(0.14f, 0.22f, 0.40f);
         Color groundBounce = clearGroundBounce.Lerp(overcastGroundBounce, overcastT).Lerp(nightFill, _lastNightFactor);

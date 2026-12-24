@@ -1195,7 +1195,11 @@ void fragment() {
 		float inner_rock_w = 0.0;
 		float water_w = 0.0;
 
-		if (border_dist < 140.0 || has_outer_dem <= 0.5) {
+		float signed_border = max(abs(v_world_pos.x), abs(v_world_pos.z)) - half_arena;
+		float border_warp = (fbm3(v_world_pos.xz * 0.0038 + vec2(9.1, 4.3)) - 0.5) * 190.0;
+		float warped_border = signed_border + border_warp;
+
+		if (warped_border < 220.0 || has_outer_dem <= 0.5) {
 			vec2 clamped_xz = clamp(wp.xz, vec2(-half_arena), vec2(half_arena));
 			vec2 world_uv = (clamped_xz + half_arena) / map_size;
 			vec3 base_col = texture(base_surface_tex, world_uv).rgb;
@@ -1571,8 +1575,8 @@ void fragment() {
 			view_normal = (VIEW_MATRIX * vec4(world_normal, 0.0)).xyz;
 		}
 
-		if (border_dist > 0.001 && has_outer_dem > 0.5) {
-			float outer_w = smoothstep(0.0, 140.0, border_dist);
+		if (warped_border > -120.0 && has_outer_dem > 0.5) {
+			float outer_w = smoothstep(-120.0, 220.0, warped_border);
 			vec2 outer_uv = clamp((v_world_pos.xz + outer_size * 0.5) / outer_size, 0.0, 1.0);
 			vec4 om = texture(outer_mask_tex, outer_uv);
 
@@ -1622,8 +1626,10 @@ void fragment() {
 			float macro_rock_h = clamp(strata_low * 0.28 + strata_hi * 0.20 + ridge_n * 0.24 + couloir_n * 0.16 + crevasse_n * 0.12, 0.0, 1.0);
 
 			// Compute outer biome masks FIRST from DEM + outer LEADR normal.
-			// Tightened MaskyMix snow slope cutoff + aspect melt + sharp ridged couloir breakup so dark limestone ribs punch through snow!
-			float dense_forest = smoothstep(0.54, 0.84, om.g + (mid_f - 0.5) * 0.14);
+			// Organic fBm treeline elevation + denser Valais conifer transition to erase the +-1536m foreground edge.
+			float treeline_y = 940.0 + (macro_f - 0.5) * 280.0 + (mid_f - 0.5) * 110.0;
+			float treeline_env = 1.0 - smoothstep(treeline_y - 180.0, treeline_y + 180.0, v_world_pos.y);
+			float dense_forest = smoothstep(0.32, 0.72, om.g + (mid_f - 0.5) * 0.18 + (macro_f - 0.5) * 0.14) * treeline_env;
 			float auto_cliff = smoothstep(0.20, 0.46, slope_steep + (mid_f - 0.5) * 0.12) * (1.0 - dense_forest * 0.78);
 			float rock_w = clamp(max(om.r * smoothstep(0.12, 0.40, slope_steep + (mid_f - 0.5) * 0.10) * (1.0 - dense_forest * 0.40), auto_cliff), 0.0, 1.0);
 
@@ -1776,25 +1782,26 @@ void fragment() {
 				crown_grad = vec2(c1 - c1_x, c1 - c1_z) * (c_aa1 * crown_dist_fade);
 			}
 
-			vec3 conifer_dark = vec3(0.022, 0.042, 0.030);
-			vec3 conifer_mid = vec3(0.056, 0.080, 0.044);
-			vec3 autumn_russet = mix(vec3(0.215, 0.105, 0.052), vec3(0.175, 0.132, 0.048), micro_patch);
-			vec3 autumn_ochre = mix(vec3(0.155, 0.122, 0.052), vec3(0.105, 0.108, 0.054), canopy_n);
+			// Calibrated to match 3D Valais foliage canopy tone (dark desaturated olive/pine) so +-1536m treeline merges seamlessly
+			vec3 conifer_dark = vec3(0.022, 0.035, 0.020);
+			vec3 conifer_mid = vec3(0.048, 0.064, 0.033);
+			vec3 autumn_russet = mix(vec3(0.095, 0.072, 0.040), vec3(0.082, 0.076, 0.038), micro_patch);
+			vec3 autumn_ochre = mix(vec3(0.076, 0.078, 0.038), vec3(0.058, 0.068, 0.034), canopy_n);
 			vec3 autumn_scrub = mix(autumn_ochre, autumn_russet, smoothstep(0.28, 0.74, macro_patch * 0.55 + (1.0 - crown_clump) * 0.45));
-			// Break foothill vegetation into distinct dark pine/spruce clusters vs sunlit autumn deciduous pockets (Mont d'Orge mosaic!)
-			float conifer_cluster_w = smoothstep(0.32, 0.72, crown_clump * 0.74 + (1.0 - macro_patch) * 0.26);
+			// Break foothill vegetation into distinct dark pine/spruce clusters vs sunlit olive-ochre broadleaf pockets
+			float conifer_cluster_w = smoothstep(0.24, 0.66, crown_clump * 0.74 + (1.0 - macro_patch) * 0.26);
 			vec3 forest_col = mix(autumn_scrub, mix(conifer_dark, conifer_mid, crown_sun_lit), conifer_cluster_w);
-			forest_col *= mix(0.56, 1.24, crown_sun_lit);
+			forest_col *= mix(0.68, 1.20, crown_sun_lit);
 
-			vec3 valley_pasture = mix(vec3(0.068, 0.094, 0.044), vec3(0.132, 0.114, 0.058), canopy_n * 0.55 + mid_f * 0.45);
-			vec3 high_pasture = mix(vec3(0.075, 0.086, 0.052), vec3(0.138, 0.116, 0.072), macro_f * 0.55 + mid_f * 0.45);
+			vec3 valley_pasture = mix(vec3(0.052, 0.070, 0.034), vec3(0.098, 0.090, 0.048), canopy_n * 0.55 + mid_f * 0.45);
+			vec3 high_pasture = mix(vec3(0.066, 0.074, 0.044), vec3(0.118, 0.102, 0.062), macro_f * 0.55 + mid_f * 0.45);
 			vec3 pasture_col = mix(valley_pasture, high_pasture, smoothstep(60.0, 420.0, v_world_pos.y));
-			// Scatter rich conifer & autumn scrub clusters across foothill slopes (matching Mont d'Orge in av_de_france.jpg)
-			float foothill_band = smoothstep(25.0, 105.0, v_world_pos.y) * (1.0 - smoothstep(680.0, 1080.0, v_world_pos.y));
-			float foothill_mosaic = foothill_band * smoothstep(0.22, 0.76, crown_clump * 0.75 + mid_f * 0.25);
-			pasture_col = mix(pasture_col, forest_col, foothill_mosaic * 0.88);
+			// Scatter rich conifer & scrub clusters across foothill slopes with organic treeline elevation breakup
+			float foothill_band = smoothstep(18.0, 90.0, v_world_pos.y) * treeline_env;
+			float foothill_mosaic = foothill_band * smoothstep(0.18, 0.72, crown_clump * 0.75 + mid_f * 0.25);
+			pasture_col = mix(pasture_col, forest_col, foothill_mosaic * 0.90);
 			float scree_chute = smoothstep(0.18, 0.42, slope_steep + (mid_f - 0.5) * 0.14) * smoothstep(0.36, 0.74, value_noise(vec2(v_world_pos.x * 0.012, v_world_pos.z * 0.012 + v_world_pos.y * 0.004)));
-			vec3 veg_col = mix(pasture_col, forest_col, clamp(dense_forest * 0.88 + foothill_band * 0.42, 0.0, 1.0));
+			vec3 veg_col = mix(pasture_col, forest_col, clamp(dense_forest * 0.92 + foothill_band * 0.52, 0.0, 1.0));
 			veg_col = mix(veg_col, vec3(0.165, 0.164, 0.162) * rock_detail_ratio, scree_chute * 0.48 * (1.0 - dense_forest * 0.45));
 
 			// Valais terraced vineyard parcels (Clavau + Mont d'Orge south-facing slopes, following the ENE-WSW Rhone valley axis).

@@ -37,9 +37,9 @@ public sealed partial class ClusterLodRenderer : Node3D
     public const int RcgaMaxShadowVisibleClusters = 24_576;
     public const int RcgaMaxCandidateOccludedClusters = 64;
 
-    public const int FoliageMaxMainInstances = 131_072;
+    public const int FoliageMaxMainInstances = 196_608;
     public const int FoliageMaxShadowInstances = 65_536;
-    public const int FoliageMaxNearTrees = 4_096;
+    public const int FoliageMaxNearTrees = 8_192;
     public const float FoliageCanonicalHeightM = 14.0f;
     private static readonly Aabb WorldSionAabb = new(new Vector3(-1600f, -100f, -1600f), new Vector3(3200f, 1000f, 3200f));
 
@@ -627,7 +627,9 @@ public sealed partial class ClusterLodRenderer : Node3D
                     }
                     totalVirtualTris += (long)archetypes[archIdx].Lod0Tris;
 
-                    float scale = Math.Clamp(t.HeightM / FoliageCanonicalHeightM, 0.25f, 3.0f);
+                    float scale = archIdx == 4
+                        ? Math.Clamp(t.HeightM / 6.0f, 0.55f, 1.15f)
+                        : Math.Clamp(t.HeightM / FoliageCanonicalHeightM, 0.25f, 3.0f);
                     uint h = HashTreeInstance((uint)t.TreeId, t.X, t.Z);
                     float tint01 = (h & 0xFFFFu) * (1f / 65535f);
                     float windPhase = ((h >> 16) & 0xFFFFu) * (1f / 65535f);

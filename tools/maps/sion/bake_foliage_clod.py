@@ -299,10 +299,11 @@ class MeshBuilder:
         v_nrm = np.where(vn_len > 1e-6, v_nrm / np.maximum(vn_len, 1e-6), np.array([[[0.0, 1.0, 0.0]]], dtype=np.float32))
 
         rad_dir = world_v - crown_center[None, None, :]
-        rad_dir[..., 1] *= 0.85
+        rad_dir[..., 1] *= 1.15
         rad_len = np.linalg.norm(rad_dir, axis=-1, keepdims=True)
         rad_dir = rad_dir / np.maximum(rad_len, 1e-6)
-        blended_nrm = v_nrm * 0.62 + rad_dir * 0.38
+        # 55% outward crown-radial normal blend so sunlit crown tops separate cleanly from shadowed undersides
+        blended_nrm = v_nrm * 0.45 + rad_dir * 0.55
         blended_nrm /= np.maximum(np.linalg.norm(blended_nrm, axis=-1, keepdims=True), 1e-6)
 
         uv = np.zeros((n, v_per, 2), dtype=np.float32)
@@ -444,253 +445,250 @@ def scatter_clusters_on_nodes(
 
 
 def build_downy_oak(seed: int) -> tuple[MeshBuilder, MeshBuilder]:
-    """Archetype 0: Downy Oak (Quercus pubescens), ~85K tris. Gnarled wide spreading irregular crown."""
+    """Archetype 0: Downy Oak (Quercus pubescens), ~62K tris. Open irregular Valais oak crown (radius ~4.4m)."""
     rng = np.random.default_rng(seed)
     bark, leaf = MeshBuilder(), MeshBuilder()
     nodes: list[tuple[np.ndarray, float, float]] = []
 
-    # Gnarled trunk from y=-0.7 to y=4.8
+    # Gnarled trunk from y=-0.6 to y=4.6
     trunk_pts, trunk_r = make_curved_branch(
-        rng, np.array([0.0, -0.7, 0.0]), np.array([0.04, 1.0, -0.03]), 5.6, 0.56, 0.34, segs=8, gnarl=0.14
+        rng, np.array([0.0, -0.6, 0.0]), np.array([0.03, 1.0, -0.02]), 5.2, 0.42, 0.25, segs=8, gnarl=0.12
     )
-    trunk_r[0] *= 1.38  # root flare
-    bark.add_tube(trunk_pts, trunk_r, 8, np.linspace(0.0, 0.14, len(trunk_pts)), np.linspace(0.28, 0.42, len(trunk_pts)), 40)
+    trunk_r[0] *= 1.32  # root flare
+    bark.add_tube(trunk_pts, trunk_r, 8, np.linspace(0.0, 0.14, len(trunk_pts)), np.linspace(0.28, 0.44, len(trunk_pts)), 40)
 
-    # 7 primary spreading limbs + secondary gnarled forks
-    for i in range(7):
-        ang = i * (math.tau / 7.0) + rng.uniform(-0.28, 0.28)
-        elev = rng.uniform(0.32, 0.78) if i < 5 else rng.uniform(0.82, 1.15)
+    # 6 primary ascending-spreading limbs with airy sub-crown gaps
+    for i in range(6):
+        ang = i * (math.tau / 6.0) + rng.uniform(-0.28, 0.28)
+        elev = rng.uniform(0.50, 0.88) if i < 4 else rng.uniform(0.95, 1.24)
         start_idx = rng.integers(4, len(trunk_pts))
         p0 = trunk_pts[start_idx]
         d = np.array([math.cos(ang) * math.cos(elev), math.sin(elev), math.sin(ang) * math.cos(elev)], dtype=np.float32)
-        blen = rng.uniform(4.8, 6.8)
-        b_pts, b_r = make_curved_branch(rng, p0, d, blen, 0.26, 0.09, segs=7, gnarl=0.22, droop=0.18)
-        bark.add_tube(b_pts, b_r, 6, np.linspace(0.14, 0.45, len(b_pts)), np.linspace(0.25, 0.55, len(b_pts)), int(rng.integers(0, 255)))
-        nodes.append((b_pts[-1].copy(), rng.uniform(1.6, 2.3), 0.72))
+        blen = rng.uniform(3.0, 4.4)
+        b_pts, b_r = make_curved_branch(rng, p0, d, blen, 0.20, 0.07, segs=6, gnarl=0.18, droop=0.10)
+        bark.add_tube(b_pts, b_r, 6, np.linspace(0.14, 0.45, len(b_pts)), np.linspace(0.26, 0.56, len(b_pts)), int(rng.integers(0, 255)))
+        nodes.append((b_pts[-1].copy(), rng.uniform(0.95, 1.45), 0.72))
 
-        for j in range(5):
+        for j in range(4):
             sp = b_pts[rng.integers(2, len(b_pts))]
-            sang = ang + rng.uniform(-1.1, 1.1)
-            selev = rng.uniform(0.05, 0.72)
+            sang = ang + rng.uniform(-0.95, 0.95)
+            selev = rng.uniform(0.15, 0.80)
             sd = np.array([math.cos(sang) * math.cos(selev), math.sin(selev), math.sin(sang) * math.cos(selev)], dtype=np.float32)
-            s_pts, s_r = make_curved_branch(rng, sp, sd, rng.uniform(2.2, 3.8), 0.10, 0.032, segs=5, gnarl=0.26, droop=0.12)
-            bark.add_tube(s_pts, s_r, 4, np.linspace(0.35, 0.70, len(s_pts)), np.linspace(0.22, 0.62, len(s_pts)), int(rng.integers(0, 255)))
-            nodes.append((s_pts[-1].copy(), rng.uniform(1.3, 2.1), 0.80))
-            nodes.append((s_pts[-2].copy(), rng.uniform(1.0, 1.6), 0.68))
+            s_pts, s_r = make_curved_branch(rng, sp, sd, rng.uniform(1.4, 2.3), 0.08, 0.026, segs=4, gnarl=0.22, droop=0.08)
+            bark.add_tube(s_pts, s_r, 4, np.linspace(0.35, 0.70, len(s_pts)), np.linspace(0.24, 0.62, len(s_pts)), int(rng.integers(0, 255)))
+            nodes.append((s_pts[-1].copy(), rng.uniform(0.85, 1.35), 0.82))
 
-            for _ in range(3):
+            for _ in range(2):
                 tp = s_pts[rng.integers(2, len(s_pts))]
-                td = sd + rng.normal(0.0, 0.55, size=3).astype(np.float32)
-                t_pts, t_r = make_curved_branch(rng, tp, td, rng.uniform(1.0, 1.9), 0.036, 0.014, segs=3, gnarl=0.25)
+                td = sd + rng.normal(0.0, 0.45, size=3).astype(np.float32)
+                t_pts, t_r = make_curved_branch(rng, tp, td, rng.uniform(0.7, 1.3), 0.030, 0.012, segs=3, gnarl=0.20)
                 bark.add_tube(t_pts, t_r, 3, np.linspace(0.60, 0.85, len(t_pts)), np.linspace(0.28, 0.68, len(t_pts)), int(rng.integers(0, 255)))
-                nodes.append((t_pts[-1].copy(), rng.uniform(0.95, 1.55), 0.88))
+                nodes.append((t_pts[-1].copy(), rng.uniform(0.70, 1.15), 0.88))
 
     scatter_clusters_on_nodes(
-        rng, leaf, nodes, total_clusters=10100, scale_range=(0.30, 0.54),
-        crown_center=np.array([0.0, 8.8, 0.0], dtype=np.float32),
-        crown_bottom=4.0, crown_top=14.2, style="broadleaf", flat_y=0.72,
+        rng, leaf, nodes, total_clusters=7400, scale_range=(0.20, 0.36),
+        crown_center=np.array([0.0, 8.6, 0.0], dtype=np.float32),
+        crown_bottom=4.2, crown_top=13.8, style="broadleaf", flat_y=0.72,
     )
     return bark, leaf
 
 
 def build_scots_pine(seed: int) -> tuple[MeshBuilder, MeshBuilder]:
-    """Archetype 1: Scots Pine (Pinus sylvestris + Cedrus), ~70K tris. Crooked bare lower trunk + flat layered pads."""
+    """Archetype 1: Scots Pine (Pinus sylvestris + Cedrus), ~54K tris. Bare lower trunk + airy layered pads (radius ~3.6m)."""
     rng = np.random.default_rng(seed)
     bark, leaf = MeshBuilder(), MeshBuilder()
     nodes: list[tuple[np.ndarray, float, float]] = []
 
     trunk_pts, trunk_r = make_curved_branch(
-        rng, np.array([0.0, -0.7, 0.0]), np.array([0.06, 1.0, 0.02]), 13.4, 0.44, 0.11, segs=12, gnarl=0.11
+        rng, np.array([0.0, -0.6, 0.0]), np.array([0.04, 1.0, 0.02]), 13.8, 0.36, 0.09, segs=12, gnarl=0.09
     )
-    trunk_r[0] *= 1.32
+    trunk_r[0] *= 1.30
     bark.add_tube(trunk_pts, trunk_r, 7, np.linspace(0.0, 0.40, len(trunk_pts)), np.linspace(0.30, 0.58, len(trunk_pts)), 70)
 
-    # Upper 52% irregular horizontal wind-sculpted bough pads
-    for i in range(13):
-        t_h = 0.46 + 0.52 * (i / 12.0)
-        ti = min(len(trunk_pts) - 1, max(4, int(round(t_h * (len(trunk_pts) - 1)))))
+    # Upper 48% distinct horizontal wind-sculpted bough pads with clear vertical air gaps
+    for i in range(10):
+        t_h = 0.50 + 0.48 * (i / 9.0)
+        ti = min(len(trunk_pts) - 1, max(5, int(round(t_h * (len(trunk_pts) - 1)))))
         p0 = trunk_pts[ti]
-        ang = i * 2.39996 + rng.uniform(-0.35, 0.35)
-        elev = rng.uniform(-0.08, 0.24) if i < 10 else rng.uniform(0.25, 0.65)
+        ang = i * 2.39996 + rng.uniform(-0.30, 0.30)
+        elev = rng.uniform(-0.04, 0.22) if i < 8 else rng.uniform(0.24, 0.58)
         d = np.array([math.cos(ang) * math.cos(elev), math.sin(elev), math.sin(ang) * math.cos(elev)], dtype=np.float32)
-        blen = rng.uniform(3.2, 5.4) * (1.15 - 0.55 * ((t_h - 0.46) / 0.54))
-        b_pts, b_r = make_curved_branch(rng, p0, d, blen, 0.17 * (1.1 - 0.5 * t_h), 0.045, segs=6, gnarl=0.18, droop=-0.05)
+        blen = rng.uniform(1.8, 3.0) * (1.12 - 0.50 * ((t_h - 0.50) / 0.50))
+        b_pts, b_r = make_curved_branch(rng, p0, d, blen, 0.13 * (1.1 - 0.5 * t_h), 0.036, segs=5, gnarl=0.14, droop=-0.04)
         bark.add_tube(b_pts, b_r, 5, np.linspace(0.20, 0.65, len(b_pts)), np.linspace(0.26, 0.58, len(b_pts)), int(rng.integers(0, 255)))
-        nodes.append((b_pts[-1].copy() + np.array([0.0, 0.35, 0.0], dtype=np.float32), rng.uniform(1.4, 2.2), 0.78))
+        nodes.append((b_pts[-1].copy() + np.array([0.0, 0.22, 0.0], dtype=np.float32), rng.uniform(0.80, 1.25), 0.78))
 
-        for _ in range(4):
+        for _ in range(3):
             sp = b_pts[rng.integers(2, len(b_pts))]
-            sang = ang + rng.uniform(-0.95, 0.95)
-            sd = np.array([math.cos(sang), rng.uniform(0.05, 0.38), math.sin(sang)], dtype=np.float32)
-            s_pts, s_r = make_curved_branch(rng, sp, sd, rng.uniform(1.5, 2.8), 0.06, 0.02, segs=4, gnarl=0.20)
+            sang = ang + rng.uniform(-0.85, 0.85)
+            sd = np.array([math.cos(sang), rng.uniform(0.04, 0.32), math.sin(sang)], dtype=np.float32)
+            s_pts, s_r = make_curved_branch(rng, sp, sd, rng.uniform(0.9, 1.7), 0.05, 0.018, segs=4, gnarl=0.16)
             bark.add_tube(s_pts, s_r, 4, np.linspace(0.45, 0.80, len(s_pts)), np.linspace(0.26, 0.64, len(s_pts)), int(rng.integers(0, 255)))
-            nodes.append((s_pts[-1].copy() + np.array([0.0, 0.22, 0.0], dtype=np.float32), rng.uniform(1.1, 1.85), 0.85))
+            nodes.append((s_pts[-1].copy() + np.array([0.0, 0.16, 0.0], dtype=np.float32), rng.uniform(0.68, 1.08), 0.85))
 
     # Flat top umbrella pad
-    nodes.append((trunk_pts[-1].copy() + np.array([0.0, 0.45, 0.0], dtype=np.float32), 2.1, 0.90))
+    nodes.append((trunk_pts[-1].copy() + np.array([0.0, 0.30, 0.0], dtype=np.float32), 1.30, 0.90))
 
     scatter_clusters_on_nodes(
-        rng, leaf, nodes, total_clusters=8400, scale_range=(0.30, 0.52),
-        crown_center=np.array([0.0, 10.6, 0.0], dtype=np.float32),
-        crown_bottom=6.0, crown_top=14.4, style="needle_tuft", flat_y=0.42,
+        rng, leaf, nodes, total_clusters=6400, scale_range=(0.20, 0.35),
+        crown_center=np.array([0.0, 10.8, 0.0], dtype=np.float32),
+        crown_bottom=6.4, crown_top=14.5, style="needle_tuft", flat_y=0.38,
     )
     return bark, leaf
 
 
 def build_valais_spruce(seed: int) -> tuple[MeshBuilder, MeshBuilder]:
-    """Archetype 2: Valais Spruce & Larch (Picea abies + Sequoiadendron), ~80K tris. Tiered drooping alpine spire."""
+    """Archetype 2: Valais Spruce & Larch (Picea abies + Sequoiadendron), ~60K tris. Slender tiered alpine spire (radius ~3.1m)."""
     rng = np.random.default_rng(seed)
     bark, leaf = MeshBuilder(), MeshBuilder()
     nodes: list[tuple[np.ndarray, float, float]] = []
 
     trunk_pts, trunk_r = make_curved_branch(
-        rng, np.array([0.0, -0.7, 0.0]), np.array([0.01, 1.0, -0.01]), 14.5, 0.42, 0.05, segs=14, gnarl=0.04
+        rng, np.array([0.0, -0.6, 0.0]), np.array([0.01, 1.0, -0.01]), 15.2, 0.36, 0.04, segs=14, gnarl=0.03
     )
-    trunk_r[0] *= 1.35
+    trunk_r[0] *= 1.32
     bark.add_tube(trunk_pts, trunk_r, 7, np.linspace(0.0, 0.45, len(trunk_pts)), np.linspace(0.24, 0.55, len(trunk_pts)), 95)
 
-    # 16 tiered whorls of drooping boughs from y=2.2m to y=13.6m
-    num_tiers = 16
+    # 14 irregular tiered whorls of drooping boughs with airy gaps between whorls
+    num_tiers = 14
     for tier in range(num_tiers):
         frac = tier / (num_tiers - 1)
-        y_h = 2.0 + frac * 11.4
-        ti = min(len(trunk_pts) - 1, max(2, int(round((y_h + 0.7) / 14.5 * (len(trunk_pts) - 1)))))
+        y_h = 2.4 + frac * 11.8
+        ti = min(len(trunk_pts) - 1, max(2, int(round((y_h + 0.6) / 15.2 * (len(trunk_pts) - 1)))))
         p0 = trunk_pts[ti].copy()
         p0[1] = y_h
-        n_boughs = 5 if frac < 0.55 else (4 if frac < 0.85 else 3)
-        base_rad = (3.8 * (1.0 - 0.84 * frac)) * rng.uniform(0.86, 1.14)
+        n_boughs = 5 if frac < 0.50 else (4 if frac < 0.82 else 3)
+        base_rad = (2.65 * (1.0 - 0.84 * frac)) * rng.uniform(0.84, 1.14)
         for b in range(n_boughs):
-            ang = b * (math.tau / n_boughs) + tier * 0.73 + rng.uniform(-0.25, 0.25)
-            elev = -0.22 + 0.35 * frac + rng.uniform(-0.08, 0.08)
+            ang = b * (math.tau / n_boughs) + tier * 0.78 + rng.uniform(-0.24, 0.24)
+            elev = -0.20 + 0.32 * frac + rng.uniform(-0.07, 0.07)
             d = np.array([math.cos(ang) * math.cos(elev), math.sin(elev), math.sin(ang) * math.cos(elev)], dtype=np.float32)
-            blen = max(0.55, base_rad * rng.uniform(0.82, 1.16))
-            b_pts, b_r = make_curved_branch(rng, p0, d, blen, 0.095 * (1.0 - 0.65 * frac), 0.018, segs=4, gnarl=0.09, droop=0.22 * (1.0 - 0.5 * frac))
+            blen = max(0.40, base_rad * rng.uniform(0.80, 1.15))
+            b_pts, b_r = make_curved_branch(rng, p0, d, blen, 0.08 * (1.0 - 0.65 * frac), 0.015, segs=4, gnarl=0.08, droop=0.20 * (1.0 - 0.5 * frac))
             bark.add_tube(b_pts, b_r, 4, np.linspace(0.15 + 0.25 * frac, 0.60 + 0.30 * frac, len(b_pts)), np.linspace(0.20, 0.52, len(b_pts)), int(rng.integers(0, 255)))
-            nodes.append((b_pts[-1].copy(), max(0.45, 0.95 * (1.0 - 0.55 * frac)), 0.55 + 0.38 * frac))
-            nodes.append((b_pts[len(b_pts) // 2].copy(), max(0.40, 0.85 * (1.0 - 0.55 * frac)), 0.42 + 0.30 * frac))
+            nodes.append((b_pts[-1].copy(), max(0.32, 0.66 * (1.0 - 0.52 * frac)), 0.55 + 0.38 * frac))
+            nodes.append((b_pts[len(b_pts) // 2].copy(), max(0.28, 0.58 * (1.0 - 0.52 * frac)), 0.42 + 0.30 * frac))
 
     # Sharp spire apex
-    nodes.append((np.array([0.0, 13.7, 0.0], dtype=np.float32), 0.55, 0.92))
+    nodes.append((np.array([0.0, 14.6, 0.0], dtype=np.float32), 0.42, 0.92))
 
     scatter_clusters_on_nodes(
-        rng, leaf, nodes, total_clusters=9650, scale_range=(0.26, 0.46),
-        crown_center=np.array([0.0, 7.6, 0.0], dtype=np.float32),
-        crown_bottom=1.8, crown_top=14.1, style="spruce_whorl", flat_y=0.58,
+        rng, leaf, nodes, total_clusters=7200, scale_range=(0.18, 0.32),
+        crown_center=np.array([0.0, 7.8, 0.0], dtype=np.float32),
+        crown_bottom=2.0, crown_top=14.9, style="spruce_whorl", flat_y=0.46,
     )
     return bark, leaf
 
 
 def build_riparian_poplar(seed: int) -> tuple[MeshBuilder, MeshBuilder]:
-    """Archetype 3: Riparian Poplar / Willow / Alder (Populus nigra, Platanus, Betula), ~75K tris."""
+    """Archetype 3: Riparian Poplar / Willow / Alder, ~56K tris. Graceful ascending oval crown (radius ~4.0m)."""
     rng = np.random.default_rng(seed)
     bark, leaf = MeshBuilder(), MeshBuilder()
     nodes: list[tuple[np.ndarray, float, float]] = []
 
     trunk_pts, trunk_r = make_curved_branch(
-        rng, np.array([0.0, -0.7, 0.0]), np.array([-0.03, 1.0, 0.04]), 7.2, 0.48, 0.26, segs=9, gnarl=0.10
+        rng, np.array([0.0, -0.6, 0.0]), np.array([-0.02, 1.0, 0.03]), 6.8, 0.38, 0.20, segs=9, gnarl=0.08
     )
-    trunk_r[0] *= 1.32
+    trunk_r[0] *= 1.30
     bark.add_tube(trunk_pts, trunk_r, 7, np.linspace(0.0, 0.22, len(trunk_pts)), np.linspace(0.28, 0.48, len(trunk_pts)), 130)
 
-    # 8 ascending fastigiate-irregular limbs
-    for i in range(8):
-        ang = i * (math.tau / 8.0) + rng.uniform(-0.30, 0.30)
-        elev = rng.uniform(0.62, 1.18)
+    # 7 ascending fastigiate-irregular limbs
+    for i in range(7):
+        ang = i * (math.tau / 7.0) + rng.uniform(-0.28, 0.28)
+        elev = rng.uniform(0.78, 1.24)
         p0 = trunk_pts[rng.integers(3, len(trunk_pts))]
         d = np.array([math.cos(ang) * math.cos(elev), math.sin(elev), math.sin(ang) * math.cos(elev)], dtype=np.float32)
-        blen = rng.uniform(4.8, 7.6)
-        b_pts, b_r = make_curved_branch(rng, p0, d, blen, 0.20, 0.06, segs=6, gnarl=0.16, droop=0.06)
+        blen = rng.uniform(3.4, 5.4)
+        b_pts, b_r = make_curved_branch(rng, p0, d, blen, 0.16, 0.05, segs=6, gnarl=0.14, droop=0.04)
         bark.add_tube(b_pts, b_r, 5, np.linspace(0.22, 0.65, len(b_pts)), np.linspace(0.26, 0.56, len(b_pts)), int(rng.integers(0, 255)))
-        nodes.append((b_pts[-1].copy(), rng.uniform(1.3, 1.9), 0.82))
+        nodes.append((b_pts[-1].copy(), rng.uniform(0.85, 1.30), 0.82))
 
-        for _ in range(5):
+        for _ in range(4):
             sp = b_pts[rng.integers(2, len(b_pts))]
-            sang = ang + rng.uniform(-0.9, 0.9)
-            selev = rng.uniform(0.22, 0.92)
+            sang = ang + rng.uniform(-0.85, 0.85)
+            selev = rng.uniform(0.32, 0.98)
             sd = np.array([math.cos(sang) * math.cos(selev), math.sin(selev), math.sin(sang) * math.cos(selev)], dtype=np.float32)
-            s_pts, s_r = make_curved_branch(rng, sp, sd, rng.uniform(2.0, 3.4), 0.08, 0.022, segs=4, gnarl=0.20)
+            s_pts, s_r = make_curved_branch(rng, sp, sd, rng.uniform(1.3, 2.2), 0.065, 0.018, segs=4, gnarl=0.16)
             bark.add_tube(s_pts, s_r, 4, np.linspace(0.45, 0.85, len(s_pts)), np.linspace(0.26, 0.64, len(s_pts)), int(rng.integers(0, 255)))
-            nodes.append((s_pts[-1].copy(), rng.uniform(1.1, 1.7), 0.88))
-            nodes.append((s_pts[-2].copy(), rng.uniform(0.85, 1.35), 0.72))
+            nodes.append((s_pts[-1].copy(), rng.uniform(0.75, 1.18), 0.88))
 
     scatter_clusters_on_nodes(
-        rng, leaf, nodes, total_clusters=9100, scale_range=(0.27, 0.48),
-        crown_center=np.array([0.0, 9.2, 0.0], dtype=np.float32),
-        crown_bottom=3.6, crown_top=14.4, style="broadleaf", flat_y=0.88,
+        rng, leaf, nodes, total_clusters=6800, scale_range=(0.19, 0.34),
+        crown_center=np.array([0.0, 9.0, 0.0], dtype=np.float32),
+        crown_bottom=3.6, crown_top=14.5, style="broadleaf", flat_y=0.86,
     )
     return bark, leaf
 
 
 def build_xeric_scrub(seed: int) -> tuple[MeshBuilder, MeshBuilder]:
-    """Archetype 4: Xeric Limestone Scrub (Juniperus / hawthorn / bramble), ~55K tris. Multi-stem cliff scrub."""
+    """Archetype 4: Xeric Limestone Scrub (Juniperus / hawthorn / bramble), ~32K tris. Compact cliff shrub (radius ~2.0m, height ~4.0m)."""
     rng = np.random.default_rng(seed)
     bark, leaf = MeshBuilder(), MeshBuilder()
     nodes: list[tuple[np.ndarray, float, float]] = []
 
-    # 5 diverging gnarled woody stems from base y=-0.7 (compact wide cliff scrub within [-8..+8, 0..14])
+    # 5 compact diverging gnarled woody stems from base y=-0.35
     for i in range(5):
         ang = i * (math.tau / 5.0) + rng.uniform(-0.35, 0.35)
-        elev = rng.uniform(0.68, 1.15)
+        elev = rng.uniform(0.55, 1.05)
         d = np.array([math.cos(ang) * math.cos(elev), math.sin(elev), math.sin(ang) * math.cos(elev)], dtype=np.float32)
-        blen = rng.uniform(7.5, 10.5)
-        b_pts, b_r = make_curved_branch(rng, np.array([0.0, -0.7, 0.0]), d, blen, 0.24, 0.06, segs=7, gnarl=0.22, droop=0.08)
-        b_r[0] *= 1.3
+        blen = rng.uniform(1.8, 2.8)
+        b_pts, b_r = make_curved_branch(rng, np.array([0.0, -0.35, 0.0]), d, blen, 0.11, 0.030, segs=5, gnarl=0.22, droop=0.06)
+        b_r[0] *= 1.25
         bark.add_tube(b_pts, b_r, 5, np.linspace(0.0, 0.45, len(b_pts)), np.linspace(0.24, 0.54, len(b_pts)), int(rng.integers(0, 255)))
-        nodes.append((b_pts[-1].copy(), rng.uniform(1.6, 2.4), 0.72))
+        nodes.append((b_pts[-1].copy(), rng.uniform(0.55, 0.85), 0.72))
 
-        for _ in range(5):
+        for _ in range(4):
             sp = b_pts[rng.integers(2, len(b_pts))]
-            sang = ang + rng.uniform(-1.1, 1.1)
-            selev = rng.uniform(0.18, 0.85)
+            sang = ang + rng.uniform(-1.05, 1.05)
+            selev = rng.uniform(0.12, 0.82)
             sd = np.array([math.cos(sang) * math.cos(selev), math.sin(selev), math.sin(sang) * math.cos(selev)], dtype=np.float32)
-            s_pts, s_r = make_curved_branch(rng, sp, sd, rng.uniform(2.0, 3.4), 0.08, 0.022, segs=4, gnarl=0.24, droop=0.06)
+            s_pts, s_r = make_curved_branch(rng, sp, sd, rng.uniform(0.65, 1.15), 0.045, 0.014, segs=3, gnarl=0.22, droop=0.04)
             bark.add_tube(s_pts, s_r, 4, np.linspace(0.32, 0.75, len(s_pts)), np.linspace(0.22, 0.62, len(s_pts)), int(rng.integers(0, 255)))
-            nodes.append((s_pts[-1].copy(), rng.uniform(1.4, 2.2), 0.80))
-            nodes.append((s_pts[-2].copy(), rng.uniform(1.1, 1.7), 0.65))
+            nodes.append((s_pts[-1].copy(), rng.uniform(0.48, 0.78), 0.80))
 
     scatter_clusters_on_nodes(
-        rng, leaf, nodes, total_clusters=6800, scale_range=(0.32, 0.56),
-        crown_center=np.array([0.0, 7.6, 0.0], dtype=np.float32),
-        crown_bottom=2.0, crown_top=13.5, style="scrub", flat_y=0.68,
+        rng, leaf, nodes, total_clusters=3800, scale_range=(0.14, 0.25),
+        crown_center=np.array([0.0, 2.1, 0.0], dtype=np.float32),
+        crown_bottom=0.4, crown_top=4.0, style="scrub", flat_y=0.65,
     )
     return bark, leaf
 
 
 def build_orchard_fringe(seed: int) -> tuple[MeshBuilder, MeshBuilder]:
-    """Archetype 5: Orchard / Fringe Broadleaf (Malus / roadside thicket), ~55K tris. Compact gnarled verge tree."""
+    """Archetype 5: Orchard / Fringe Broadleaf (Malus / roadside thicket), ~46K tris. Compact verge tree (radius ~4.0m)."""
     rng = np.random.default_rng(seed)
     bark, leaf = MeshBuilder(), MeshBuilder()
     nodes: list[tuple[np.ndarray, float, float]] = []
 
     trunk_pts, trunk_r = make_curved_branch(
-        rng, np.array([0.0, -0.7, 0.0]), np.array([0.03, 1.0, 0.02]), 4.2, 0.44, 0.28, segs=6, gnarl=0.14
+        rng, np.array([0.0, -0.6, 0.0]), np.array([0.02, 1.0, 0.02]), 4.4, 0.34, 0.22, segs=6, gnarl=0.12
     )
-    trunk_r[0] *= 1.32
+    trunk_r[0] *= 1.28
     bark.add_tube(trunk_pts, trunk_r, 7, np.linspace(0.0, 0.14, len(trunk_pts)), np.linspace(0.28, 0.45, len(trunk_pts)), 180)
 
     for i in range(6):
         ang = i * (math.tau / 6.0) + rng.uniform(-0.30, 0.30)
-        elev = rng.uniform(0.35, 0.92)
+        elev = rng.uniform(0.45, 0.96)
         p0 = trunk_pts[rng.integers(3, len(trunk_pts))]
         d = np.array([math.cos(ang) * math.cos(elev), math.sin(elev), math.sin(ang) * math.cos(elev)], dtype=np.float32)
-        blen = rng.uniform(4.2, 6.0)
-        b_pts, b_r = make_curved_branch(rng, p0, d, blen, 0.20, 0.065, segs=6, gnarl=0.22, droop=0.14)
+        blen = rng.uniform(2.6, 3.8)
+        b_pts, b_r = make_curved_branch(rng, p0, d, blen, 0.16, 0.052, segs=5, gnarl=0.18, droop=0.10)
         bark.add_tube(b_pts, b_r, 5, np.linspace(0.15, 0.50, len(b_pts)), np.linspace(0.25, 0.56, len(b_pts)), int(rng.integers(0, 255)))
-        nodes.append((b_pts[-1].copy(), rng.uniform(1.6, 2.3), 0.74))
+        nodes.append((b_pts[-1].copy(), rng.uniform(0.90, 1.35), 0.74))
 
         for _ in range(4):
             sp = b_pts[rng.integers(2, len(b_pts))]
-            sang = ang + rng.uniform(-1.05, 1.05)
-            selev = rng.uniform(0.05, 0.78)
+            sang = ang + rng.uniform(-0.95, 0.95)
+            selev = rng.uniform(0.10, 0.78)
             sd = np.array([math.cos(sang) * math.cos(selev), math.sin(selev), math.sin(sang) * math.cos(selev)], dtype=np.float32)
-            s_pts, s_r = make_curved_branch(rng, sp, sd, rng.uniform(2.0, 3.4), 0.085, 0.025, segs=4, gnarl=0.24)
+            s_pts, s_r = make_curved_branch(rng, sp, sd, rng.uniform(1.2, 2.0), 0.068, 0.020, segs=4, gnarl=0.20)
             bark.add_tube(s_pts, s_r, 4, np.linspace(0.38, 0.76, len(s_pts)), np.linspace(0.24, 0.62, len(s_pts)), int(rng.integers(0, 255)))
-            nodes.append((s_pts[-1].copy(), rng.uniform(1.3, 2.0), 0.84))
+            nodes.append((s_pts[-1].copy(), rng.uniform(0.80, 1.25), 0.84))
 
     scatter_clusters_on_nodes(
-        rng, leaf, nodes, total_clusters=6800, scale_range=(0.30, 0.52),
-        crown_center=np.array([0.0, 7.8, 0.0], dtype=np.float32),
-        crown_bottom=2.8, crown_top=13.6, style="broadleaf", flat_y=0.72,
+        rng, leaf, nodes, total_clusters=5400, scale_range=(0.20, 0.35),
+        crown_center=np.array([0.0, 8.0, 0.0], dtype=np.float32),
+        crown_bottom=3.2, crown_top=13.6, style="broadleaf", flat_y=0.72,
     )
     return bark, leaf
 
@@ -728,12 +726,12 @@ def main() -> None:
 
     t0 = time.perf_counter()
     species_defs = [
-        (0, "downy_oak", 104729, build_downy_oak),
-        (1, "scots_pine", 209317, build_scots_pine),
-        (2, "valais_spruce", 314159, build_valais_spruce),
-        (3, "riparian_poplar", 418923, build_riparian_poplar),
-        (4, "xeric_scrub", 523741, build_xeric_scrub),
-        (5, "orchard_fringe", 628319, build_orchard_fringe),
+        (0, "downy_oak", 104729, build_downy_oak, 14.0, 4.8),
+        (1, "scots_pine", 209317, build_scots_pine, 14.5, 4.0),
+        (2, "valais_spruce", 314159, build_valais_spruce, 15.0, 3.4),
+        (3, "riparian_poplar", 418923, build_riparian_poplar, 14.5, 4.4),
+        (4, "xeric_scrub", 523741, build_xeric_scrub, 4.2, 2.2),
+        (5, "orchard_fringe", 628319, build_orchard_fringe, 14.0, 4.4),
     ]
 
     out_clod = args.sion_dir / "foliage_species.clod"
@@ -744,9 +742,9 @@ def main() -> None:
         entries = []
         total_tris = 0
 
-        for arch_idx, name, seed, builder_fn in species_defs:
+        for arch_idx, name, seed, builder_fn, target_h, max_xz in species_defs:
             bark, leaf = builder_fn(seed)
-            normalize_species_height(bark, leaf, target_height=14.0)
+            normalize_species_height(bark, leaf, target_height=target_h, max_xz=max_xz)
 
             bark_bytes, bv, bt = bark.build_rfol_bytes(is_leaf=False)
             leaf_bytes, lv, lt = leaf.build_rfol_bytes(is_leaf=True)

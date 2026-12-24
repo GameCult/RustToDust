@@ -3,74 +3,74 @@
     {
       "archetypeIdx": 0,
       "name": "downy_oak",
-      "lod0Tris": 84806,
+      "lod0Tris": 61392,
       "rootOffset": 0,
       "rootCount": 2,
       "clusterOffset": 12,
-      "clusterCount": 5038,
-      "canonCenterY": 6.55466,
-      "canonRadius": 10.824,
-      "maxRootError": 9.63528
+      "clusterCount": 3627,
+      "canonCenterY": 6.49272,
+      "canonRadius": 7.62723,
+      "maxRootError": 6.40044
     },
     {
       "archetypeIdx": 1,
       "name": "scots_pine",
-      "lod0Tris": 69812,
+      "lod0Tris": 52828,
       "rootOffset": 2,
       "rootCount": 2,
-      "clusterOffset": 5050,
-      "clusterCount": 4246,
-      "canonCenterY": 6.67541,
-      "canonRadius": 8.67019,
-      "maxRootError": 7.96445
+      "clusterOffset": 3639,
+      "clusterCount": 3401,
+      "canonCenterY": 6.93139,
+      "canonRadius": 7.82395,
+      "maxRootError": 5.07053
     },
     {
       "archetypeIdx": 2,
       "name": "valais_spruce",
-      "lod0Tris": 79636,
+      "lod0Tris": 59716,
       "rootOffset": 4,
       "rootCount": 2,
-      "clusterOffset": 9296,
-      "clusterCount": 5210,
-      "canonCenterY": 6.64528,
-      "canonRadius": 7.94104,
-      "maxRootError": 5.4597
+      "clusterOffset": 7040,
+      "clusterCount": 3805,
+      "canonCenterY": 7.19304,
+      "canonRadius": 7.82162,
+      "maxRootError": 4.0914
     },
     {
       "archetypeIdx": 3,
       "name": "riparian_poplar",
-      "lod0Tris": 74686,
+      "lod0Tris": 55842,
       "rootOffset": 6,
       "rootCount": 2,
-      "clusterOffset": 14506,
-      "clusterCount": 4424,
-      "canonCenterY": 6.60382,
-      "canonRadius": 9.06937,
-      "maxRootError": 8.32972
+      "clusterOffset": 10845,
+      "clusterCount": 3187,
+      "canonCenterY": 6.9064,
+      "canonRadius": 8.16534,
+      "maxRootError": 5.52219
     },
     {
       "archetypeIdx": 4,
       "name": "xeric_scrub",
-      "lod0Tris": 55550,
+      "lod0Tris": 31130,
       "rootOffset": 8,
       "rootCount": 2,
-      "clusterOffset": 18930,
-      "clusterCount": 3253,
-      "canonCenterY": 6.24111,
-      "canonRadius": 11.6186,
-      "maxRootError": 7.76136
+      "clusterOffset": 14032,
+      "clusterCount": 1810,
+      "canonCenterY": 1.78672,
+      "canonRadius": 2.98082,
+      "maxRootError": 2.93434
     },
     {
       "archetypeIdx": 5,
       "name": "orchard_fringe",
-      "lod0Tris": 55612,
+      "lod0Tris": 44352,
       "rootOffset": 10,
       "rootCount": 2,
-      "clusterOffset": 22183,
-      "clusterCount": 3225,
-      "canonCenterY": 6.45618,
-      "canonRadius": 10.2868,
-      "maxRootError": 10.4662
+      "clusterOffset": 15842,
+      "clusterCount": 2631,
+      "canonCenterY": 6.45291,
+      "canonRadius": 7.97417,
+      "maxRootError": 4.2735
     }
   ]
 }

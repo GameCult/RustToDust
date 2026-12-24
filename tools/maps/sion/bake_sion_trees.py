@@ -400,6 +400,26 @@ def load_existing_trees_bin(path: Path) -> list[dict]:
     return out
 
 
+def edge_feather_keep(wx: float, wz: float, gy: float, u: float) -> bool:
+    """Organically feather tree density near the +-1536m arena perimeter (1270..1536m) with multi-scale noise."""
+    edge_dist = HALF_EXTENT_M - max(abs(wx), abs(wz))
+    if edge_dist >= 265.0:
+        return True
+    if edge_dist <= 10.0:
+        return False
+    # Deterministic multi-frequency meandering treeline contour (zero straight box wall!)
+    n1 = 0.5 + 0.5 * math.sin(wx * 0.0085 + wz * 0.0062 + 1.3) * math.cos(wx * 0.0051 - wz * 0.0093 + 0.7)
+    n2 = 0.5 + 0.5 * math.sin(wx * 0.023 - wz * 0.019 + 2.1) * math.cos(wx * 0.017 + wz * 0.027 + 0.4)
+    n_edge = 0.65 * n1 + 0.35 * n2
+    # Warped distance to edge: some forest tongues reach closer to 1536m while glades pull back to ~1280m
+    elev_bias = max(-25.0, min(35.0, (gy - 40.0) * 0.25))
+    eff_dist = edge_dist + (n_edge - 0.5) * 210.0 + elev_bias
+    t = max(0.0, min(1.0, (eff_dist - 16.0) / 185.0))
+    keep_prob = t * t * (3.0 - 2.0 * t)
+    h = deterministic_rng(wx * 1.13 + 91.7, wz * 1.17 - 43.2)
+    return h < keep_prob
+
+
 def run_local_alpine_fill(
     sion_dir: Path,
     hm: np.ndarray,
@@ -412,16 +432,16 @@ def run_local_alpine_fill(
     too_close,
     add_tree,
     sample_safe_max,
-    target_trees: int = 19500,
+    target_trees: int = 18500,
 ) -> int:
     """Fast local offline alpine hillside & woodland fill pass using terrain_veg_density.png (0 network calls)."""
     veg_path = sion_dir / "terrain_veg_density.png"
     veg_rgba = imagecodecs.png_decode(veg_path.read_bytes()).astype(np.float32) / 255.0
     veg_grid = veg_rgba[..., :3].max(axis=-1) if veg_rgba.ndim == 3 else veg_rgba
 
-    SLOPE_MAX = math.tan(math.radians(34.5))
+    SLOPE_MAX = math.tan(math.radians(29.5))
     added = 0
-    step_m = 5.8
+    step_m = 6.2
     candidates: list[tuple[float, float, float, float]] = []
 
     row_idx = 0
@@ -432,12 +452,13 @@ def run_local_alpine_fill(
         while wx <= HALF_EXTENT_M - 14.0:
             vd = sample_bilinear(veg_grid, wx, wz)
             gy = sample_bilinear(hm, wx, wz)
-            if vd >= 0.24 or (gy > 28.0 and vd >= 0.14):
+            if vd >= 0.26 or (gy > 32.0 and vd >= 0.16):
                 u = deterministic_rng(wx + 2594150.0, 1120050.0 - wz)
-                jx = wx + (u - 0.5) * 2.2
-                jz = wz + (deterministic_rng(wx + 2594157.1, 1120046.7 - wz) - 0.5) * 2.2
-                if abs(jx) < HALF_EXTENT_M - 6.0 and abs(jz) < HALF_EXTENT_M - 6.0:
-                    candidates.append((-vd, u, jx, jz))
+                jx = wx + (u - 0.5) * 2.4
+                jz = wz + (deterministic_rng(wx + 2594157.1, 1120046.7 - wz) - 0.5) * 2.4
+                if abs(jx) < HALF_EXTENT_M - 10.0 and abs(jz) < HALF_EXTENT_M - 10.0:
+                    if edge_feather_keep(jx, jz, gy, u):
+                        candidates.append((-vd, u, jx, jz))
             wx += step_m
         wz += step_m * 0.866
         row_idx += 1
@@ -449,9 +470,12 @@ def run_local_alpine_fill(
     for neg_vd, u, wx, wz in candidates:
         if len(placed) >= cap:
             break
-        if too_close(wx, wz, 5.15):
+        gy = sample_bilinear(hm, wx, wz)
+        in_oldtown = (-650.0 <= wx <= 120.0) and (-360.0 <= wz <= 240.0) and (gy < 24.0)
+        min_sp = 7.6 if in_oldtown else 5.8
+        if too_close(wx, wz, min_sp):
             continue
-        if is_blocked_xz(wx, wz, pad=True, pad_m=3.2):
+        if is_blocked_xz(wx, wz, pad=True, pad_m=4.2):
             continue
         if sample_safe_max(water_grid, wx, wz) >= 0.22:
             continue
@@ -459,10 +483,8 @@ def run_local_alpine_fill(
             continue
         rock = sample_safe_max(rock_grid, wx, wz)
         slope = sample_safe_max(slope_grid, wx, wz)
-        if rock >= 0.45 or slope > SLOPE_MAX:
+        if rock >= 0.34 or slope > SLOPE_MAX:
             continue
-
-        gy = sample_bilinear(hm, wx, wz)
         vd = -neg_vd
         # Authentic Valais ecological zoning (0 wild beech!)
         in_vt = (-380.0 <= wx <= 580.0) and (-480.0 <= wz <= 280.0) and (gy > 18.0)
@@ -604,16 +626,38 @@ def main() -> None:
             return max(sample_bilinear(grid, wx, wz), float(grid[nr, nc]))
 
         pruned_base = 0
+        pruned_cliff = 0
+        pruned_edge = 0
+        pruned_urban = 0
+        SLOPE_PRUNE = math.tan(math.radians(30.5))
+        # Always preserve monumental / remarkable species (Sequoiadendron, Cedrus, PlatanusMonumental)
+        MONUMENTAL_SPECIES = (SP_SEQUOIADENDRON, SP_CEDRUS, SP_PLATANUS_MONUMENTAL)
         for t in base_trees:
-            if is_blocked_xz(t["x"], t["z"], pad=False):
+            wx, wz = t["x"], t["z"]
+            is_mon = t["species"] in MONUMENTAL_SPECIES
+            if is_blocked_xz(wx, wz, pad=not is_mon, pad_m=3.6 if not is_mon else 0.0):
                 pruned_base += 1
                 continue
+            if not is_mon:
+                gy = sample_bilinear(hm, wx, wz)
+                rock = sample_safe_max_local(rock_grid, wx, wz)
+                slope = sample_safe_max_local(slope_grid, wx, wz)
+                if rock >= 0.34 or slope > SLOPE_PRUNE:
+                    pruned_cliff += 1
+                    continue
+                if not edge_feather_keep(wx, wz, gy, deterministic_rng(wx, wz)):
+                    pruned_edge += 1
+                    continue
+                in_oldtown = (-650.0 <= wx <= 120.0) and (-360.0 <= wz <= 240.0) and (gy < 24.0)
+                if in_oldtown and too_close_local(wx, wz, 7.2):
+                    pruned_urban += 1
+                    continue
             placed.append(t)
-            cx = int(math.floor(t["x"] / cell_m))
-            cz = int(math.floor(t["z"] / cell_m))
-            grid_buckets.setdefault((cx, cz), []).append((t["x"], t["z"]))
-        if pruned_base > 0:
-            print(f"  [LocalAlpineFill] Pruned {pruned_base} stale base trees overlapping buildings/water")
+            cx = int(math.floor(wx / cell_m))
+            cz = int(math.floor(wz / cell_m))
+            grid_buckets.setdefault((cx, cz), []).append((wx, wz))
+        print(f"  [LocalAlpineFill] Kept {len(placed):,d}/{len(base_trees):,d} base trees "
+              f"(pruned bldg/water={pruned_base}, cliff/rock={pruned_cliff}, edge={pruned_edge}, oldtown={pruned_urban})")
 
         run_local_alpine_fill(
             sion_dir, hm, slope_grid, rock_grid, asphalt_grid, water_grid,

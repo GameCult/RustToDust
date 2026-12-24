@@ -948,7 +948,7 @@ public sealed partial class GroundCoverCompositorEffect : CompositorEffect
             indices[iBase + 12] = lv + 4; indices[iBase + 13] = lv + 5; indices[iBase + 14] = lv + 6;
         }
 
-        // Cmd 1 (vertices 24..43, local indices 0..19 with vertexOffset=24, indices 54..83):
+        // Cmd 1 (vertices 35..54, local indices 0..19 with vertexOffset=35, indices 75..104):
         // 3 upright flared branchlet cards + 2 angled canopy umbrella cards (28 deg pitch) = 20 verts, 30 indices
         float[] cardAngles = { 0.0f, MathF.PI / 3.0f, 2.0f * MathF.PI / 3.0f };
         float[] cardHalfWidths = { 0.66f, 0.72f, 0.64f };
@@ -1036,7 +1036,7 @@ public sealed partial class GroundCoverCompositorEffect : CompositorEffect
             indices[iBase + 5] = lv0 + 2;
         }
 
-        // Cmd 2 (vertices 44..51, local indices 0..7 with vertexOffset=44, indices 84..119):
+        // Cmd 2 (vertices 55..62, local indices 0..7 with vertexOffset=55, indices 105..140):
         // 8-vertex, 12-triangle angular limestone/ironstone scree wedge with deep buried base (Py in [-0.42, +0.26])
         Vector3[] rockPos =
         {

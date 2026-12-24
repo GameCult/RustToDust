@@ -183,9 +183,9 @@ void main() {
     bool inFrustum = sphereInFrustum(worldCenter, worldRadius);
     uint queueMask = 0u;
 
-    // 1. Main view test: trees beyond 450m (~<=20px tall) direct-emit roots so Stage B worklist
-    // is 100% dedicated to near/mid-ground trees (0 foreground starvation!).
-    const float kStageBMaxDistM = 450.0;
+    // 1. Main view test: trees beyond 900m direct-emit roots so Stage B worklist covers
+    // all foreground + mid-distance hillsides (Valere ridge, Tourbillon, Old Town) crisply.
+    const float kStageBMaxDistM = 900.0;
     if (inFrustum) {
         if (rootErrPx <= u_cull.lodParams.y || dist > kStageBMaxDistM) {
             for (uint r = 0u; r < arch.slices.y; ++r) {
