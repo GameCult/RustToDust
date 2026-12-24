@@ -1140,7 +1140,7 @@ namespace RustToDust.Core
                         break;
                     }
                 }
-                float slotA = Math.Clamp((int)bh.LocalSlot, 0, 63) / 255f;
+                float slotA = Math.Clamp((int)bh.LocalSlot, 0, 255) / 255f;
                 var facadeStyle = SionKitCatalog.GetFacadeStyle(kitId);
                 float bayW = SionKitCatalog.GetBayWidthM(kitId);
                 float storyH = SionKitCatalog.GetStoryHeightM(kitId);

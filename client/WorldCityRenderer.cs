@@ -11,7 +11,7 @@ namespace RustToDust.Client;
 /// Destructible 16x16 Sion city renderer backed by RCGA v1 structural tiles (&lt;= 620m),
 /// per-tile <see cref="MultiMeshInstance3D"/> Brokkr architectural kit facades, and
 /// merged single-surface LOD2 hulls (620..2200m), strictly <c>cull_back</c>.
-/// Damaged zones receive procedural crack/soot overlays via a sparse 64x64 R8 mask
+/// Damaged zones receive procedural crack/soot overlays via a sparse 64x256 R8 mask
 /// texture without rebuilding meshes; collapsed zones rebuild only the touched 192m tile.
 /// </summary>
 public partial class WorldCityRenderer : Node3D
@@ -123,7 +123,7 @@ public partial class WorldCityRenderer : Node3D
     private SionKitAssets? _kitAssets;
     private readonly List<StagedKitInstance> _scratchIntactInstances = new(128);
     private readonly List<StagedKitInstance> _scratchDamagedInstances = new(32);
-    private readonly ulong[] _scratchTileDamageMasks = new ulong[64];
+    private readonly ulong[] _scratchTileDamageMasks = new ulong[256];
     private ShaderMaterial? _damagePrewarmMat;
     private ArrayMesh? _damagePrewarmMesh;
     private MeshInstance3D? _damagePrewarmInstance;
@@ -1436,7 +1436,7 @@ public partial class WorldCityRenderer : Node3D
 
         if (t.DamageImg is null)
         {
-            t.DamageImg = Image.CreateEmpty(64, 64, false, Image.Format.Rg8);
+            t.DamageImg = Image.CreateEmpty(64, 256, false, Image.Format.Rg8);
             t.DamageTex = ImageTexture.CreateFromImage(t.DamageImg);
             t.TileMaterial = new ShaderMaterial { Shader = _shader };
             t.TileMaterial.SetShaderParameter("damage_tex", t.DamageTex);
@@ -1467,7 +1467,7 @@ public partial class WorldCityRenderer : Node3D
             }
             var bm = catalog.Buildings[bid];
             var zones = catalog.GetZonesForBuilding(bid);
-            int slotY = Math.Clamp((int)bm.LocalSlot, 0, 63);
+            int slotY = Math.Clamp((int)bm.LocalSlot, 0, 255);
             for (int z = 0; z < bm.ZoneCount; z++)
             {
                 byte dmgByte = destruction.GetZoneDamageByte(bid, z);
@@ -1495,7 +1495,7 @@ public partial class WorldCityRenderer : Node3D
             bool masksChanged = t.BrickmapDamagedMasksBySlot is null;
             if (!masksChanged)
             {
-                for (int i = 0; i < 64; i++)
+                for (int i = 0; i < 256; i++)
                 {
                     if (t.BrickmapDamagedMasksBySlot![i] != _scratchTileDamageMasks[i])
                     {
@@ -1844,7 +1844,7 @@ public partial class WorldCityRenderer : Node3D
                 continue;
             }
             var bm = catalog.Buildings[bid];
-            int slotY = Math.Clamp((int)bm.LocalSlot, 0, 63);
+            int slotY = Math.Clamp((int)bm.LocalSlot, 0, 255);
             int zoneCount = Math.Min((int)bm.ZoneCount, 64);
             ulong mask = 0UL;
             for (int z = 0; z < zoneCount; z++)
@@ -1867,7 +1867,7 @@ public partial class WorldCityRenderer : Node3D
     private static bool IsKitInstanceInDamagedZone(in StagedKitInstance inst, ulong[] damagedMasksBySlot)
     {
         int z = Math.Clamp((int)MathF.Round(inst.CustomData.X * 255f), 0, 63);
-        int slotY = Math.Clamp((int)MathF.Round(inst.CustomData.W * 255f), 0, 63);
+        int slotY = Math.Clamp((int)MathF.Round(inst.CustomData.W * 255f), 0, 255);
         return (damagedMasksBySlot[slotY] & (1UL << z)) != 0UL;
     }
 
@@ -1979,8 +1979,8 @@ public partial class WorldCityRenderer : Node3D
         entry.LastStagedKit = staged;
         bool anyDamagedZones =
             BuildTileDamageMasksBySlot(_boundCatalog, entry.Tx, entry.Tz, _boundDestruction, _scratchTileDamageMasks);
-        entry.BrickmapDamagedMasksBySlot ??= new ulong[64];
-        Array.Copy(_scratchTileDamageMasks, entry.BrickmapDamagedMasksBySlot, 64);
+        entry.BrickmapDamagedMasksBySlot ??= new ulong[256];
+        Array.Copy(_scratchTileDamageMasks, entry.BrickmapDamagedMasksBySlot, 256);
 
         ShaderMaterial? mat = (entry.UsingNearMaterial && entry.KitDamageMaterial is not null)
             ? entry.KitDamageMaterial

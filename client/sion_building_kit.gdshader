@@ -68,7 +68,7 @@ void vertex() {
 	v_zone_idx = int(clamp(floor(INSTANCE_CUSTOM.r * 255.0 + 0.5), 0.0, 63.0));
 	int inst_wall_raw = int(clamp(floor(INSTANCE_CUSTOM.g * 255.0 + 0.5), 0.0, 255.0));
 	int inst_shutter_awning_raw = int(clamp(floor(INSTANCE_CUSTOM.b * 255.0 + 0.5), 0.0, 255.0));
-	v_bldg_slot = int(clamp(floor(INSTANCE_CUSTOM.a * 255.0 + 0.5), 0.0, 63.0));
+	v_bldg_slot = int(clamp(floor(INSTANCE_CUSTOM.a * 255.0 + 0.5), 0.0, 255.0));
 
 	int mesh_pal_raw = int(clamp(floor(COLOR.g * 255.0 + 0.5), 0.0, 255.0));
 	int mesh_pal_id = mesh_pal_raw & 31;
@@ -97,7 +97,7 @@ void fragment() {
 	int strat_id = infer_stratigraphy_from_palette(v_pal_id);
 	bool enable_dmg = has_damage_tex > 0.5;
 	if (enable_dmg) {
-		vec2 dmg_uv = vec2((float(v_zone_idx) + 0.5) / 64.0, (float(v_bldg_slot) + 0.5) / 64.0);
+		vec2 dmg_uv = vec2((float(v_zone_idx) + 0.5) / 64.0, (float(v_bldg_slot) + 0.5) / 256.0);
 		vec2 dmg_rg = textureLod(damage_tex, dmg_uv, 0.0).rg;
 		dmg = dmg_rg.r;
 		if (dmg > 0.002) {

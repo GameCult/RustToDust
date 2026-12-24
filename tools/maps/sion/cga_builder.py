@@ -4974,9 +4974,14 @@ def build_cga_building(
     hero_bands = multi_band_specs.get(u_up)
     lidar_tourb = (lidar_constraints or {}).get("tourbillon", {}) if is_tourbillon_keep else {}
     lidar_valere = (lidar_constraints or {}).get("valere", {}) if (u_up == UUID_VALERE) else {}
-    c6_map = (lidar_constraints or {}).get("per_building_c6", {})
-    c6_info = c6_map.get(u_up) or c6_map.get(building_id)
-    has_lidar_superstructure = bool(c6_info is not None and int(c6_info[0]) > 0)
+    has_lidar_superstructure = False
+    if lidar_c6_pts is not None and len(lidar_c6_pts) >= 16:
+        c6_p50_y = float(np.median(lidar_c6_pts[:, 1]))
+        sup_m = lidar_c6_pts[:, 1] > (c6_p50_y + 0.6)
+        if int(np.count_nonzero(sup_m)) >= 3:
+            sup_cells = np.floor(lidar_c6_pts[sup_m][:, (0, 2)]).astype(np.int32)
+            _, cell_counts = np.unique(sup_cells, axis=0, return_counts=True)
+            has_lidar_superstructure = bool(np.any(cell_counts >= 3))
     constructive_segments: list[ConstructiveSegmentRecord] = []
     constructive_slabs: list[ConstructiveFloorSlabRecord] = []
 
@@ -8521,7 +8526,7 @@ def build_clavau_drystone_walls(
     """
     Extract dense stepped elevation contour dry-stone retaining walls ('murs en pierres seches')
     inside Clavau/Montorge Reben vineyards on slopes [0.12, 1.85], capped <= 18 chains/tile
-    and LocalSlot <= 62.
+    and LocalSlot <= 254.
     """
     if not reben_polys_rtd:
         return []
@@ -8691,7 +8696,7 @@ def build_clavau_drystone_walls(
         fc = 0.5 * (res_w.bounds_min + res_w.bounds_max)
         act_tx = max(0, min(TILE_GRID - 1, int(math.floor((float(fc[0]) + HALF_EXTENT_M) / TILE_SIZE_M))))
         act_tz = max(0, min(TILE_GRID - 1, int(math.floor((float(fc[2]) + HALF_EXTENT_M) / TILE_SIZE_M))))
-        if tile_slot_counter[(act_tx, act_tz)] >= 63:
+        if tile_slot_counter[(act_tx, act_tz)] >= 256:
             return None
         slot = tile_slot_counter[(act_tx, act_tz)]
         tile_slot_counter[(act_tx, act_tz)] += 1
@@ -8702,7 +8707,7 @@ def build_clavau_drystone_walls(
         return res_w
 
     for (tx, tz), cands in sorted(tile_chains.items()):
-        free_slots = 62 - tile_slot_counter[(tx, tz)]
+        free_slots = 255 - tile_slot_counter[(tx, tz)]
         max_keep = min(18, max(0, free_slots))
         if max_keep <= 0:
             continue
@@ -8741,7 +8746,7 @@ def build_clavau_drystone_walls(
             if len(results) >= target_walls:
                 break
             kept_chains = kept_by_tile.setdefault((tx, tz), [])
-            free_slots = 62 - tile_slot_counter[(tx, tz)]
+            free_slots = 255 - tile_slot_counter[(tx, tz)]
             if free_slots <= 0:
                 continue
             for _, pts_c in cands:
@@ -9761,7 +9766,7 @@ def verify_rcga_outputs(sion_dir, raw_max_y_by_bid: dict[int, float] | None = No
         zrec = struct.unpack_from("<QBBBBff3f3f", body, bldg_recs_end + z_i * 44)
         zones_meta.append(zrec)
 
-    # Check DAG cycles, ground reachability, LocalSlot <= 63, and tx/tz alignment across all buildings
+    # Check DAG cycles, ground reachability, LocalSlot <= 255, and tx/tz alignment across all buildings
     dag_cycles = 0
     ground_unreachable = 0
     tile_drift_count = 0
@@ -9770,7 +9775,7 @@ def verify_rcga_outputs(sion_dir, raw_max_y_by_bid: dict[int, float] | None = No
 
     for rec in buildings_meta:
         bid, tx, tz, slot, micro, arch, z_cnt, first_z, egid = rec[:9]
-        if slot > 63:
+        if slot > 255:
             slot_overflows += 1
         bmin_x, bmin_y, bmin_z, bmax_x, bmax_y, bmax_z = rec[9:15]
         cx = 0.5 * (bmin_x + bmax_x)

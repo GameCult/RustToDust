@@ -15,7 +15,6 @@ Single-pass cached extraction over the 16 Sion core `.las.zip` tiles (3072m x 30
          A = 255 (valid LiDAR coverage across the 3x3 km Sion core)
   3. Stream 3 (Class 6 Building + Class 1/2 Ruin envelopes, cached outside git):
        `$CACHE/swisssurface3d/constraints_sion.json` (Valere & Tourbillon silhouettes)
-       `$CACHE/swisssurface3d/building_class6_constraints.npz` (all 2,319+ Sion buildings for Cut 18b-2)
 
 RDLD v1 Binary Format (`assets/maps/sion/terrain_leadr_inner.u16z`):
   Header (24 bytes, little-endian `<4sIIIII`):
@@ -631,55 +630,6 @@ def _extract_landmark_constraints(
     return out
 
 
-def _accumulate_building_c6_stats(
-    px6: np.ndarray,
-    py6: np.ndarray,
-    pz6: np.ndarray,
-    bldg_boxes: np.ndarray,
-    bldg_roof_y: np.ndarray,
-    bldg_pts_y: list[list[np.ndarray]],
-    bldg_super_bins: list[set[tuple[int, int]]],
-) -> None:
-    """Query Class 6 points per building bbox (+1.0m buffer) using X-sorted searchsorted."""
-    if len(px6) == 0 or len(bldg_boxes) == 0:
-        return
-    tx0, tx1 = float(px6.min()), float(px6.max())
-    tz0, tz1 = float(pz6.min()), float(pz6.max())
-
-    cand = np.nonzero(
-        (bldg_boxes[:, 2] >= tx0 - 1.0) & (bldg_boxes[:, 0] <= tx1 + 1.0)
-        & (bldg_boxes[:, 3] >= tz0 - 1.0) & (bldg_boxes[:, 1] <= tz1 + 1.0)
-    )[0]
-    if len(cand) == 0:
-        return
-
-    order = np.argsort(px6)
-    sx = px6[order]
-    sy = py6[order]
-    sz = pz6[order]
-
-    for bi in cand:
-        x0, z0, x1, z1 = bldg_boxes[bi]
-        lo = int(np.searchsorted(sx, x0 - 1.0, side="left"))
-        hi = int(np.searchsorted(sx, x1 + 1.0, side="right"))
-        if hi <= lo:
-            continue
-        sub_z = sz[lo:hi]
-        m = (sub_z >= z0 - 1.0) & (sub_z <= z1 + 1.0)
-        if not np.any(m):
-            continue
-        sub_y = sy[lo:hi][m]
-        bldg_pts_y[bi].append(sub_y.astype(np.float32, copy=True))
-        # Record 1m cells exceeding nominal roof plane by > 0.6 m (superstructures: bulkheads/HVAC/chimneys)
-        sup_m = sub_y > (bldg_roof_y[bi] + 0.6)
-        if np.any(sup_m):
-            sup_x = np.floor(sx[lo:hi][m][sup_m]).astype(np.int32)
-            sup_z = np.floor(sub_z[m][sup_m]).astype(np.int32)
-            sb = bldg_super_bins[bi]
-            for bx_i, bz_i in zip(sup_x.tolist(), sup_z.tolist()):
-                sb.add((bx_i, bz_i))
-
-
 # ---------------------------------------------------------------------------
 # Building footprint mask helper (for clean LEADR + veg exclusion)
 # ---------------------------------------------------------------------------
@@ -687,16 +637,15 @@ def _rasterize_building_footprint_mask(
     out_dir: Path,
     res: int,
     cell_m: float,
-) -> tuple[np.ndarray, list[dict]]:
+) -> np.ndarray:
     """
     Build a (res, res) bool building mask from buildings_manifest.json AABBs
-    (supplemented by LiDAR Class 6 cell hits) and return manifest building entries.
+    (supplemented by LiDAR Class 6 cell hits) for LEADR/veg exclusion.
     """
     manifest_path = out_dir / "buildings_manifest.json"
     mask = np.zeros((res, res), dtype=bool)
-    entries: list[dict] = []
     if not manifest_path.exists():
-        return mask, entries
+        return mask
 
     data = json.loads(manifest_path.read_text(encoding="utf-8"))
     entries = data.get("buildings", [])
@@ -716,7 +665,7 @@ def _rasterize_building_footprint_mask(
             # are masked cleanly by exact LiDAR Class 6 hits so rocky cliffs inside AABB corners stay unmasked!
             if float(sx) <= 28.0 and float(sz) <= 28.0:
                 mask[iz0 : iz1 + 1, ix0 : ix1 + 1] = True
-    return mask, entries
+    return mask
 
 
 # ---------------------------------------------------------------------------
@@ -950,7 +899,6 @@ def bake_swisssurface3d(
       - `assets/maps/sion/terrain_leadr_inner.u16z`
       - `assets/maps/sion/terrain_veg_density.png`
       - `$CACHE/swisssurface3d/constraints_sion.json`
-      - `$CACHE/swisssurface3d/building_class6_constraints.npz`
     Returns metadata fields to merge into `metadata.json`.
     """
     t_all = time.perf_counter()
@@ -959,19 +907,7 @@ def bake_swisssurface3d(
     tile_cache_dir = lidar_dir / "tile_cache_v1"
     tile_cache_dir.mkdir(parents=True, exist_ok=True)
 
-    bldg_mask_manifest, manifest_entries = _rasterize_building_footprint_mask(out_dir, LEADR_RES, LEADR_CELL_M)
-    n_bldgs = len(manifest_entries)
-    bldg_boxes = np.zeros((n_bldgs, 4), dtype=np.float64)
-    bldg_roof_y = np.zeros(n_bldgs, dtype=np.float32)
-    bldg_uuids: list[str] = []
-    bldg_ids: list[str] = []
-    for i, b in enumerate(manifest_entries):
-        cx, _, cz = b["center"]
-        sx, _, sz = b["size"]
-        bldg_boxes[i] = [cx - 0.5 * sx, cz - 0.5 * sz, cx + 0.5 * sx, cz + 0.5 * sz]
-        bldg_roof_y[i] = float(b.get("roofY", 0.0))
-        bldg_uuids.append(str(b.get("uuid", "")))
-        bldg_ids.append(str(b.get("id", f"sion_{i + 1:04d}")))
+    bldg_mask_manifest = _rasterize_building_footprint_mask(out_dir, LEADR_RES, LEADR_CELL_M)
 
     # Global accumulators
     n_cells = LEADR_RES * LEADR_RES
@@ -991,8 +927,6 @@ def bake_swisssurface3d(
 
     valere_c6_chunks: list[np.ndarray] = []
     tourb_chunks: list[np.ndarray] = []
-    bldg_pts_y: list[list[np.ndarray]] = [[] for _ in range(n_bldgs)]
-    bldg_super_bins: list[set[tuple[int, int]]] = [set() for _ in range(n_bldgs)]
 
     total_raw_pts = 0
     total_c2_pts = 0
@@ -1003,8 +937,6 @@ def bake_swisssurface3d(
     n_workers = min(8, os.cpu_count() or 4)
     print(f"[LiDAR] Mining {len(tiles)} tiles (workers={n_workers}, cache={tile_cache_dir})...", flush=True)
 
-    c6_cache_path = lidar_dir / "building_class6_constraints.npz"
-    need_bldg_c6 = force_recompute or (not c6_cache_path.exists())
     need_landmarks = force_recompute or (not (lidar_dir / "constraints_sion.json").exists())
 
     with concurrent.futures.ProcessPoolExecutor(max_workers=n_workers) as pool:
@@ -1015,7 +947,7 @@ def bake_swisssurface3d(
             # Check if tile overlaps Valere/Tourbillon (2594-1120)
             is_landmark_tile = ("2594-1120" in tid) or ("2594-1121" in tid) or ("2593-1120" in tid)
 
-            if ck_path.exists() and not force_recompute and not need_bldg_c6 and not (need_landmarks and is_landmark_tile):
+            if ck_path.exists() and not force_recompute and not (need_landmarks and is_landmark_tile):
                 ck = np.load(ck_path)
                 lf = ck["leadr_flat"]
                 if len(lf) > 0:
@@ -1053,7 +985,7 @@ def bake_swisssurface3d(
             n_c3 = int(np.count_nonzero(m_c3))
             n_c6 = int(np.count_nonzero(m_c6))
 
-            # Stream 3: landmark + per-building Class 6 points
+            # Stream 3: landmark points
             if is_landmark_tile:
                 mv = m_c6 & (px >= 35.0) & (px <= 195.0) & (pz >= -275.0) & (pz <= -145.0)
                 if np.any(mv):
@@ -1061,9 +993,6 @@ def bake_swisssurface3d(
                 mt = ((cls == 1) | (cls == 2) | (cls == 6)) & (px >= 265.0) & (px <= 365.0) & (pz >= -535.0) & (pz <= -475.0)
                 if np.any(mt):
                     tourb_chunks.append(np.column_stack([px[mt], py[mt], pz[mt], cls[mt].astype(np.float32)]).astype(np.float32))
-
-            if need_bldg_c6 and n_c6 > 0:
-                _accumulate_building_c6_stats(px[m_c6], py[m_c6], pz[m_c6], bldg_boxes, bldg_roof_y, bldg_pts_y, bldg_super_bins)
 
             if ck_path.exists() and not force_recompute:
                 ck = np.load(ck_path)
@@ -1291,43 +1220,6 @@ def bake_swisssurface3d(
         print(f"[LiDAR Constraints] Wrote {constraints_path}", flush=True)
     else:
         constraints = json.loads(constraints_path.read_text(encoding="utf-8"))
-
-    if need_bldg_c6 and n_bldgs > 0:
-        c6_n = np.zeros(n_bldgs, dtype=np.int32)
-        c6_p50 = np.full(n_bldgs, np.nan, dtype=np.float32)
-        c6_p95 = np.full(n_bldgs, np.nan, dtype=np.float32)
-        c6_max = np.full(n_bldgs, np.nan, dtype=np.float32)
-        super_cells = np.zeros(n_bldgs, dtype=np.int32)
-        flatness_ratio = np.zeros(n_bldgs, dtype=np.float32)
-        for bi in range(n_bldgs):
-            if bldg_pts_y[bi]:
-                ys = np.concatenate(bldg_pts_y[bi])
-                c6_n[bi] = int(len(ys))
-                p50 = float(np.percentile(ys, 50))
-                p95 = float(np.percentile(ys, 95))
-                c6_p50[bi] = p50
-                c6_p95[bi] = p95
-                c6_max[bi] = float(np.max(ys))
-                super_cells[bi] = int(len(bldg_super_bins[bi]))
-                # Fraction of Class 6 points within +-0.45m of p50 (high -> flat roof)
-                flatness_ratio[bi] = float(np.mean(np.abs(ys - p50) <= 0.45))
-        np.savez_compressed(
-            c6_cache_path,
-            building_ids=np.array(bldg_ids),
-            uuids=np.array(bldg_uuids),
-            n_pts=c6_n,
-            c6_p50_y=c6_p50,
-            c6_p95_y=c6_p95,
-            c6_max_y=c6_max,
-            superstructure_cells=super_cells,
-            flatness_ratio=flatness_ratio,
-        )
-        hit_bldgs = int(np.count_nonzero(c6_n >= 10))
-        print(
-            f"[LiDAR Cut18b-2 Cache] Wrote {c6_cache_path} ({c6_cache_path.stat().st_size:,} B, "
-            f"{hit_bldgs}/{n_bldgs} buildings >= 10 Class 6 pts)",
-            flush=True,
-        )
 
     dt_all = time.perf_counter() - t_all
     print(

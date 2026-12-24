@@ -56,14 +56,14 @@ void vertex() {
 	v_has_win = (pal_raw >> 5) & 1;
 	v_facade_style = (pal_raw >> 6) & 3;
 	v_edge_ao = clamp(COLOR.b, 0.0, 1.0);
-	v_bldg_slot = int(clamp(floor(COLOR.a * 255.0 + 0.5), 0.0, 63.0));
+	v_bldg_slot = int(clamp(floor(COLOR.a * 255.0 + 0.5), 0.0, 255.0));
 }
 
 void fragment() {
 	float dmg = 0.0;
 	int strat_id = infer_stratigraphy_from_palette(v_pal_id);
 	if (has_damage_tex > 0.5) {
-		vec2 dmg_uv = vec2((float(v_zone_idx) + 0.5) / 64.0, (float(v_bldg_slot) + 0.5) / 64.0);
+		vec2 dmg_uv = vec2((float(v_zone_idx) + 0.5) / 64.0, (float(v_bldg_slot) + 0.5) / 256.0);
 		vec2 dmg_rg = textureLod(damage_tex, dmg_uv, 0.0).rg;
 		dmg = dmg_rg.r;
 		if (dmg > 0.002) {

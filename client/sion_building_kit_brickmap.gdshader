@@ -86,7 +86,7 @@ void vertex() {
 	int zone_idx = int(clamp(floor(INSTANCE_CUSTOM.r * 255.0 + 0.5), 0.0, 63.0));
 	int inst_wall_raw = int(clamp(floor(INSTANCE_CUSTOM.g * 255.0 + 0.5), 0.0, 255.0));
 	int inst_shutter_awning_raw = int(clamp(floor(INSTANCE_CUSTOM.b * 255.0 + 0.5), 0.0, 255.0));
-	int bldg_slot = int(clamp(floor(INSTANCE_CUSTOM.a * 255.0 + 0.5), 0.0, 63.0));
+	int bldg_slot = int(clamp(floor(INSTANCE_CUSTOM.a * 255.0 + 0.5), 0.0, 255.0));
 
 	v_inst_ids = ivec4(zone_idx, bldg_slot, (inst_wall_raw >> 5) & 1, (inst_wall_raw >> 6) & 3);
 	v_inst_pals = ivec4(

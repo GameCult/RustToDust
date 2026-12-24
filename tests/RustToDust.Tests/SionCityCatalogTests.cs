@@ -44,7 +44,7 @@ namespace RustToDust.Tests
                 Assert.Equal(i, b.BuildingId);
                 Assert.InRange(b.Tx, 0, SionCityCatalog.TileGrid - 1);
                 Assert.InRange(b.Tz, 0, SionCityCatalog.TileGrid - 1);
-                Assert.InRange(b.LocalSlot, (byte)0, (byte)63);
+                Assert.InRange(b.LocalSlot, (byte)0, (byte)255);
                 Assert.InRange(b.ZoneCount, 1, 64);
                 Assert.NotEqual(0UL, b.GroundAnchoredMask);
                 Assert.True(b.RoofY >= b.GroundY, $"Building {b.BuildingId} invalid Y span [{b.GroundY}, {b.RoofY}]");

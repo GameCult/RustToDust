@@ -62,7 +62,7 @@ void vertex() {
 	v_has_win = (pal_raw >> 5) & 1;
 	v_facade_style = (pal_raw >> 6) & 3;
 	v_edge_ao = clamp(COLOR.b, 0.0, 1.0);
-	v_bldg_slot = int(clamp(floor(COLOR.a * 255.0 + 0.5), 0.0, 63.0));
+	v_bldg_slot = int(clamp(floor(COLOR.a * 255.0 + 0.5), 0.0, 255.0));
 }
 
 void fragment() {

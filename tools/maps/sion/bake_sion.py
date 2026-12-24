@@ -3833,64 +3833,82 @@ def _load_tlm_cut13e1_features(
 
 
 class _IndexedClass6Store:
-    """Fast 2D grid-indexed Class 6 raw swissSURFACE3D LiDAR query store for Cut 43f."""
+    """Fast 2D grid-indexed Class 6 (+ optional Class 1 wall) raw swissSURFACE3D LiDAR query store."""
 
     def __init__(self, indexed_dir: Path, cell_m: float = 16.0) -> None:
         self.cell_m = float(cell_m)
         self.grid_res = int(math.ceil(ARENA_SIZE_M / self.cell_m))
         self.buckets: list[np.ndarray | None] = [None] * (self.grid_res * self.grid_res)
+        self.c1_buckets: list[np.ndarray | None] = [None] * (self.grid_res * self.grid_res)
         self.total_pts = 0
+        self.total_c1_pts = 0
         manifest_path = indexed_dir / "manifest.json"
         if not manifest_path.exists():
             return
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        chunks: dict[int, list[np.ndarray]] = defaultdict(list)
-        for tinfo in manifest.get("tiles", []):
-            npz_path = indexed_dir / tinfo["indexed_file"]
-            if not npz_path.exists():
-                continue
-            data = np.load(npz_path, allow_pickle=False)
-            c6 = data["c6_xyz"]
-            if len(c6) == 0:
-                continue
+        c6_chunks: dict[int, list[np.ndarray]] = defaultdict(list)
+        c1_chunks: dict[int, list[np.ndarray]] = defaultdict(list)
+
+        def _append_pts(pts: np.ndarray, chunks: dict[int, list[np.ndarray]]) -> int:
+            if len(pts) == 0:
+                return 0
             m = (
-                (c6[:, 0] >= -HALF_EXTENT_M) & (c6[:, 0] < HALF_EXTENT_M)
-                & (c6[:, 2] >= -HALF_EXTENT_M) & (c6[:, 2] < HALF_EXTENT_M)
+                (pts[:, 0] >= -HALF_EXTENT_M) & (pts[:, 0] < HALF_EXTENT_M)
+                & (pts[:, 2] >= -HALF_EXTENT_M) & (pts[:, 2] < HALF_EXTENT_M)
             )
-            c6 = c6[m]
-            if len(c6) == 0:
-                continue
-            cx = np.clip(np.floor((c6[:, 0] + HALF_EXTENT_M) / self.cell_m).astype(np.int32), 0, self.grid_res - 1)
-            cz = np.clip(np.floor((c6[:, 2] + HALF_EXTENT_M) / self.cell_m).astype(np.int32), 0, self.grid_res - 1)
+            pts = pts[m]
+            if len(pts) == 0:
+                return 0
+            cx = np.clip(np.floor((pts[:, 0] + HALF_EXTENT_M) / self.cell_m).astype(np.int32), 0, self.grid_res - 1)
+            cz = np.clip(np.floor((pts[:, 2] + HALF_EXTENT_M) / self.cell_m).astype(np.int32), 0, self.grid_res - 1)
             cid = cz * self.grid_res + cx
             order = np.argsort(cid, kind="mergesort")
             cid_s = cid[order]
-            c6_s = c6[order]
+            pts_s = pts[order]
             chg = np.empty(len(cid_s), dtype=bool)
             chg[0] = True
             chg[1:] = cid_s[1:] != cid_s[:-1]
             starts = np.nonzero(chg)[0]
             ends = np.append(starts[1:], len(cid_s))
             for s, e in zip(starts.tolist(), ends.tolist()):
-                chunks[int(cid_s[s])].append(np.ascontiguousarray(c6_s[s:e], dtype=np.float32))
-            self.total_pts += len(c6)
-        for k, parts in chunks.items():
-            self.buckets[k] = parts[0] if len(parts) == 1 else np.vstack(parts)
+                chunks[int(cid_s[s])].append(np.ascontiguousarray(pts_s[s:e], dtype=np.float32))
+            return len(pts)
 
-    def query_bbox(self, xmin: float, zmin: float, xmax: float, zmax: float, pad_m: float = 1.2) -> np.ndarray:
-        if self.total_pts == 0:
-            return np.empty((0, 3), dtype=np.float32)
-        x0, z0 = xmin - pad_m, zmin - pad_m
-        x1, z1 = xmax + pad_m, zmax + pad_m
-        cx0 = max(0, min(self.grid_res - 1, int(math.floor((x0 + HALF_EXTENT_M) / self.cell_m))))
-        cx1 = max(0, min(self.grid_res - 1, int(math.floor((x1 + HALF_EXTENT_M) / self.cell_m))))
-        cz0 = max(0, min(self.grid_res - 1, int(math.floor((z0 + HALF_EXTENT_M) / self.cell_m))))
-        cz1 = max(0, min(self.grid_res - 1, int(math.floor((z1 + HALF_EXTENT_M) / self.cell_m))))
+        for tinfo in manifest.get("tiles", []):
+            npz_path = indexed_dir / tinfo["indexed_file"]
+            if not npz_path.exists():
+                continue
+            with np.load(npz_path, allow_pickle=False) as data:
+                self.total_pts += _append_pts(data["c6_xyz"], c6_chunks)
+                if "c1_xyz" in data:
+                    self.total_c1_pts += _append_pts(data["c1_xyz"], c1_chunks)
+                elif "wall_xyz" in data and "wall_cls" in data:
+                    m_c1 = data["wall_cls"] == 1
+                    if np.any(m_c1):
+                        self.total_c1_pts += _append_pts(data["wall_xyz"][m_c1], c1_chunks)
+
+        for k, parts in c6_chunks.items():
+            self.buckets[k] = parts[0] if len(parts) == 1 else np.vstack(parts)
+        for k, parts in c1_chunks.items():
+            self.c1_buckets[k] = parts[0] if len(parts) == 1 else np.vstack(parts)
+
+    def _query_buckets(
+        self,
+        buckets: list[np.ndarray | None],
+        x0: float,
+        z0: float,
+        x1: float,
+        z1: float,
+        cx0: int,
+        cx1: int,
+        cz0: int,
+        cz1: int,
+    ) -> np.ndarray:
         parts: list[np.ndarray] = []
         for cz in range(cz0, cz1 + 1):
             row = cz * self.grid_res
             for cx in range(cx0, cx1 + 1):
-                arr = self.buckets[row + cx]
+                arr = buckets[row + cx]
                 if arr is not None:
                     parts.append(arr)
         if not parts:
@@ -3898,6 +3916,37 @@ class _IndexedClass6Store:
         cand = parts[0] if len(parts) == 1 else np.vstack(parts)
         m = (cand[:, 0] >= x0) & (cand[:, 0] <= x1) & (cand[:, 2] >= z0) & (cand[:, 2] <= z1)
         return cand[m]
+
+    def query_bbox(
+        self,
+        xmin: float,
+        zmin: float,
+        xmax: float,
+        zmax: float,
+        pad_m: float = 1.2,
+        include_class1: bool = False,
+    ) -> np.ndarray:
+        if self.total_pts == 0 and (not include_class1 or self.total_c1_pts == 0):
+            return np.empty((0, 3), dtype=np.float32)
+        x0, z0 = xmin - pad_m, zmin - pad_m
+        x1, z1 = xmax + pad_m, zmax + pad_m
+        cx0 = max(0, min(self.grid_res - 1, int(math.floor((x0 + HALF_EXTENT_M) / self.cell_m))))
+        cx1 = max(0, min(self.grid_res - 1, int(math.floor((x1 + HALF_EXTENT_M) / self.cell_m))))
+        cz0 = max(0, min(self.grid_res - 1, int(math.floor((z0 + HALF_EXTENT_M) / self.cell_m))))
+        cz1 = max(0, min(self.grid_res - 1, int(math.floor((z1 + HALF_EXTENT_M) / self.cell_m))))
+        c6_pts = (
+            self._query_buckets(self.buckets, x0, z0, x1, z1, cx0, cx1, cz0, cz1)
+            if self.total_pts > 0
+            else np.empty((0, 3), dtype=np.float32)
+        )
+        if not include_class1 or self.total_c1_pts == 0:
+            return c6_pts
+        c1_pts = self._query_buckets(self.c1_buckets, x0, z0, x1, z1, cx0, cx1, cz0, cz1)
+        if len(c6_pts) == 0:
+            return c1_pts
+        if len(c1_pts) == 0:
+            return c6_pts
+        return np.vstack((c6_pts, c1_pts))
 
 
 _RSTR_VERT_DTYPE = np.dtype({
@@ -4329,31 +4378,6 @@ def bake_cga_city(
     raw_max_y_by_bid: dict[int, float] = {}
 
     lidar_constraints = mine_swisssurface3d.ensure_landmark_constraints(cache_dir)
-    if cache_dir is not None:
-        c6_npz_path = cache_dir / "swisssurface3d" / "building_class6_constraints.npz"
-        if c6_npz_path.exists():
-            try:
-                c6_npz = np.load(c6_npz_path, allow_pickle=False)
-                per_bldg_c6: dict = {}
-                c6_uuids = c6_npz["uuids"]
-                c6_bids = c6_npz["building_ids"]
-                c6_super = c6_npz["superstructure_cells"]
-                c6_flat = c6_npz["flatness_ratio"]
-                c6_p95 = c6_npz["c6_p95_y"]
-                for i_c6 in range(len(c6_bids)):
-                    rec_c6 = (int(c6_super[i_c6]), float(c6_flat[i_c6]), float(c6_p95[i_c6]))
-                    u_str = str(c6_uuids[i_c6]).strip().upper()
-                    if u_str:
-                        per_bldg_c6[u_str] = rec_c6
-                    bid_str = str(c6_bids[i_c6]).strip()
-                    if bid_str:
-                        per_bldg_c6[bid_str] = rec_c6
-                        if bid_str.isdigit():
-                            per_bldg_c6[int(bid_str)] = rec_c6
-                lidar_constraints["per_building_c6"] = per_bldg_c6
-                print(f"[Sion CGA] Loaded {len(c6_bids):,} LiDAR Class 6 building constraints from {c6_npz_path.name}")
-            except Exception as exc:
-                print(f"[Sion CGA] Warning: failed to read {c6_npz_path}: {exc}")
 
     c6_store: _IndexedClass6Store | None = None
     if cache_dir is not None:
@@ -4362,7 +4386,7 @@ def bake_cga_city(
             t_c6 = time.perf_counter()
             c6_store = _IndexedClass6Store(indexed_dir, cell_m=16.0)
             print(
-                f"[Sion CGA] Indexed {c6_store.total_pts:,} raw Class 6 LiDAR points "
+                f"[Sion CGA] Indexed {c6_store.total_pts:,} Class 6 + {c6_store.total_c1_pts:,} Class 1 LiDAR points "
                 f"from {indexed_dir.name} in {time.perf_counter() - t_c6:.1f}s",
                 flush=True,
             )

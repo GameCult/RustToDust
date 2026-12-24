@@ -85,7 +85,7 @@ public sealed class ConstructiveGrammarTests
         Assert.True(procWinProfiles >= 1_000, $"Expected >= 1,000 procedural window profiles, got {procWinProfiles}");
         Assert.True(totalSlabs >= 3_000, $"Expected >= 3,000 floor slabs, got {totalSlabs}");
         Assert.True(totalQuoins >= 2_000, $"Expected >= 2,000 derived CornerQuoinNodes, got {totalQuoins}");
-        Assert.True(superstructureZones > 0, "Expected LiDAR Class 6 HasSuperstructure zone flags populated from building_class6_constraints.npz");
+        Assert.True(superstructureZones > 0, "Expected LiDAR Class 6 HasSuperstructure zone flags populated from inline lidar_c6_pts");
 
         long totalSionBytes = Directory.EnumerateFiles(sion.DirectoryPath, "*", SearchOption.AllDirectories)
             .Sum(p => new FileInfo(p).Length);

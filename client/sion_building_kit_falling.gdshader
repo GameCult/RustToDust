@@ -80,7 +80,7 @@ void vertex() {
 	v_zone_idx = int(clamp(floor(INSTANCE_CUSTOM.r * 255.0 + 0.5), 0.0, 63.0));
 	int inst_wall_raw = int(clamp(floor(INSTANCE_CUSTOM.g * 255.0 + 0.5), 0.0, 255.0));
 	int inst_shutter_awning_raw = int(clamp(floor(INSTANCE_CUSTOM.b * 255.0 + 0.5), 0.0, 255.0));
-	v_bldg_slot = int(clamp(floor(INSTANCE_CUSTOM.a * 255.0 + 0.5), 0.0, 63.0));
+	v_bldg_slot = int(clamp(floor(INSTANCE_CUSTOM.a * 255.0 + 0.5), 0.0, 255.0));
 
 	int mesh_pal_raw = int(clamp(floor(COLOR.g * 255.0 + 0.5), 0.0, 255.0));
 	int mesh_pal_id = mesh_pal_raw & 31;
