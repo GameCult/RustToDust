@@ -128,6 +128,60 @@ OLD_TOWN_KEYWORDS = (
 C2_GRID_RES = 6144
 C2_CELL_M = ARENA_SIZE_M / C2_GRID_RES  # 0.5 m
 
+# Tile-edge overlap (10 mm each side = 20 mm total overlap across interior 192 m seams)
+# Guarantees zero int16 quantization skybox slits when terrain is cut out beneath RSTR decks.
+TILE_SEAM_OVERLAP_M = 0.010
+
+# Verified Sion arena pits (construction excavations / dead-end subterranean ramps)
+# filled deterministically via harmonic (Laplacian) rim interpolation (raise-only, C0-continuous).
+KNOWN_ARENA_PITS: tuple[tuple[str, float, float, float, float], ...] = (
+    ("sion-plaza-trench-pit", -412.5, -400.5, 692.5, 710.5),
+    ("sion-riverbank-foundation-pit", 379.0, 415.0, -48.5, -8.5),
+)
+
+
+def fill_known_arena_pits(grid: np.ndarray, cell_m: float = C2_CELL_M) -> tuple[np.ndarray, list[dict]]:
+    """Raise depressed pixels inside KNOWN_ARENA_PITS smoothly to harmonic rim elevation."""
+    res = grid.shape[0]
+    out = grid.astype(np.float32, copy=True)
+    reports: list[dict] = []
+    for name, x0, x1, z0, z1 in KNOWN_ARENA_PITS:
+        ix0 = max(2, int(math.floor((x0 + HALF_EXTENT_M) / cell_m)))
+        ix1 = min(res - 3, int(math.ceil((x1 + HALF_EXTENT_M) / cell_m)))
+        iz0 = max(2, int(math.floor((z0 + HALF_EXTENT_M) / cell_m)))
+        iz1 = min(res - 3, int(math.ceil((z1 + HALF_EXTENT_M) / cell_m)))
+        if ix1 <= ix0 + 2 or iz1 <= iz0 + 2:
+            continue
+        pad = max(2, int(round(2.0 / cell_m)))
+        rx0, rx1 = max(0, ix0 - pad), min(res - 1, ix1 + pad)
+        rz0, rz1 = max(0, iz0 - pad), min(res - 1, iz1 + pad)
+        patch = out[rz0 : rz1 + 1, rx0 : rx1 + 1].astype(np.float64).copy()
+        ph, pw = patch.shape
+        interior = np.zeros((ph, pw), dtype=bool)
+        interior[iz0 - rz0 : iz1 - rz0 + 1, ix0 - rx0 : ix1 - rx0 + 1] = True
+        rim_vals = patch[~interior]
+        rim_med = float(np.median(rim_vals))
+        # Initialize harmonic solver with rim median inside interior, pinned on rim
+        sol = np.where(interior, rim_med, patch)
+        # Gauss-Seidel / Jacobi harmonic relaxation (converges smoothly over <= 80x80 patch)
+        for _ in range(400):
+            avg = 0.25 * (sol[:-2, 1:-1] + sol[2:, 1:-1] + sol[1:-1, :-2] + sol[1:-1, 2:])
+            sol[1:-1, 1:-1] = np.where(interior[1:-1, 1:-1], avg, patch[1:-1, 1:-1])
+        before_min = float(patch[interior].min())
+        raised = np.where(interior, np.maximum(patch, sol), patch)
+        n_raised = int(np.sum((raised - patch) > 0.05))
+        max_raise = float(np.max(raised - patch))
+        out[rz0 : rz1 + 1, rx0 : rx1 + 1] = raised.astype(np.float32)
+        reports.append({
+            "name": name,
+            "before_min_m": round(before_min, 3),
+            "after_min_m": round(float(raised[interior].min()), 3),
+            "rim_median_m": round(rim_med, 3),
+            "cells_raised": n_raised,
+            "max_raise_m": round(max_raise, 3),
+        })
+    return out, reports
+
 
 def _is_old_town_xz(x: float, z: float, name: str = "") -> bool:
     if name:
@@ -239,19 +293,21 @@ class LidarGroundField:
         med_ref = ndimage.gaussian_filter(med_ref, sigma=1.5, mode="nearest")
         slope_ref = np.repeat(np.repeat(slope_ds, ds, axis=0), ds, axis=1)
 
-        # On gentle urban/plaza ground (slope <= 0.35), clamp > 0.28 m spikes/pits to the robust median deck.
+        # On gentle urban/plaza ground (slope <= 0.35), clamp extreme > 0.65 m spikes/pits to the robust median deck
+        # without flattening real 0.15-0.50 m curbs, terraces, or raised roundabout islands.
         diff = np.abs(raw_filled - med_ref)
-        is_outlier = valid & (slope_ref <= 0.35) & (diff > 0.28)
+        is_outlier = valid & (slope_ref <= 0.35) & (diff > 0.65)
         n_out = int(is_outlier.sum())
         clean = np.where(is_outlier, med_ref, raw_filled).astype(np.float32)
 
-        # Light masked smoothing (sigma = 1.4 px = 0.7 m) over valid cells removes remaining cobble/plaza triangulation bumps.
+        # Crisp masked smoothing (sigma = 0.6 px = 0.3 m) over valid cells removes 2 cm point jitter
+        # while preserving sharp curb steps, plaza grades, and hillside breaks.
         v_f = valid.astype(np.float32)
-        num_s = ndimage.gaussian_filter(clean * v_f, sigma=1.4, mode="nearest")
-        den_s = ndimage.gaussian_filter(v_f, sigma=1.4, mode="nearest")
+        num_s = ndimage.gaussian_filter(clean * v_f, sigma=0.6, mode="nearest")
+        den_s = ndimage.gaussian_filter(v_f, sigma=0.6, mode="nearest")
         smooth = np.where(den_s > 0.05, num_s / np.maximum(den_s, 1e-5), clean).astype(np.float32)
         smooth = np.where(~valid, clean, smooth).astype(np.float32)
-        print(f"[LiDAR H_c2] Despiked {n_out:,} flat-zone outliers (>0.28 m vs 14 m median) in {time.perf_counter() - t0:.2f}s")
+        print(f"[LiDAR H_c2] Despiked {n_out:,} flat-zone outliers (>0.65 m vs 14 m median, sigma=0.6) in {time.perf_counter() - t0:.2f}s")
         return smooth
 
     @classmethod
@@ -262,7 +318,10 @@ class LidarGroundField:
                 raw_c, _sm_c, val_c = zc["raw"], zc["smooth"], zc["valid"]
             if raw_c.shape == (C2_GRID_RES, C2_GRID_RES):
                 print(f"[LiDAR H_c2] Loaded cached {C2_GRID_RES}x{C2_GRID_RES} from {cache_path.name} ({time.perf_counter() - t_c:.2f}s)")
-                sm_c = cls._despike_and_smooth(raw_c.astype(np.float32), val_c.astype(bool))
+                raw_c, pit_rep = fill_known_arena_pits(raw_c.astype(np.float32), C2_CELL_M)
+                for pr in pit_rep:
+                    print(f"  [PitFill H_c2] {pr}")
+                sm_c = cls._despike_and_smooth(raw_c, val_c.astype(bool))
                 return cls(raw_c, sm_c, val_c)
         t0 = time.perf_counter()
         files = sorted(indexed_dir.glob("*.npz"))
@@ -377,6 +436,10 @@ class LidarGroundField:
             cache_path.parent.mkdir(parents=True, exist_ok=True)
             np.savez(cache_path, raw=filled, smooth=smooth, valid=valid)
             print(f"[LiDAR H_c2] Cached {cache_path.name} ({cache_path.stat().st_size / 1048576:.1f} MiB)")
+        filled, pit_rep = fill_known_arena_pits(filled, C2_CELL_M)
+        for pr in pit_rep:
+            print(f"  [PitFill H_c2] {pr}")
+        smooth = cls._despike_and_smooth(filled, valid)
         return cls(filled, smooth, valid)
 
     def _bilinear(self, grid: np.ndarray, xs: np.ndarray, zs: np.ndarray) -> np.ndarray:
@@ -794,15 +857,15 @@ def _triangulate_poly_planar(poly: Polygon, max_edge: float, steiner_step: float
     sub_polys: list[Polygon] = [poly]
     if steiner_step > 0.5:
         x0, z0, x1, z1 = poly.bounds
-        # Slice large polygons on a coarse grid (~8 m for asphalt/old town, ~10 m for plazas)
-        cell = max(6.0, steiner_step * 1.4)
+        # Slice large polygons on a tight grid (~4-5 m) so decks conform tightly to Class-2 LiDAR
+        cell = max(4.0, steiner_step * 1.1)
         if (x1 - x0) > cell or (z1 - z0) > cell:
             sliced: list[Polygon] = []
             # Cap grid count per polygon to avoid exploding giant polygons
             nx = max(1, int(math.ceil((x1 - x0) / cell)))
             nz = max(1, int(math.ceil((z1 - z0) / cell)))
-            if nx * nz > 400:
-                scale = math.sqrt((nx * nz) / 400.0)
+            if nx * nz > 625:
+                scale = math.sqrt((nx * nz) / 625.0)
                 cell *= scale
             gx = math.floor(x0 / cell) * cell
             while gx < x1:
@@ -875,7 +938,16 @@ def _emit_planar_layer_tiles(
             for tx in range(tx0, tx1 + 1):
                 tb_minx = -HALF_EXTENT_M + tx * TILE_SIZE_M
                 tb_minz = -HALF_EXTENT_M + tz * TILE_SIZE_M
-                tbox = shp_box(tb_minx, tb_minz, tb_minx + TILE_SIZE_M, tb_minz + TILE_SIZE_M)
+                pad_x0 = TILE_SEAM_OVERLAP_M if tx > 0 else 0.0
+                pad_x1 = TILE_SEAM_OVERLAP_M if tx < TILE_GRID - 1 else 0.0
+                pad_z0 = TILE_SEAM_OVERLAP_M if tz > 0 else 0.0
+                pad_z1 = TILE_SEAM_OVERLAP_M if tz < TILE_GRID - 1 else 0.0
+                tbox = shp_box(
+                    tb_minx - pad_x0,
+                    tb_minz - pad_z0,
+                    tb_minx + TILE_SIZE_M + pad_x1,
+                    tb_minz + TILE_SIZE_M + pad_z1,
+                )
                 clipped = p.intersection(tbox)
                 for cp in _iter_polys(clipped):
                     if cp.area >= 0.05:
@@ -1002,6 +1074,17 @@ def _emit_granite_curb_profile(
     # Face 3: Top coping (+Y flat lip)
     tb.add_quad_up(c_in0, cop0, cop1, c_in1, u0, u1, v_c1, v_t1,
                    SURF_GRANITE_CURB, 0, hw_dm, ao_a=238, ao_b=235, add_collision=add_collision)
+    # Watertight vertical skirts beneath gutter toe & outer coping edge (FEAT_OUTER_SKIRT, render-only)
+    # Prevents any skybox void crack beneath curb seams when terrain is cut out under streets/sidewalks.
+    g0_sk = np.array([g0[0], g0[1] - 0.35, g0[2]], dtype=np.float64)
+    g1_sk = np.array([g1[0], g1[1] - 0.35, g1[2]], dtype=np.float64)
+    cop0_sk = np.array([cop0[0], cop0[1] - 0.35, cop0[2]], dtype=np.float64)
+    cop1_sk = np.array([cop1[0], cop1[1] - 0.35, cop1[2]], dtype=np.float64)
+    want_back = np.array([nx, 0.14, nz], dtype=np.float64)
+    tb.add_quad_oriented(g0_sk, g1_sk, g1, g0, u0, u1, 0.0, 0.35, want_riser,
+                         SURF_GRANITE_CURB, FEAT_OUTER_SKIRT, hw_dm, ao0=155, ao1=180, add_collision=False)
+    tb.add_quad_oriented(cop1_sk, cop0_sk, cop0, cop1, u1, u0, 0.0, 0.35, want_back,
+                         SURF_GRANITE_CURB, FEAT_OUTER_SKIRT, hw_dm, ao0=155, ao1=200, add_collision=False)
     return cop0, cop1
 
 
@@ -1505,7 +1588,13 @@ def _emit_rail_beds_planar(
                     for tx in range(tx0, tx1 + 1):
                         tb_minx = -HALF_EXTENT_M + tx * TILE_SIZE_M
                         tb_minz = -HALF_EXTENT_M + tz * TILE_SIZE_M
-                        clipped = p.intersection(shp_box(tb_minx, tb_minz, tb_minx + TILE_SIZE_M, tb_minz + TILE_SIZE_M))
+                        pad_x0 = TILE_SEAM_OVERLAP_M if tx > 0 else 0.0
+                        pad_x1 = TILE_SEAM_OVERLAP_M if tx < TILE_GRID - 1 else 0.0
+                        pad_z0 = TILE_SEAM_OVERLAP_M if tz > 0 else 0.0
+                        pad_z1 = TILE_SEAM_OVERLAP_M if tz < TILE_GRID - 1 else 0.0
+                        clipped = p.intersection(
+                            shp_box(tb_minx - pad_x0, tb_minz - pad_z0, tb_minx + TILE_SIZE_M + pad_x1, tb_minz + TILE_SIZE_M + pad_z1)
+                        )
                         tb = tiles[(tx, tz)]
                         for cp in _iter_polys(clipped):
                             if cp.area < 0.05:
@@ -2104,14 +2193,14 @@ def build_planar_streets(
         return lidar_field.sample_scalar(x, z, use_raw=False)
 
     def _y_island(x: float, z: float) -> float:
-        return lidar_field.sample_scalar(x, z, use_raw=False)
+        return lidar_field.sample_scalar(x, z, use_raw=True)
 
     print(f"[Planar] Built disjoint 2D layers in {time.perf_counter() - t0:.2f}s — triangulating tiles...")
 
-    # Emit planar layers
+    # Emit planar layers (tighter edge/steiner density for crisp Class-2 LiDAR fit)
     t_l = time.perf_counter()
     n_cw = _emit_planar_layer_tiles(
-        tiles, lidar_field, poly_cw, SURF_ASPHALT, max_edge=5.0, steiner_step=5.0,
+        tiles, lidar_field, poly_cw, SURF_ASPHALT, max_edge=4.2, steiner_step=4.5,
         y_fn=_y_asphalt, ao_val=236, hw_dm_default=40,
         seg_metas=seg_metas, seg_tree=seg_tree,
         bus_stop_pts=bus_stop_pts, bus_stop_tree=bus_stop_tree,
@@ -2121,19 +2210,19 @@ def build_planar_streets(
     print(f"  [Layer] asphalt={n_cw:,} tris ({time.perf_counter() - t_l:.2f}s)")
     t_l = time.perf_counter()
     n_ot = _emit_planar_layer_tiles(
-        tiles, lidar_field, poly_ot, SURF_OLD_TOWN_PAVES, max_edge=2.5, steiner_step=2.8,
+        tiles, lidar_field, poly_ot, SURF_OLD_TOWN_PAVES, max_edge=2.2, steiner_step=2.5,
         y_fn=_y_flat_c2, ao_val=232, hw_dm_default=25, emit_collision=emit_collision,
     )
     print(f"  [Layer] old_town={n_ot:,} tris ({time.perf_counter() - t_l:.2f}s)")
     t_l = time.perf_counter()
     n_plz = _emit_planar_layer_tiles(
-        tiles, lidar_field, poly_plaza, SURF_PLAZA_PAVES, max_edge=4.0, steiner_step=4.5,
+        tiles, lidar_field, poly_plaza, SURF_PLAZA_PAVES, max_edge=3.2, steiner_step=3.8,
         y_fn=_y_flat_c2, ao_val=236, hw_dm_default=50, emit_collision=emit_collision,
     )
     print(f"  [Layer] plaza={n_plz:,} tris ({time.perf_counter() - t_l:.2f}s)")
     t_l = time.perf_counter()
     n_sw = _emit_planar_layer_tiles(
-        tiles, lidar_field, poly_sw, SURF_SIDEWALK_GRANITE, max_edge=3.0, steiner_step=3.5,
+        tiles, lidar_field, poly_sw, SURF_SIDEWALK_GRANITE, max_edge=2.8, steiner_step=3.2,
         y_fn=_y_flat_c2, ao_val=235, hw_dm_default=18,
         seg_metas=seg_metas, seg_tree=seg_tree,
         emit_collision=emit_collision,
@@ -2141,7 +2230,7 @@ def build_planar_streets(
     print(f"  [Layer] sidewalk={n_sw:,} tris ({time.perf_counter() - t_l:.2f}s)")
     t_l = time.perf_counter()
     n_isl = _emit_planar_layer_tiles(
-        tiles, lidar_field, poly_island_in, SURF_ROUNDABOUT_ISLAND, max_edge=3.0, steiner_step=3.5,
+        tiles, lidar_field, poly_island_in, SURF_ROUNDABOUT_ISLAND, max_edge=2.5, steiner_step=3.0,
         y_fn=_y_island, ao_val=230, hw_dm_default=35, emit_collision=emit_collision,
     )
     print(f"  [Layer] island={n_isl:,} tris ({time.perf_counter() - t_l:.2f}s)")
@@ -2243,9 +2332,69 @@ def build_planar_streets(
             stade_rect_poly,
         ) if not g.is_empty
     ])
+
+    # Watertight vertical outer skirts (FEAT_OUTER_SKIRT, render-only) along exposed outer boundaries
+    # of all non-rail paved decks so outer edges can never expose a skybox crack when terrain is cut.
+    n_deck_skirts = 0
+    nonrail_polys = []
+    for g in (poly_cw, poly_ot, poly_plaza, poly_sw, poly_island, poly_curbs):
+        nonrail_polys.extend(_iter_polys(g))
+    nonrail_paved = unary_union(nonrail_polys).buffer(0) if nonrail_polys else Polygon()
+    if not nonrail_paved.is_empty and nonrail_paved.boundary is not None:
+        exposed_b = nonrail_paved.boundary
+        if not bldg_union.is_empty:
+            exposed_b = exposed_b.difference(bldg_union.buffer(0.08))
+        if not poly_rail_ground_all.is_empty:
+            exposed_b = exposed_b.difference(poly_rail_ground_all.buffer(0.15))
+        if not poly_stairs.is_empty:
+            exposed_b = exposed_b.difference(poly_stairs.buffer(0.15))
+        nr_prep = prep(nonrail_paved)
+        for ls in _iter_lines(exposed_b):
+            if ls.length < 0.3:
+                continue
+            pts_b = _densify_ring(np.asarray(ls.coords, dtype=np.float64), max_step=3.5)
+            for k in range(len(pts_b) - 1):
+                ax, az = pts_b[k]
+                bx, bz = pts_b[k + 1]
+                L = math.hypot(bx - ax, bz - az)
+                if L < 0.25:
+                    continue
+                tx_v, tz_v = (bx - ax) / L, (bz - az) / L
+                onx, onz = -tz_v, tx_v
+                mx, mz = 0.5 * (ax + bx), 0.5 * (az + bz)
+                if nr_prep.contains(Point(mx + onx * 0.15, mz + onz * 0.15)):
+                    onx, onz = -onx, -onz
+                tb = _tile_for_xz(tiles, mx, mz)
+                if tb is None:
+                    continue
+                ya = lidar_field.sample_scalar(ax, az) + 0.015
+                yb = lidar_field.sample_scalar(bx, bz) + 0.015
+                y_bot_a = ya - 0.55
+                y_bot_b = yb - 0.55
+                p_ba = np.array([ax, y_bot_a, az], dtype=np.float64)
+                p_bb = np.array([bx, y_bot_b, bz], dtype=np.float64)
+                p_tb = np.array([bx, yb, bz], dtype=np.float64)
+                p_ta = np.array([ax, ya, az], dtype=np.float64)
+                out_dir = np.array([onx, 0.15, onz], dtype=np.float64)
+                in_dir = np.array([-onx, 0.15, -onz], dtype=np.float64)
+                # Double-sided vertical skirt (cull_back-proof from both sidewalk & exterior sides)
+                tb.add_quad_oriented(
+                    p_ba, p_bb, p_tb, p_ta,
+                    0.0, L, 0.0, 0.55,
+                    out_dir, SURF_GRANITE_CURB, FEAT_OUTER_SKIRT, 20,
+                    ao0=155, ao1=195, add_collision=False,
+                )
+                tb.add_quad_oriented(
+                    p_bb, p_ba, p_ta, p_tb,
+                    L, 0.0, 0.0, 0.55,
+                    in_dir, SURF_GRANITE_CURB, FEAT_OUTER_SKIRT, 20,
+                    ao0=155, ao1=195, add_collision=False,
+                )
+                n_deck_skirts += 2
+
     print(
         f"[Planar] tris: asphalt={n_cw:,} ot={n_ot:,} plaza={n_plz:,} sw={n_sw:,} island={n_isl:,} "
-        f"railTrk={n_rail_trk:,} railBal={n_rail_bal:,} (skirts={n_rail_skirts:,}) | "
+        f"railTrk={n_rail_trk:,} railBal={n_rail_bal:,} (railSkirts={n_rail_skirts:,}, deckSkirts={n_deck_skirts:,}) | "
         f"curbSegs={n_curb_segs:,}+{n_rb_curbs:,} | stairs={n_stairs} | bollards={n_bollards} | "
         f"stadeY={pitch_y:.3f}m | elapsed={time.perf_counter() - t0:.2f}s"
     )
@@ -2339,7 +2488,19 @@ def main() -> None:
     bbox = (cE - HALF_EXTENT_M, cN - HALF_EXTENT_M, cE + HALF_EXTENT_M, cN + HALF_EXTENT_M)
     arena_box = shp_box(-HALF_EXTENT_M, -HALF_EXTENT_M, HALF_EXTENT_M, HALF_EXTENT_M)
 
-    hm = bake_sion.load_heightmap_u16z(out_dir / meta.get("heightmapFile", "heightmap_05m.u16z"))
+    hm_path = out_dir / meta.get("heightmapFile", "heightmap_05m.u16z")
+    hm = bake_sion.load_heightmap_u16z(hm_path)
+    hm_filled, hm_pit_rep = fill_known_arena_pits(hm, ARENA_SIZE_M / (hm.shape[0] - 1))
+    if any(pr["cells_raised"] > 0 for pr in hm_pit_rep):
+        for pr in hm_pit_rep:
+            print(f"  [PitFill HM] {pr}")
+        min_y_new, scale_new, dem_hash_new = bake_sion.export_heightmap_u16z(hm_filled, hm_path)
+        meta["demAssetHash"] = dem_hash_new
+        meta["heightmapMinY"] = min_y_new
+        meta["heightmapScale"] = scale_new
+        (out_dir / "metadata.json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
+        hm = bake_sion.load_heightmap_u16z(hm_path)
+        print(f"[PitFill HM] Updated {hm_path.name} (sha256={dem_hash_new[:16]}) & metadata.json")
     h_c2_cache = cache_dir / "swisssurface3d" / "h_c2_05m_cache.npz"
     lidar_field = LidarGroundField.build_from_indexed(indexed_dir, fallback_hm=hm, cache_path=h_c2_cache)
 
@@ -2603,6 +2764,7 @@ def main() -> None:
         bldg_mask=bldg_mask,
         urban_cutout_eroded=eroded_cutout,
         h_urban_05m=lidar_field.smooth.astype(np.float32),
+        c2_valid_05m=lidar_field.valid.astype(np.bool_),
         paved_excl_wkb=paved_wkb,
         bldg_tlm_wkb=bldg_wkb,
         water_excl_wkb=water_wkb,
