@@ -511,7 +511,7 @@ public sealed class SionKitRuntimeTests
         WriteProfile(10f, 10f, 0f, 10f, groundFlags);
         WriteProfile(10f, 10f, 0f, 10f, upperFlags);
 
-        // 3 ConstructiveZoneSegRefs (16 bytes each)
+        // 3 ConstructiveZoneSegRefs (18 bytes each)
         void WriteSegRef(byte zi, uint profIdx, byte sFlags, float yb, float yt)
         {
             bw.Write((ushort)0); // bid

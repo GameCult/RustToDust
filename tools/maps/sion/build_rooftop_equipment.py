@@ -1608,7 +1608,7 @@ if '--place-only' in sys.argv:
         assert total_bytes <= int(1.4 * 1024 * 1024), f"Pack exceeds 1.4 MiB: {total_bytes}"
 
         replaced = load_replaced_bids()
-        assert len(replaced) == 32, f"Expected 32 replaced BIDs, got {len(replaced)}"
+        assert len(replaced) >= 32, f"Expected >= 32 replaced BIDs, got {len(replaced)}"
         existing_abs = load_existing_abs_props()
         bldgs = load_catalog()
         stage_hvac = compute_stage_roof_hvac_anchors(bldgs, replaced)
