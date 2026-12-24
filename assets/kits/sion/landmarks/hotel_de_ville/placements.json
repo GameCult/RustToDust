@@ -3,8 +3,10 @@
   "kit": "landmarks/hotel_de_ville",
   "coordinate_space": "sion_gltf_yup_meters",
   "replaces_cga_bids": [
-    615,
-    17
+    2328,
+    2340,
+    2352,
+    2669
   ],
   "replaces_notes": "Replaces blank swisstopo CGA monoliths bid=615 (Hotel de Ville de Sion, 1657-1665 Renaissance Town Hall on Rue du Grand-Pont) and bid=17 (Tour des Sorciers, medieval fortified watchtower on the west ridge of Valere).",
   "total_bytes": 1236884,

@@ -2248,7 +2248,7 @@ namespace RustToDust.Core
 
             uint profileCountU = BinaryPrimitives.ReadUInt32LittleEndian(bSpan.Slice(cOff, 4));
             cOff += 4;
-            if (profileCountU > 65536u || cOff + (long)profileCountU * 34L > body.Length)
+            if (profileCountU > 1_000_000u || cOff + (long)profileCountU * 34L > body.Length)
             {
                 throw new InvalidDataException($"RCGB v2 invalid profileCount={profileCountU} in '{sourceName}'.");
             }
@@ -2289,7 +2289,7 @@ namespace RustToDust.Core
             }
             uint segRefCountU = BinaryPrimitives.ReadUInt32LittleEndian(bSpan.Slice(cOff, 4));
             cOff += 4;
-            if (segRefCountU > 2_000_000u || cOff + (long)segRefCountU * 16L > body.Length)
+            if (segRefCountU > 2_000_000u || cOff + (long)segRefCountU * 18L > body.Length)
             {
                 throw new InvalidDataException($"RCGB v2 invalid segRefCount={segRefCountU} in '{sourceName}'.");
             }
@@ -2299,20 +2299,20 @@ namespace RustToDust.Core
                 ushort bid = BinaryPrimitives.ReadUInt16LittleEndian(bSpan.Slice(cOff + 0, 2));
                 byte zIdx = bSpan[cOff + 2];
                 byte sIdx = bSpan[cOff + 3];
-                ushort profIdx = BinaryPrimitives.ReadUInt16LittleEndian(bSpan.Slice(cOff + 4, 2));
-                byte winOvrIdx = bSpan[cOff + 6];
-                var sFlags = (ConstructiveStructuralFlags)bSpan[cOff + 7];
-                float yBot = BinaryPrimitives.ReadSingleLittleEndian(bSpan.Slice(cOff + 8, 4));
-                float yTop = BinaryPrimitives.ReadSingleLittleEndian(bSpan.Slice(cOff + 12, 4));
-                cOff += 16;
+                uint profIdx = BinaryPrimitives.ReadUInt32LittleEndian(bSpan.Slice(cOff + 4, 4));
+                byte winOvrIdx = bSpan[cOff + 8];
+                var sFlags = (ConstructiveStructuralFlags)bSpan[cOff + 9];
+                float yBot = BinaryPrimitives.ReadSingleLittleEndian(bSpan.Slice(cOff + 10, 4));
+                float yTop = BinaryPrimitives.ReadSingleLittleEndian(bSpan.Slice(cOff + 14, 4));
+                cOff += 18;
 
-                if (bid >= bldgCount || zIdx >= buildings[bid].ZoneCount || profIdx >= profiles.Length ||
+                if (bid >= bldgCount || zIdx >= buildings[bid].ZoneCount || profIdx >= (uint)profiles.Length ||
                     !float.IsFinite(yBot) || !float.IsFinite(yTop) || yTop <= yBot)
                 {
                     throw new InvalidDataException($"RCGB v2 invalid segRef {i} (bid={bid}, z={zIdx}, prof={profIdx}) in '{sourceName}'.");
                 }
                 segRefsByBldg[bid] ??= new List<ConstructiveZoneSegRef>(8);
-                segRefsByBldg[bid]!.Add(new ConstructiveZoneSegRef(bid, zIdx, sIdx, profIdx, winOvrIdx, sFlags, yBot, yTop));
+                segRefsByBldg[bid]!.Add(new ConstructiveZoneSegRef(bid, zIdx, sIdx, (int)profIdx, winOvrIdx, sFlags, yBot, yTop));
             }
 
             if (cOff + 4 > body.Length)
@@ -2546,7 +2546,7 @@ namespace RustToDust.Core
         {
             public static readonly FortressWallZoneData Empty = new(
                 Array.Empty<WallBaySegment>(),
-                Array.Empty<ushort>(),
+                Array.Empty<int>(),
                 Array.Empty<sbyte>(),
                 Array.Empty<sbyte>(),
                 Array.Empty<sbyte>(),
@@ -2558,7 +2558,7 @@ namespace RustToDust.Core
 
             public FortressWallZoneData(
                 WallBaySegment[] segments,
-                ushort[] profileIndices,
+                int[] profileIndices,
                 sbyte[] renderTriSegIndex,
                 sbyte[] colTriSegIndex,
                 sbyte[] segCornerNeighborMin,
@@ -2591,7 +2591,7 @@ namespace RustToDust.Core
             }
 
             public WallBaySegment[] Segments { get; }
-            public ushort[] ProfileIndices { get; }
+            public int[] ProfileIndices { get; }
             public sbyte[] RenderTriSegIndex { get; }
             public sbyte[] ColTriSegIndex { get; }
             /// <summary>
@@ -2851,7 +2851,7 @@ namespace RustToDust.Core
             }
 
             var segments = new WallBaySegment[segCount];
-            var profileIndices = new ushort[segCount];
+            var profileIndices = new int[segCount];
             var segCornerMin = new sbyte[segCount];
             var segCornerMax = new sbyte[segCount];
             var quoinIdxMin = new ushort[segCount];

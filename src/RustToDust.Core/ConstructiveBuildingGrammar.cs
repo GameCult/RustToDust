@@ -67,7 +67,7 @@ public readonly record struct ConstructiveZoneSegRef(
     ushort BuildingId,
     byte ZoneIndex,
     byte SegIndex,
-    ushort ProfileIdx,
+    int ProfileIdx,
     byte WinOverrideLocalIdx,
     ConstructiveStructuralFlags Flags,
     float YBot,

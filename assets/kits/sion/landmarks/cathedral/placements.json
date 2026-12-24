@@ -4,7 +4,15 @@
   "coordinate_space": "sion_gltf_yup_meters",
   "reference": "swisstopo swissbuildings3d_3_0 (bid=1217 / sion_1247) + swissalti3d 2024 0.5m DTM + Diocese of Sion",
   "replaces_cga_bids": [
-    1217
+    2010,
+    2030,
+    2052,
+    2079,
+    2093,
+    2095,
+    2103,
+    2108,
+    2138
   ],
   "replaces_manifest_ids": [
     "sion_1247"

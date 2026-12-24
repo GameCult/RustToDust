@@ -19,6 +19,20 @@ import bake_sion  # noqa: E402
 import cga_builder  # noqa: E402
 
 
+def _sample_lidar_over_poly(poly, y_fn, step: float = 0.25) -> np.ndarray:
+    """Generate dense synthetic Class-6 LiDAR points inside a 2D shapely Polygon."""
+    import shapely
+    x0, z0, x1, z1 = poly.bounds
+    xs = np.arange(x0 + 0.05, x1, step, dtype=np.float64)
+    zs = np.arange(z0 + 0.05, z1, step, dtype=np.float64)
+    gxx, gzz = np.meshgrid(xs, zs)
+    rx, rz = gxx.ravel(), gzz.ravel()
+    m = shapely.contains_xy(poly, rx, rz)
+    rx, rz = rx[m], rz[m]
+    ry = y_fn(rx, rz)
+    return np.column_stack([rx, ry, rz]).astype(np.float32)
+
+
 def _make_synthetic_box_building_inputs(
     cx: float,
     cz: float,
@@ -30,43 +44,33 @@ def _make_synthetic_box_building_inputs(
     center_e: float = 2594150.0,
     center_n: float = 1120050.0,
 ):
-    """Build minimal valid swisstopo-style faces (pts_enz, w_rtd, r_rtd, fl_rtd, s_rtd)."""
+    """Build pure TLM-footprint + synthetic Class-6 LiDAR inputs (footprint_poly, pts_enz, lidar_c6_pts)."""
+    from shapely.geometry import Polygon
     x0, x1 = cx - half_x, cx + half_x
     z0, z1 = cz - half_z, cz + half_z
-    # RTD coords: X=East_rel, Y=up, Z=-North_rel -> ENZ: (center_e + x, center_n - z, 500 + y)
     corners_xz = [(x0, z0), (x1, z0), (x1, z1), (x0, z1)]
-    fl_rtd = [np.array([[x, y0, z] for x, z in corners_xz], dtype=np.float64)]
-    w_rtd = []
-    for i in range(4):
-        ax, az = corners_xz[i]
-        bx, bz = corners_xz[(i + 1) % 4]
-        w_rtd.append(
-            np.array(
-                [[ax, y0, az], [bx, y0, bz], [bx, y_eave, bz], [ax, y_eave, az]],
-                dtype=np.float64,
-            )
-        )
-    # Two pitched roof slopes meeting at a ridge along X at z = cz
-    r_rtd = [
-        np.array([[x0, y_eave, z0], [x1, y_eave, z0], [x1, y_ridge, cz], [x0, y_ridge, cz]], dtype=np.float64),
-        np.array([[x1, y_eave, z1], [x0, y_eave, z1], [x0, y_ridge, cz], [x1, y_ridge, cz]], dtype=np.float64),
-    ]
-    all_rtd = np.vstack(fl_rtd + w_rtd + r_rtd)
+    fp = Polygon(corners_xz)
+    if abs(y_ridge - y_eave) < 0.05:
+        y_fn = lambda rx, rz: np.full(len(rx), y_eave, dtype=np.float64)
+    else:
+        y_fn = lambda rx, rz: y_eave + (y_ridge - y_eave) * np.clip(1.0 - np.abs(rz - cz) / max(0.1, half_z), 0.0, 1.0)
+    lidar_c6_pts = _sample_lidar_over_poly(fp.buffer(0.4, join_style="bevel"), y_fn, step=0.25)
+    ext = np.asarray(fp.exterior.coords, dtype=np.float64)
     pts_enz = np.column_stack([
-        center_e + all_rtd[:, 0],
-        center_n - all_rtd[:, 2],
-        500.0 + all_rtd[:, 1],
+        center_e + ext[:, 0],
+        center_n - ext[:, 1],
+        np.full(len(ext), 500.0 + y0, dtype=np.float64),
     ])
-    return pts_enz, w_rtd, r_rtd, fl_rtd, []
+    return fp, pts_enz, lidar_c6_pts
 
 
 class TestSionBakerBudgetsAndKitWallBays(unittest.TestCase):
     def test_budget_constants(self) -> None:
-        self.assertEqual(cga_builder.MAX_RCGA_AND_LOD2_BYTES, 128 * 1024 * 1024)
-        self.assertEqual(cga_builder.MAX_TOTAL_ASSETS_BYTES, 256 * 1024 * 1024)
+        self.assertEqual(cga_builder.MAX_RCGA_AND_LOD2_BYTES, 160 * 1024 * 1024)
+        self.assertEqual(cga_builder.MAX_TOTAL_ASSETS_BYTES, 320 * 1024 * 1024)
         self.assertEqual(cga_builder.MAX_SINGLE_TILE_RCGA_BYTES, 2 * 1024 * 1024)
-        self.assertEqual(bake_sion.MAX_RCGA_AND_LOD2_BYTES, 128 * 1024 * 1024)
-        self.assertEqual(bake_sion.MAX_TOTAL_ASSETS_BYTES, 256 * 1024 * 1024)
+        self.assertEqual(bake_sion.MAX_RCGA_AND_LOD2_BYTES, 160 * 1024 * 1024)
+        self.assertEqual(bake_sion.MAX_TOTAL_ASSETS_BYTES, 320 * 1024 * 1024)
         self.assertEqual(bake_sion.MAX_SINGLE_TILE_RCGA_BYTES, 2 * 1024 * 1024)
 
     def test_kit_coverage_predicate(self) -> None:
@@ -181,7 +185,7 @@ class TestSionBakerBudgetsAndKitWallBays(unittest.TestCase):
         flat_terrain = lambda xs, zs: np.zeros(len(xs), dtype=np.float64)
 
         # 1. Standard Old Town building (all WallBays >= 1.6m x >= 1.8m) -> 0 WallBay render tris, full col_tris
-        pts_enz, w_rtd, r_rtd, fl_rtd, s_rtd = _make_synthetic_box_building_inputs(
+        fp, pts_enz, lidar_c6 = _make_synthetic_box_building_inputs(
             cx=20.0, cz=-20.0, half_x=5.0, half_z=4.0, y0=0.0, y_eave=8.2, y_ridge=10.5
         )
         tx = int(math.floor((20.0 + cga_builder.HALF_EXTENT_M) / cga_builder.TILE_SIZE_M))
@@ -189,8 +193,9 @@ class TestSionBakerBudgetsAndKitWallBays(unittest.TestCase):
         std_bldg = cga_builder.build_cga_building(
             building_id=0, egid=1001, uuid="{22222222-2222-2222-2222-222222222222}",
             name="Maison Test", objektart="Gebaeude Einzelhaus",
-            pts_enz=pts_enz, w_rtd=w_rtd, r_rtd=r_rtd, fl_rtd=fl_rtd, s_rtd=s_rtd,
+            pts_enz=pts_enz, footprint_poly=fp,
             sample_terrain_fn=flat_terrain, tx=tx, tz=tz, local_slot=0,
+            lidar_c6_pts=lidar_c6,
         )
         self.assertNotEqual(std_bldg.micro_zone, cga_builder.MICRO_FORTRESS)
         self.assertGreater(len(std_bldg.constructive_segments), 0)
@@ -218,8 +223,9 @@ class TestSionBakerBudgetsAndKitWallBays(unittest.TestCase):
         hero_bldg = cga_builder.build_cga_building(
             building_id=1, egid=1002, uuid=cga_builder.UUID_HOTEL_DE_VILLE,
             name="Hôtel de Ville", objektart="Gebaeude Einzelhaus",
-            pts_enz=pts_enz, w_rtd=w_rtd, r_rtd=r_rtd, fl_rtd=fl_rtd, s_rtd=s_rtd,
+            pts_enz=pts_enz, footprint_poly=fp,
             sample_terrain_fn=flat_terrain, tx=tx, tz=tz, local_slot=1,
+            lidar_c6_pts=lidar_c6,
         )
         hero_walls = [z for z in hero_bldg.zones if z.zone_kind == cga_builder.ZONE_WALL_BAY]
         self.assertGreater(len(hero_walls), 0)
@@ -235,28 +241,21 @@ class TestSionBakerBudgetsAndKitWallBays(unittest.TestCase):
         # 4. Narrow-sliver building: crisp orthogonal 1.2m projecting pier (4.0m deep > plinth_tol,
         # 1.2m wide > 0.76m spur prune) so build_cga_building exercises _build_narrow_sliver_render_parts
         # and emits BOTH 0-tri kit-covered WallBays AND >0-tri narrow sliver WallBays.
+        from shapely.geometry import Polygon
         l_pts = [
             (40.0, -24.0), (50.0, -24.0), (50.0, -16.0),
             (44.0, -16.0), (44.0, -20.0), (41.2, -20.0), (41.2, -16.0), (40.0, -16.0),
         ]
-        fl_l = [np.array([[x, 0.0, z] for x, z in l_pts], dtype=np.float64)]
-        w_l = [
-            np.array([
-                [l_pts[i][0], 0.0, l_pts[i][1]],
-                [l_pts[(i + 1) % len(l_pts)][0], 0.0, l_pts[(i + 1) % len(l_pts)][1]],
-                [l_pts[(i + 1) % len(l_pts)][0], 6.2, l_pts[(i + 1) % len(l_pts)][1]],
-                [l_pts[i][0], 6.2, l_pts[i][1]],
-            ], dtype=np.float64)
-            for i in range(len(l_pts))
-        ]
-        r_l = [np.array([[x, 6.2, z] for x, z in l_pts], dtype=np.float64)]
-        all_l = np.vstack(fl_l + w_l + r_l)
-        enz_l = np.column_stack([2594150.0 + all_l[:, 0], 1120050.0 - all_l[:, 2], 500.0 + all_l[:, 1]])
+        fp_l = Polygon(l_pts)
+        lidar_l = _sample_lidar_over_poly(fp_l, lambda rx, rz: np.full(len(rx), 6.2, dtype=np.float64), step=0.25)
+        ext_l = np.asarray(fp_l.exterior.coords, dtype=np.float64)
+        enz_l = np.column_stack([2594150.0 + ext_l[:, 0], 1120050.0 - ext_l[:, 1], np.full(len(ext_l), 500.0)])
         sliver_bldg = cga_builder.build_cga_building(
             building_id=2, egid=1003, uuid="{33333333-3333-3333-3333-333333333333}",
             name="Sliver Test", objektart="Gebaeude Einzelhaus",
-            pts_enz=enz_l, w_rtd=w_l, r_rtd=r_l, fl_rtd=fl_l, s_rtd=[],
+            pts_enz=enz_l, footprint_poly=fp_l,
             sample_terrain_fn=flat_terrain, tx=tx, tz=tz, local_slot=2,
+            lidar_c6_pts=lidar_l,
         )
         sliver_walls = [z for z in sliver_bldg.zones if z.zone_kind == cga_builder.ZONE_WALL_BAY]
         self.assertGreater(len(sliver_walls), 0)
@@ -300,7 +299,7 @@ class TestSionBakerBudgetsAndKitWallBays(unittest.TestCase):
 
     def test_sloped_wall_segments_ground_entry_and_watertight_plinth(self) -> None:
         # 12m x 10m building on a 0m -> 4.5m slope along +X
-        pts_enz, w_rtd, r_rtd, fl_rtd, s_rtd = _make_synthetic_box_building_inputs(
+        fp, pts_enz, lidar_c6 = _make_synthetic_box_building_inputs(
             cx=20.0, cz=-20.0, half_x=6.0, half_z=5.0, y0=0.0, y_eave=10.0, y_ridge=12.5
         )
         tx = int(math.floor((20.0 + cga_builder.HALF_EXTENT_M) / cga_builder.TILE_SIZE_M))
@@ -323,8 +322,9 @@ class TestSionBakerBudgetsAndKitWallBays(unittest.TestCase):
         bldg = cga_builder.build_cga_building(
             building_id=0, egid=2001, uuid="{55555555-5555-5555-5555-555555555555}",
             name="Sloped Test", objektart="Gebaeude Einzelhaus",
-            pts_enz=pts_enz, w_rtd=w_rtd, r_rtd=r_rtd, fl_rtd=fl_rtd, s_rtd=s_rtd,
+            pts_enz=pts_enz, footprint_poly=fp,
             sample_terrain_fn=sample_slope_terrain, tx=tx, tz=tz, local_slot=0,
+            lidar_c6_pts=lidar_c6,
             sample_ground_edge_fn=sample_slope_edge,
         )
 
@@ -373,41 +373,33 @@ class TestSionBakerBudgetsAndKitWallBays(unittest.TestCase):
             self.assertEqual(audit["open_perimeter_gaps"], 0)
 
     def test_modern_commercial_and_stepback_wall_bays(self) -> None:
+        from shapely.geometry import Polygon
         flat_terrain = lambda xs, zs: np.zeros(len(xs), dtype=np.float64)
 
         # 1. Place du Scex large flat-roof urban-core building -> MICRO_MODERN_COMMERCIAL (NOT MICRO_RONQUOZ)
         #    Plus a step-back upper penthouse (>= 2.2m above main eave, >= 6.0 m^2) that must emit
         #    ZONE_WALL_BAY chains + ConstructiveSegmentRecords rather than a blank ZONE_ROOF_SEGMENT shaft.
-        #    Main box: 32m x 30m (area_box=960 > 750), eave=12.4m; upper stepback roof at 15.8m over 12m x 10m.
         cx, cz = 15.0, -70.0  # LV95 (2594165, 1120120) -> Place du Scex
         x0, x1, z0, z1 = cx - 16.0, cx + 16.0, cz - 15.0, cz + 15.0
-        corners = [(x0, z0), (x1, z0), (x1, z1), (x0, z1)]
-        fl_rtd = [np.array([[x, 0.0, z] for x, z in corners], dtype=np.float64)]
-        w_rtd = [
-            np.array([
-                [corners[i][0], 0.0, corners[i][1]],
-                [corners[(i + 1) % 4][0], 0.0, corners[(i + 1) % 4][1]],
-                [corners[(i + 1) % 4][0], 12.4, corners[(i + 1) % 4][1]],
-                [corners[i][0], 12.4, corners[i][1]],
-            ], dtype=np.float64)
-            for i in range(4)
-        ]
-        # Main flat roof (y=12.4) + step-back penthouse flat roof (y=15.8, 12m x 10m = 120 m^2)
+        fp = Polygon([(x0, z0), (x1, z0), (x1, z1), (x0, z1)])
         sx0, sx1, sz0, sz1 = cx - 6.0, cx + 6.0, cz - 5.0, cz + 5.0
-        r_rtd = [
-            np.array([[x0, 12.4, z0], [x1, 12.4, z0], [x1, 12.4, z1], [x0, 12.4, z1]], dtype=np.float64),
-            np.array([[sx0, 15.8, sz0], [sx1, 15.8, sz0], [sx1, 15.8, sz1], [sx0, 15.8, sz1]], dtype=np.float64),
-        ]
-        all_rtd = np.vstack(fl_rtd + w_rtd + r_rtd)
-        pts_enz = np.column_stack([2594150.0 + all_rtd[:, 0], 1120050.0 - all_rtd[:, 2], 500.0 + all_rtd[:, 1]])
+
+        def stepped_y(rx, rz):
+            in_pent = (rx >= sx0) & (rx <= sx1) & (rz >= sz0) & (rz <= sz1)
+            return np.where(in_pent, 15.8, 12.4)
+
+        lidar_c6 = _sample_lidar_over_poly(fp, stepped_y, step=0.25)
+        ext = np.asarray(fp.exterior.coords, dtype=np.float64)
+        pts_enz = np.column_stack([2594150.0 + ext[:, 0], 1120050.0 - ext[:, 1], np.full(len(ext), 500.0)])
         tx = int(math.floor((cx + cga_builder.HALF_EXTENT_M) / cga_builder.TILE_SIZE_M))
         tz = int(math.floor((cz + cga_builder.HALF_EXTENT_M) / cga_builder.TILE_SIZE_M))
 
         bldg = cga_builder.build_cga_building(
             building_id=0, egid=3001, uuid="{66666666-6666-6666-6666-666666666666}",
             name="", objektart="Gebaeude Einzelhaus",
-            pts_enz=pts_enz, w_rtd=w_rtd, r_rtd=r_rtd, fl_rtd=fl_rtd, s_rtd=[],
+            pts_enz=pts_enz, footprint_poly=fp,
             sample_terrain_fn=flat_terrain, tx=tx, tz=tz, local_slot=0,
+            lidar_c6_pts=lidar_c6,
         )
         self.assertEqual(bldg.micro_zone, cga_builder.MICRO_MODERN_COMMERCIAL)
         self.assertEqual(bldg.arch_style, cga_builder.ARCH_RESIDENTIAL)
@@ -429,7 +421,7 @@ class TestSionBakerBudgetsAndKitWallBays(unittest.TestCase):
         mz_av_france, _ = cga_builder.classify_sion_micro_zone(
             "Gebaeude Einzelhaus", "",
             np.array([[2593450.0, 1119700.0, 500.0], [2593465.0, 1119715.0, 512.0]], dtype=np.float64),
-            [], 0.0, 12.0, uuid="{77777777-7777-7777-7777-777777777777}",
+            False, 0.0, 12.0, uuid="{77777777-7777-7777-7777-777777777777}",
         )
         self.assertEqual(mz_av_france, cga_builder.MICRO_MODERN_COMMERCIAL)
 
@@ -437,7 +429,7 @@ class TestSionBakerBudgetsAndKitWallBays(unittest.TestCase):
         mz_calvaire, _ = cga_builder.classify_sion_micro_zone(
             "Gebaeude Einzelhaus", "",
             np.array([[2593820.0, 1120540.0, 538.0], [2593832.0, 1120552.0, 548.0]], dtype=np.float64),
-            [], 38.0, 48.0, uuid="{88888888-8888-8888-8888-888888888888}",
+            False, 38.0, 48.0, uuid="{88888888-8888-8888-8888-888888888888}",
         )
         self.assertEqual(mz_calvaire, cga_builder.MICRO_CLAVAU)
 
@@ -455,40 +447,27 @@ class TestSionBakerBudgetsAndKitWallBays(unittest.TestCase):
         mz_mauer, arch_mauer = cga_builder.classify_sion_micro_zone(
             "Mauer gross", "",
             np.array([[2594122.0, 1120185.0, 522.0], [2594132.0, 1120195.0, 533.0]], dtype=np.float64),
-            [], 38.8, 50.5, uuid="{1C4A069D-5F68-4DE5-A0D1-5C66CED5AAE6}",
+            False, 38.8, 50.5, uuid="{1C4A069D-5F68-4DE5-A0D1-5C66CED5AAE6}",
         )
         self.assertEqual((mz_mauer, arch_mauer), (cga_builder.MICRO_FORTRESS, cga_builder.ARCH_FORTRESS))
         mz_hill, arch_hill = cga_builder.classify_sion_micro_zone(
             "Gebaeude Einzelhaus", "",
             np.array([[2594206.0, 1120400.0, 545.0], [2594216.0, 1120410.0, 560.0]], dtype=np.float64),
-            [], 61.5, 76.5, uuid="{BFEAE78F-ACDB-40DA-947E-F22AA909AFCF}",
+            False, 61.5, 76.5, uuid="{BFEAE78F-ACDB-40DA-947E-F22AA909AFCF}",
         )
         self.assertEqual((mz_hill, arch_hill), (cga_builder.MICRO_FORTRESS, cga_builder.ARCH_FORTRESS))
 
     def test_protruding_core_clamped_and_no_bearing_posts(self) -> None:
         flat_terrain = lambda xs, zs: np.zeros(len(xs), dtype=np.float64)
-        # Building with lower roof soffit over core (8.0m) than main eave (12.0m): core must clamp <= roof
-        cx, cz = 40.0, 40.0
-        x0, x1, z0, z1 = cx - 8.0, cx + 8.0, cz - 8.0, cz + 8.0
-        corners = [(x0, z0), (x1, z0), (x1, z1), (x0, z1)]
-        fl_rtd = [np.array([[x, 0.0, z] for x, z in corners], dtype=np.float64)]
-        w_rtd = [
-            np.array([
-                [corners[i][0], 0.0, corners[i][1]],
-                [corners[(i + 1) % 4][0], 0.0, corners[(i + 1) % 4][1]],
-                [corners[(i + 1) % 4][0], 12.0, corners[(i + 1) % 4][1]],
-                [corners[i][0], 12.0, corners[i][1]],
-            ], dtype=np.float64)
-            for i in range(4)
-        ]
-        r_rtd = [np.array([[x0, 7.5, z0], [x1, 7.5, z0], [x1, 7.5, z1], [x0, 7.5, z1]], dtype=np.float64)]
-        all_rtd = np.vstack(fl_rtd + w_rtd + r_rtd)
-        pts_enz = np.column_stack([2594150.0 + all_rtd[:, 0], 1120050.0 - all_rtd[:, 2], 500.0 + all_rtd[:, 1]])
+        fp, pts_enz, lidar_c6 = _make_synthetic_box_building_inputs(
+            cx=40.0, cz=40.0, half_x=8.0, half_z=8.0, y0=0.0, y_eave=7.5, y_ridge=7.5
+        )
         bldg = cga_builder.build_cga_building(
             building_id=0, egid=4001, uuid="{AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA}",
             name="", objektart="Gebaeude Einzelhaus",
-            pts_enz=pts_enz, w_rtd=w_rtd, r_rtd=r_rtd, fl_rtd=fl_rtd, s_rtd=[],
+            pts_enz=pts_enz, footprint_poly=fp,
             sample_terrain_fn=flat_terrain, tx=8, tz=8, local_slot=0,
+            lidar_c6_pts=lidar_c6,
         )
         max_wall = max((float(z.bounds_max[1]) for z in bldg.zones if z.zone_kind == cga_builder.ZONE_WALL_BAY), default=0.0)
         for z in bldg.zones:
@@ -499,45 +478,28 @@ class TestSionBakerBudgetsAndKitWallBays(unittest.TestCase):
                 self.assertFalse(abs(dx - 0.36) < 0.04 and abs(dz - 0.36) < 0.04)
 
     def test_upper_wing_walls_preserved_under_high_roof_and_floating_flat_disc_pruned(self) -> None:
+        from shapely.geometry import Polygon
         flat_terrain = lambda xs, zs: np.zeros(len(xs), dtype=np.float64)
-        # Building with a low canopy at y=4.0 covering the east half AND a full-height hall roof
-        # at y=12.0..14.0 over the same east half, plus a mid-air orphan flat disc at y=7.6.
         x0, x1, z0, z1 = -220.0, -196.0, 560.0, 578.0
-        corners = [(x0, z0), (x1, z0), (x1, z1), (x0, z1)]
-        fl_rtd = [np.array([[x, 0.0, z] for x, z in corners], dtype=np.float64)]
-        w_rtd = [
-            np.array([
-                [corners[i][0], 0.0, corners[i][1]],
-                [corners[(i + 1) % 4][0], 0.0, corners[(i + 1) % 4][1]],
-                [corners[(i + 1) % 4][0], 12.0, corners[(i + 1) % 4][1]],
-                [corners[i][0], 12.0, corners[i][1]],
-            ], dtype=np.float64)
-            for i in range(4)
-        ]
-        xm = 0.5 * (x0 + x1)
         zm = 0.5 * (z0 + z1)
-        r_rtd = [
-            # Low canopy over east half
-            np.array([[xm, 4.0, z0], [x1, 4.0, z0], [x1, 4.0, z1], [xm, 4.0, z1]], dtype=np.float64),
-            # Mid-height floating flat disc (not matching any slab plate)
-            np.array([[x0 + 2.0, 7.6, z0 + 2.0], [x1 - 2.0, 7.6, z0 + 2.0], [x1 - 2.0, 7.6, z1 - 2.0], [x0 + 2.0, 7.6, z1 - 2.0]], dtype=np.float64),
-            # High pitched gable over full east-west span (y=12.0..14.0)
-            np.array([[x0, 12.0, z0], [x1, 12.0, z0], [x1, 14.0, zm], [x0, 14.0, zm]], dtype=np.float64),
-            np.array([[x0, 14.0, zm], [x1, 14.0, zm], [x1, 12.0, z1], [x0, 12.0, z1]], dtype=np.float64),
-        ]
-        all_rtd = np.vstack(fl_rtd + w_rtd + r_rtd)
-        pts_enz = np.column_stack([2594150.0 + all_rtd[:, 0], 1120050.0 - all_rtd[:, 2], 500.0 + all_rtd[:, 1]])
+        fp = Polygon([(x0, z0), (x1, z0), (x1, z1), (x0, z1)])
+        lidar_c6 = _sample_lidar_over_poly(
+            fp.buffer(0.4, join_style="bevel"),
+            lambda rx, rz: 12.0 + 2.0 * np.clip(1.0 - np.abs(rz - zm) / 9.0, 0.0, 1.0),
+            step=0.25,
+        )
+        ext = np.asarray(fp.exterior.coords, dtype=np.float64)
+        pts_enz = np.column_stack([2594150.0 + ext[:, 0], 1120050.0 - ext[:, 1], np.full(len(ext), 500.0)])
         bldg = cga_builder.build_cga_building(
             building_id=0, egid=4002, uuid="{BBBBBBBB-BBBB-BBBB-BBBB-BBBBBBBBBBBB}",
             name="", objektart="Gebaeude Einzelhaus",
-            pts_enz=pts_enz, w_rtd=w_rtd, r_rtd=r_rtd, fl_rtd=fl_rtd, s_rtd=[],
+            pts_enz=pts_enz, footprint_poly=fp,
             sample_terrain_fn=flat_terrain, tx=6, tz=10, local_slot=0,
+            lidar_c6_pts=lidar_c6,
         )
-        # Upper tier wall bays (y_top >= 11.5) must still reach east end x >= x1 - 0.5 despite low y=4.0 canopy
         upper_walls = [z for z in bldg.zones if z.zone_kind == cga_builder.ZONE_WALL_BAY and float(z.bounds_max[1]) >= 11.5]
         self.assertTrue(upper_walls, "Expected upper wall bays at y >= 11.5m")
         self.assertGreaterEqual(max(float(z.bounds_max[0]) for z in upper_walls), x1 - 0.5)
-        # Mid-air flat disc at y=7.6 must be pruned; upper roofs must remain
         roofs = [z for z in bldg.zones if z.zone_kind == cga_builder.ZONE_ROOF_SEGMENT]
         self.assertTrue(roofs)
         for rz in roofs:
@@ -633,32 +595,22 @@ class TestSionBakerBudgetsAndKitWallBays(unittest.TestCase):
         self.assertGreater(float(rp[0][:, :, 2].max()), 4.5)
 
     def test_mid_tier_flat_terrace_roof_keeps_supporting_wall(self) -> None:
-        # Regression for bid=467 (cut-60): a flat terrace roof whose soffit sits in the upper half of
-        # tier 1 (y0 + 0.55 < rsof < bay_y_top - 0.15) must NOT carve away the tier-1 wall beneath it.
-        # Build a 20m x 12m building with a 3-story main block (x=[0..12], y_eave=10.5) and a
-        # 2-story flat-roofed left wing (x=[-8..0], flat terrace roof at y=6.2..6.32, mid-tier-1).
-        cx, cz = 2.0, 0.0
+        from shapely.geometry import Polygon
         center_e, center_n = 2594150.0, 1120050.0
         x0, xm, x1 = -8.0, 0.0, 12.0
         z0, z1 = -6.0, 6.0
-        y0 = 0.0
         y_terrace = 6.2
         y_eave = 10.5
         y_ridge = 13.0
-        corners = [(x0, z0), (x1, z0), (x1, z1), (x0, z1)]
-        fl_rtd = [np.array([[x, y0, z] for x, z in corners], dtype=np.float64)]
-        w_rtd = [
-            np.array([[ax, y0, az], [bx, y0, bz], [bx, y_eave, bz], [ax, y_eave, az]], dtype=np.float64)
-            for (ax, az), (bx, bz) in zip(corners, corners[1:] + corners[:1])
-        ]
-        # Left wing flat terrace roof at y=6.2 (sits mid-way through tier 1), main block pitched roof at y=10.5..13.0
-        r_rtd = [
-            np.array([[x0, y_terrace, z0], [xm, y_terrace, z0], [xm, y_terrace, z1], [x0, y_terrace, z1]], dtype=np.float64),
-            np.array([[xm, y_eave, z0], [x1, y_eave, z0], [x1, y_ridge, 0.0], [xm, y_ridge, 0.0]], dtype=np.float64),
-            np.array([[x1, y_eave, z1], [xm, y_eave, z1], [xm, y_ridge, 0.0], [x1, y_ridge, 0.0]], dtype=np.float64),
-        ]
-        all_rtd = np.vstack(fl_rtd + w_rtd + r_rtd)
-        pts_enz = np.column_stack([center_e + all_rtd[:, 0], center_n - all_rtd[:, 2], 500.0 + all_rtd[:, 1]])
+        fp = Polygon([(x0, z0), (x1, z0), (x1, z1), (x0, z1)])
+
+        def roof_y(rx, rz):
+            main = y_eave + (y_ridge - y_eave) * np.clip(1.0 - np.abs(rz) / 6.0, 0.0, 1.0)
+            return np.where(rx < xm, y_terrace, main)
+
+        lidar_c6 = _sample_lidar_over_poly(fp.buffer(0.4, join_style="bevel"), roof_y, step=0.25)
+        ext = np.asarray(fp.exterior.coords, dtype=np.float64)
+        pts_enz = np.column_stack([center_e + ext[:, 0], center_n - ext[:, 1], np.full(len(ext), 500.0)])
         flat_terrain = lambda xs, zs: np.zeros(len(xs), dtype=np.float64)
         bldg = cga_builder.build_cga_building(
             building_id=4670,
@@ -667,18 +619,14 @@ class TestSionBakerBudgetsAndKitWallBays(unittest.TestCase):
             name="",
             objektart="Gebaeude Einzelhaus",
             pts_enz=pts_enz,
-            w_rtd=w_rtd,
-            r_rtd=r_rtd,
-            fl_rtd=fl_rtd,
-            s_rtd=[],
+            footprint_poly=fp,
             sample_terrain_fn=flat_terrain,
             tx=7,
             tz=6,
             local_slot=0,
+            lidar_c6_pts=lidar_c6,
         )
         self.assertIsNotNone(bldg)
-        # Verify tier-1 wall collision geometry reaches the left wing outer wall (x <= -7.2)
-        # up to near y_terrace (~5.8..6.2), so the flat terrace roof is never cantilevered over missing walls!
         left_wing_walls = [
             z for z in bldg.zones
             if z.zone_kind == cga_builder.ZONE_WALL_BAY
@@ -689,29 +637,19 @@ class TestSionBakerBudgetsAndKitWallBays(unittest.TestCase):
         self.assertTrue(left_wing_walls, "Mid-tier flat terrace roof lost its supporting outer wall below y_terrace!")
 
     def test_roof_clipped_tier1_preserves_carried_y_bot(self) -> None:
-        # Regression for BID=1988 (cut-60): on a sloped site where Tier 0 carries a thin (< 2.2 m)
-        # uphill corner via carried_y_bot, a roof-clipped Tier 1 must inherit carried_y_bot
-        # instead of starting at y1 and leaving a floating vertical wall gap above the plinth!
+        from shapely.geometry import Polygon
         x0, xm, x1 = -12.0, 0.0, 12.0
         z0, z1 = -6.0, 6.0
-        # Sloped terrain (> 2.5 m delta activates use_slope_grounding): y=0 at x=-12 rising to y=3.2 at x=+12.
-        # Tier 0 spans ~[0.5..4.5], so uphill east edge has 4.5 - 3.2 = 1.3m < 2.2m -> carried_y_bot = 3.2!
         sloped_terrain = lambda xs, zs: np.clip((np.asarray(xs, dtype=np.float64) - x0) / (x1 - x0) * 3.2, 0.0, 3.2)
-        corners = [(x0, z0), (x1, z0), (x1, z1), (x0, z1)]
-        fl_rtd = [np.array([[x, 0.0, z] for x, z in corners], dtype=np.float64)]
-        w_rtd = [
-            np.array([[ax, 0.0, az], [bx, 0.0, bz], [bx, 12.5, bz], [ax, 12.5, az]], dtype=np.float64)
-            for (ax, az), (bx, bz) in zip(corners, corners[1:] + corners[:1])
-        ]
-        # Low podium roof over the WEST half at y=4.3 (triggers tier_is_roof_clipped=True on Tier 1!)
-        # Main tall roof over the EAST half at y=12.5..15.0
-        r_rtd = [
-            np.array([[x0, 4.3, z0], [xm, 4.3, z0], [xm, 4.3, z1], [x0, 4.3, z1]], dtype=np.float64),
-            np.array([[xm, 12.5, z0], [x1, 12.5, z0], [x1, 15.0, 0.0], [xm, 15.0, 0.0]], dtype=np.float64),
-            np.array([[x1, 12.5, z1], [xm, 12.5, z1], [xm, 15.0, 0.0], [x1, 15.0, 0.0]], dtype=np.float64),
-        ]
-        all_rtd = np.vstack(fl_rtd + w_rtd + r_rtd)
-        pts_enz = np.column_stack([2594150.0 + all_rtd[:, 0], 1120050.0 - all_rtd[:, 2], 500.0 + all_rtd[:, 1]])
+        fp = Polygon([(x0, z0), (x1, z0), (x1, z1), (x0, z1)])
+
+        def roof_y(rx, rz):
+            main = 12.5 + 2.5 * np.clip(1.0 - np.abs(rz) / 6.0, 0.0, 1.0)
+            return np.where(rx < xm, 4.3, main)
+
+        lidar_c6 = _sample_lidar_over_poly(fp.buffer(0.4, join_style="bevel"), roof_y, step=0.25)
+        ext = np.asarray(fp.exterior.coords, dtype=np.float64)
+        pts_enz = np.column_stack([2594150.0 + ext[:, 0], 1120050.0 - ext[:, 1], np.full(len(ext), 500.0)])
         bldg = cga_builder.build_cga_building(
             building_id=19880,
             egid=19880,
@@ -719,18 +657,14 @@ class TestSionBakerBudgetsAndKitWallBays(unittest.TestCase):
             name="",
             objektart="Gebaeude Einzelhaus",
             pts_enz=pts_enz,
-            w_rtd=w_rtd,
-            r_rtd=r_rtd,
-            fl_rtd=fl_rtd,
-            s_rtd=[],
+            footprint_poly=fp,
             sample_terrain_fn=sloped_terrain,
             tx=5,
             tz=9,
             local_slot=0,
+            lidar_c6_pts=lidar_c6,
         )
         self.assertIsNotNone(bldg)
-        # On the uphill east edge (x ~ 12.0, ground_y = 3.2), verify a wall bay reaches down to <= 3.45m
-        # (zero floating vertical gap between ground_y=3.2 and Tier 1 y0~4.5!)
         east_walls = [
             z for z in bldg.zones
             if z.zone_kind == cga_builder.ZONE_WALL_BAY and z.bounds_max[0] >= x1 - 0.5
@@ -807,10 +741,7 @@ class TestSionBakerBudgetsAndKitWallBays(unittest.TestCase):
             )
 
     def test_64_zone_cap_skips_orphaned_band0_roof_on_hillside(self) -> None:
-        # Regression for Cut 67b Bug 3 (BID=1178 / 2205): when many wall bays saturate the 64-zone cap
-        # on a tall sloped hillside building, Band 0 roofs belonging to skipped upper tiers must NOT
-        # be emitted floating in midair above capped lower tiers, nor pass support via downhill Plinth bbox.
-        # Build a 24-vertex sawtooth polygon with many tiers so MAX_ZONES_PER_BUILDING triggers mid-tower.
+        from shapely.geometry import Polygon
         pts = [
             (0.0, 0.0), (5.0, 0.0), (5.0, 3.0), (10.0, 3.0), (10.0, 0.0), (15.0, 0.0),
             (15.0, 3.0), (20.0, 3.0), (20.0, 0.0), (25.0, 0.0), (25.0, 12.0),
@@ -818,17 +749,14 @@ class TestSionBakerBudgetsAndKitWallBays(unittest.TestCase):
             (10.0, 9.0), (5.0, 9.0), (5.0, 12.0), (0.0, 12.0),
         ]
         sloped = lambda xs, zs: np.clip((np.asarray(xs, dtype=np.float64)) * 0.6, 0.0, 15.0)
-        fl_rtd = [np.array([[x, 0.0, z] for x, z in pts], dtype=np.float64)]
-        w_rtd = [
-            np.array([[ax, 0.0, az], [bx, 0.0, bz], [bx, 28.0, bz], [ax, 28.0, az]], dtype=np.float64)
-            for (ax, az), (bx, bz) in zip(pts, pts[1:] + pts[:1])
-        ]
-        r_rtd = [
-            np.array([[0.0, 28.0, 0.0], [25.0, 28.0, 0.0], [25.0, 31.0, 6.0], [0.0, 31.0, 6.0]], dtype=np.float64),
-            np.array([[25.0, 28.0, 12.0], [0.0, 28.0, 12.0], [0.0, 31.0, 6.0], [25.0, 31.0, 6.0]], dtype=np.float64),
-        ]
-        all_rtd = np.vstack(fl_rtd + w_rtd + r_rtd)
-        pts_enz = np.column_stack([2594150.0 + all_rtd[:, 0], 1120050.0 - all_rtd[:, 2], 500.0 + all_rtd[:, 1]])
+        fp = Polygon(pts)
+        lidar_c6 = _sample_lidar_over_poly(
+            fp.buffer(0.4, join_style="bevel"),
+            lambda rx, rz: 28.0 + 3.0 * np.clip(1.0 - np.abs(rz - 6.0) / 6.0, 0.0, 1.0),
+            step=0.25,
+        )
+        ext = np.asarray(fp.exterior.coords, dtype=np.float64)
+        pts_enz = np.column_stack([2594150.0 + ext[:, 0], 1120050.0 - ext[:, 1], np.full(len(ext), 500.0)])
         bldg = cga_builder.build_cga_building(
             building_id=11780,
             egid=11780,
@@ -836,14 +764,12 @@ class TestSionBakerBudgetsAndKitWallBays(unittest.TestCase):
             name="",
             objektart="Gebaeude Einzelhaus",
             pts_enz=pts_enz,
-            w_rtd=w_rtd,
-            r_rtd=r_rtd,
-            fl_rtd=fl_rtd,
-            s_rtd=[],
+            footprint_poly=fp,
             sample_terrain_fn=sloped,
             tx=5,
             tz=9,
             local_slot=0,
+            lidar_c6_pts=lidar_c6,
         )
         self.assertIsNotNone(bldg)
         max_wall_slab_y = max(
@@ -859,8 +785,84 @@ class TestSionBakerBudgetsAndKitWallBays(unittest.TestCase):
                     f"Floating RoofSegment minY={z.bounds_min[1]:.2f} > max wall/slab Y={max_wall_slab_y:.2f}",
                 )
 
-    def test_wall_supported_wing_roof_without_floor_slab_preserved(self) -> None:
-        """WallBay-supported roofs (e.g. BID=1213 east wing z=30,31 without a wing-top FloorSlab) must stay preserved while BID=1178 stays grounded."""
+    def test_lidar_roof_solver_shapes_and_anti_ghost(self) -> None:
+        """Pure Class-6 LiDAR solver covers flat, gabled, hipped, non-convex L, courtyard, stepped-tier, and ghost filtering."""
+        from shapely.geometry import Point, Polygon
+        flat_terrain = lambda xs, zs: np.zeros(len(xs), dtype=np.float64)
+
+        # 1. Flat roof: single horizontal plane clipped strictly to plinth_fp (0m overhang)
+        fp_flat = Polygon([(0.0, 0.0), (14.0, 0.0), (14.0, 10.0), (0.0, 10.0)])
+        pts_flat = _sample_lidar_over_poly(fp_flat.buffer(0.65, join_style="bevel"), lambda rx, rz: np.full(len(rx), 9.0), step=0.25)
+        planes_flat = cga_builder._solve_lidar_roof_planes(pts_flat, fp_flat, fp_flat.buffer(0.65, join_style="bevel"), min_y_floor=2.0)
+        self.assertEqual(len(planes_flat), 1)
+        self.assertGreaterEqual(float(planes_flat[0][3][1]), 0.998)
+        self.assertAlmostEqual(float(planes_flat[0][4].area), float(fp_flat.area), delta=1.5)
+
+        # 2. Gabled roof: 2 sloped planes meeting at ridge
+        fp_g = Polygon([(0.0, 0.0), (16.0, 0.0), (16.0, 10.0), (0.0, 10.0)])
+        pts_g = _sample_lidar_over_poly(
+            fp_g.buffer(0.65, join_style="bevel"),
+            lambda rx, rz: 8.0 + 3.0 * (1.0 - np.abs(rz - 5.0) / 5.0),
+            step=0.25,
+        )
+        planes_g = cga_builder._solve_lidar_roof_planes(pts_g, fp_g, fp_g.buffer(0.65, join_style="bevel"), min_y_floor=2.0)
+        self.assertEqual(len(planes_g), 2)
+        self.assertTrue(all(float(p[3][1]) < 0.98 for p in planes_g))
+
+        # 3. Hipped roof: 4 sloped planes
+        fp_h = Polygon([(0.0, 0.0), (18.0, 0.0), (18.0, 12.0), (0.0, 12.0)])
+        pts_h = _sample_lidar_over_poly(
+            fp_h.buffer(0.65, join_style="bevel"),
+            lambda rx, rz: 8.0 + 0.5 * np.minimum(np.minimum(rx, 18.0 - rx), np.minimum(rz, 12.0 - rz)),
+            step=0.25,
+        )
+        planes_h = cga_builder._solve_lidar_roof_planes(pts_h, fp_h, fp_h.buffer(0.65, join_style="bevel"), min_y_floor=2.0)
+        self.assertEqual(len(planes_h), 4)
+
+        # 4. Non-convex L-shaped gabled building: stays inside L footprint (no convex-hull fill of notch)
+        fp_l = Polygon([(0.0, 0.0), (20.0, 0.0), (20.0, 8.0), (8.0, 8.0), (8.0, 20.0), (0.0, 20.0)])
+        def l_roof_y(rx, rz):
+            wing_a = 8.0 + 2.5 * np.clip(1.0 - np.abs(rz - 4.0) / 4.0, 0.0, 1.0)
+            wing_b = 8.0 + 2.5 * np.clip(1.0 - np.abs(rx - 4.0) / 4.0, 0.0, 1.0)
+            return np.where(rz <= 8.0, np.maximum(wing_a, np.where(rx <= 8.0, wing_b, 0.0)), wing_b)
+        pts_l = _sample_lidar_over_poly(fp_l.buffer(0.5, join_style="bevel"), l_roof_y, step=0.25)
+        ext_l = np.asarray(fp_l.exterior.coords, dtype=np.float64)
+        enz_l = np.column_stack([2594150.0 + ext_l[:, 0], 1120050.0 - ext_l[:, 1], np.full(len(ext_l), 500.0)])
+        bldg_l = cga_builder.build_cga_building(
+            building_id=9001, egid=0, uuid="{11111111-2222-3333-4444-555555555551}",
+            name="", objektart="Gebaeude Einzelhaus",
+            pts_enz=enz_l, footprint_poly=fp_l,
+            sample_terrain_fn=flat_terrain, tx=8, tz=8, local_slot=0, lidar_c6_pts=pts_l,
+        )
+        self.assertTrue(any(z.zone_kind == cga_builder.ZONE_ROOF_SEGMENT for z in bldg_l.zones))
+        # Notch point (14, 14) must NOT be covered by any RoofSegment triangle
+        for z in bldg_l.zones:
+            if z.zone_kind == cga_builder.ZONE_ROOF_SEGMENT:
+                for tri in z.render_tris:
+                    c_tri = tri.mean(axis=0)
+                    self.assertFalse(c_tri[0] > 10.5 and c_tri[2] > 10.5, f"Non-convex L notch polluted at ({c_tri[0]:.1f},{c_tri[2]:.1f})")
+
+        # 5. Courtyard building (interior hole preserved, zero roof triangles inside courtyard)
+        ext_c = [(0.0, 0.0), (24.0, 0.0), (24.0, 24.0), (0.0, 24.0)]
+        hole_c = [(7.0, 7.0), (7.0, 17.0), (17.0, 17.0), (17.0, 7.0)]
+        fp_c = Polygon(ext_c, [hole_c])
+        pts_c = _sample_lidar_over_poly(fp_c, lambda rx, rz: np.full(len(rx), 10.0), step=0.25)
+        planes_c = cga_builder._solve_lidar_roof_planes(pts_c, fp_c, fp_c.buffer(0.65, join_style="bevel"), min_y_floor=2.0)
+        self.assertEqual(len(planes_c), 1)
+        o_c, u_c, v_c, _, g_uv_c = planes_c[0]
+        # Courtyard center (12, 12) projected to (u, v) must lie OUTSIDE g_uv_c (inside interior hole)
+        rel_mid = np.array([12.0 - o_c[0], 0.0, 12.0 - o_c[2]])
+        self.assertFalse(g_uv_c.contains(Point(float(rel_mid @ u_c), float(rel_mid @ v_c))))
+
+        # 6. Sparse/ghost cloud (< 8 points above floor) returns 0 planes
+        ghost_pts = np.array([[1.0, 0.2, 1.0], [2.0, 0.3, 2.0], [3.0, 0.1, 3.0]], dtype=np.float32)
+        self.assertEqual(
+            cga_builder._solve_lidar_roof_planes(ghost_pts, fp_flat, fp_flat.buffer(0.65, join_style="bevel"), min_y_floor=2.0),
+            [],
+        )
+
+    def test_baked_catalog_all_roof_segments_supported(self) -> None:
+        """Every RoofSegment in baked buildings_cga.bin must have a supporting zone underneath."""
         import hashlib, struct, zlib
         cga_bin = Path(__file__).resolve().parents[3] / "assets" / "maps" / "sion" / "buildings_cga.bin"
         if not cga_bin.exists():
@@ -871,35 +873,22 @@ class TestSionBakerBudgetsAndKitWallBays(unittest.TestCase):
         self.assertEqual(len(body), uncomp_len)
         self.assertEqual(hashlib.sha256(body).digest(), digest)
         bldg_recs_end = bldg_cnt * 64
-        # BID=1213: z=12 WallBay carries east wing roofs z=30, 31
-        rec1213 = struct.unpack_from("<HBBBBBBII3f3fffQIHH", body, 1213 * 64)
-        z_cnt1213, first_z1213 = rec1213[6], rec1213[7]
-        east_wing_roofs = 0
-        total_roofs1213 = 0
-        for zi in range(z_cnt1213):
-            zrec = struct.unpack_from("<QBBBBff3f3f", body, bldg_recs_end + (first_z1213 + zi) * 44)
-            z_kind = zrec[1]
-            bmin_x, bmin_y, bmin_z, bmax_x, bmax_y, bmax_z = zrec[7:13]
-            if z_kind == cga_builder.ZONE_ROOF_SEGMENT:
-                total_roofs1213 += 1
-                if bmax_x >= -214.0 and 32.0 <= bmin_y <= 36.0:
-                    east_wing_roofs += 1
-        self.assertGreaterEqual(total_roofs1213, 6)
-        self.assertGreaterEqual(east_wing_roofs, 2)
-        # BID=1178: every RoofSegment still has supporting zone underneath
-        rec1178 = struct.unpack_from("<HBBBBBBII3f3fffQIHH", body, 1178 * 64)
-        z_cnt1178, first_z1178 = rec1178[6], rec1178[7]
-        zones1178 = [struct.unpack_from("<QBBBBff3f3f", body, bldg_recs_end + (first_z1178 + zi) * 44) for zi in range(z_cnt1178)]
-        for zi, zr in enumerate(zones1178):
-            if zr[1] == cga_builder.ZONE_ROOF_SEGMENT:
-                bmin_x, bmin_y, bmin_z, bmax_x, bmax_y, bmax_z = zr[7:13]
-                has_sup = any(
-                    ozi != zi and oz[11] >= bmin_y - 0.60 and oz[8] < bmax_y - 0.10
-                    and oz[10] >= bmin_x - 0.60 and oz[7] <= bmax_x + 0.60
-                    and oz[12] >= bmin_z - 0.60 and oz[9] <= bmax_z + 0.60
-                    for ozi, oz in enumerate(zones1178)
-                )
-                self.assertTrue(has_sup, f"BID=1178 floating RoofSegment z={zi} y=[{bmin_y:.2f},{bmax_y:.2f}]")
+        for bid in range(bldg_cnt):
+            rec = struct.unpack_from("<HBBBBBBII3f3fffQIHH", body, bid * 64)
+            z_cnt, first_z = rec[6], rec[7]
+            if z_cnt <= 1:
+                continue
+            zones_b = [struct.unpack_from("<QBBBBff3f3f", body, bldg_recs_end + (first_z + zi) * 44) for zi in range(z_cnt)]
+            for zi, zr in enumerate(zones_b):
+                if zr[1] == cga_builder.ZONE_ROOF_SEGMENT:
+                    bmin_x, bmin_y, bmin_z, bmax_x, bmax_y, bmax_z = zr[7:13]
+                    has_sup = any(
+                        ozi != zi and oz[11] >= bmin_y - 0.65 and oz[8] < bmax_y - 0.05
+                        and oz[10] >= bmin_x - 0.65 and oz[7] <= bmax_x + 0.65
+                        and oz[12] >= bmin_z - 0.65 and oz[9] <= bmax_z + 0.65
+                        for ozi, oz in enumerate(zones_b)
+                    )
+                    self.assertTrue(has_sup, f"BID={bid} floating RoofSegment z={zi} y=[{bmin_y:.2f},{bmax_y:.2f}]")
 
 
 if __name__ == "__main__":

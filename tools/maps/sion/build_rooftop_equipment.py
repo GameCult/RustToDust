@@ -1056,7 +1056,17 @@ if '--place-only' in sys.argv:
 
     SION_DIR = os.path.join(WT, "assets", "maps", "sion")
     OUT_PACK_DIR = os.path.join(WT, "assets", "kits", "sion", "props", "rooftop_equipment")
-    SKIP_BIDS = {103}  # Multi-level roof: lower tier occluded (Soul W7-A).
+    SKIP_UUIDS = {"{0C6DD67E-D1D5-4F29-A02C-99162613CA16}"}  # Multi-level roof: lower tier occluded (Soul W7-A).
+    SKIP_BIDS = set()
+    _manifest_path = os.path.join(SION_DIR, "buildings_manifest.json")
+    if os.path.isfile(_manifest_path):
+        with open(_manifest_path, "r", encoding="utf-8") as _mf:
+            _mdoc = json.load(_mf)
+        for _idx, _mb in enumerate(_mdoc.get("buildings", [])):
+            _mu = str(_mb.get("uuid", "")).upper()
+            _mc = _mb.get("center", [0.0, 0.0, 0.0])
+            if _mu in SKIP_UUIDS or (-695.0 <= _mc[0] <= -575.0 and 866.0 <= _mc[2] <= 972.0):
+                SKIP_BIDS.add(int(_mb.get("buildingId", _idx)))
     MIN_STAGE_HVAC_CLEAR_M = 5.00  # Clearance from SionTileMeshStaging.StageRoofAccessories.
 
     MICRO_NAMES = ["OldTown", "Clavau", "Vissigen", "Ronquoz", "Suburban", "Fortress", "Civic", "ModernCommercial"]

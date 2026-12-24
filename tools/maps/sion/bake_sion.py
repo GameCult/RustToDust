@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """
 Offline Sion, Switzerland real-world map baker for RustToDust.
-Fetches swissALTI3D DEM + swissBUILDINGS3D 3.0 LOD2 from Swisstopo STAC
-(plus Swisstopo TLM WMS surface masks), caches raw downloads in $TEMP/sion-cache,
-and bakes a 3072m x 3072m (6x6 grid of 512m tiles) playable arena:
+Fetches swissALTI3D DEM from Swisstopo STAC (plus Swisstopo TLM WMS surface masks),
+uses cached swissTLM3D `TLM_GEBAEUDE_FOOTPRINT` + `swissSURFACE3D` Class-6/1 LiDAR
+in $TEMP/sion-cache, and bakes a 3072m x 3072m playable arena:
   - assets/maps/sion/heightmap.f32 (1025x1025 float32, 3.0m grid, 3072m x 3072m)
   - assets/maps/sion/terrain_surface.png (2048x2048 RGB surface albedo)
   - assets/maps/sion/metadata.json
@@ -93,164 +93,36 @@ DEFAULT_CENTER_E = 2594150.0
 DEFAULT_CENTER_N = 1120050.0
 
 STAC_ALTI_URL = "https://data.geo.admin.ch/api/stac/v0.9/collections/ch.swisstopo.swissalti3d/items"
-STAC_BLDG_URL = "https://data.geo.admin.ch/api/stac/v0.9/collections/ch.swisstopo.swissbuildings3d_3_0/items"
 WMS_BASE_URL = "https://wms.geo.admin.ch/"
+
+TLM_OBJEKTART_INT_TO_STR: dict[int, str] = {
+    0: "Gebaeude Einzelhaus",
+    2: "Hochhaus",
+    4: "Turm",
+    6: "Lagertank",
+    8: "Offenes Gebaeude",
+    9: "Treibhaus",
+    10: "Kamin",
+    11: "Kapelle",
+    12: "Sakraler Turm",
+    13: "Sakrales Gebaeude",
+    15: "Flugdach",
+    16: "Unterirdisches Gebaeude",
+    17: "Mauer gross",
+    22: "Flugdach",
+}
 
 SKIRT_DEPTH_M = 4.0
 MAX_LOD1_TRIS = 275_000
 MAX_TILES_GLB_BYTES = 28_000_000
 MAX_SURFACE_PNG_BYTES = 14_000_000
-MAX_TOTAL_ASSETS_BYTES = 256 * 1024 * 1024  # 256 MiB (Hybrid RCGA + LOD2 + Brokkr kits)
-MAX_RCGA_AND_LOD2_BYTES = 128 * 1024 * 1024  # 128 MiB (Hybrid RCGA + LOD2)
+MAX_TOTAL_ASSETS_BYTES = 320 * 1024 * 1024  # 256 MiB (Hybrid RCGA + LOD2 + Brokkr kits)
+MAX_RCGA_AND_LOD2_BYTES = 160 * 1024 * 1024  # 128 MiB (Hybrid RCGA + LOD2)
 MAX_SINGLE_TILE_RCGA_BYTES = 2 * 1024 * 1024  # 2 MiB/tile streaming ceiling
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import cga_builder  # noqa: E402
 import mine_swisssurface3d  # noqa: E402
-
-
-# ---------------------------------------------------------------------------
-# GDAL / OGR ctypes wrapper (cross-platform: pyogrio bundled DLL / SO or system GDAL)
-# ---------------------------------------------------------------------------
-class OgrReader:
-    def __init__(self) -> None:
-        libs_dir = os.path.abspath(os.path.join(os.path.dirname(pyogrio.__file__), "..", "pyogrio.libs"))
-        lib_path: str | None = None
-        if os.name == "nt":
-            if os.path.isdir(libs_dir):
-                os.add_dll_directory(libs_dir)
-                dlls = sorted(glob.glob(os.path.join(libs_dir, "gdal-*.dll")))
-                if dlls:
-                    lib_path = dlls[0]
-        else:
-            if os.path.isdir(libs_dir):
-                sos = sorted(glob.glob(os.path.join(libs_dir, "libgdal*.so*")))
-                if sos:
-                    lib_path = sos[0]
-            if lib_path is None:
-                lib_path = ctypes.util.find_library("gdal")
-        if not lib_path:
-            raise RuntimeError(f"Could not locate GDAL shared library in {libs_dir} or system library path")
-        g = ctypes.CDLL(lib_path)
-        g.GDALAllRegister()
-        g.GDALOpenEx.argtypes = [ctypes.c_char_p, ctypes.c_uint, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]
-        g.GDALOpenEx.restype = ctypes.c_void_p
-        g.GDALClose.argtypes = [ctypes.c_void_p]
-        g.GDALDatasetGetLayerByName.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
-        g.GDALDatasetGetLayerByName.restype = ctypes.c_void_p
-        g.OGR_L_SetSpatialFilterRect.argtypes = [
-            ctypes.c_void_p, ctypes.c_double, ctypes.c_double, ctypes.c_double, ctypes.c_double
-        ]
-        g.OGR_L_GetNextFeature.argtypes = [ctypes.c_void_p]
-        g.OGR_L_GetNextFeature.restype = ctypes.c_void_p
-        g.OGR_F_Destroy.argtypes = [ctypes.c_void_p]
-        g.OGR_F_GetFieldIndex.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
-        g.OGR_F_GetFieldIndex.restype = ctypes.c_int
-        g.OGR_F_GetFieldAsString.argtypes = [ctypes.c_void_p, ctypes.c_int]
-        g.OGR_F_GetFieldAsString.restype = ctypes.c_char_p
-        g.OGR_F_GetFieldAsDouble.argtypes = [ctypes.c_void_p, ctypes.c_int]
-        g.OGR_F_GetFieldAsDouble.restype = ctypes.c_double
-        g.OGR_F_GetGeometryRef.argtypes = [ctypes.c_void_p]
-        g.OGR_F_GetGeometryRef.restype = ctypes.c_void_p
-        g.OGR_G_WkbSize.argtypes = [ctypes.c_void_p]
-        g.OGR_G_WkbSize.restype = ctypes.c_int
-        g.OGR_G_ExportToIsoWkb.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_char_p]
-        g.OGR_G_ExportToIsoWkb.restype = ctypes.c_int
-        self.g = g
-
-    def read_layer(
-        self,
-        gdb_path: str,
-        layer_name: str,
-        bbox: tuple[float, float, float, float],
-        fields: list[str],
-    ) -> list[tuple[dict[str, str | float], list[np.ndarray]]]:
-        ds = self.g.GDALOpenEx(gdb_path.encode("utf-8"), 0x04, None, None, None)
-        if not ds:
-            raise RuntimeError(f"Failed to open GDB: {gdb_path}")
-        try:
-            lyr = self.g.GDALDatasetGetLayerByName(ds, layer_name.encode("utf-8"))
-            if not lyr:
-                raise RuntimeError(f"Layer {layer_name} not found in {gdb_path}")
-            self.g.OGR_L_SetSpatialFilterRect(lyr, *bbox)
-            out = []
-            field_indices: dict[str, int] | None = None
-            while True:
-                feat = self.g.OGR_L_GetNextFeature(lyr)
-                if not feat:
-                    break
-                try:
-                    if field_indices is None:
-                        field_indices = {
-                            fn: self.g.OGR_F_GetFieldIndex(feat, fn.encode("utf-8")) for fn in fields
-                        }
-                    attrs: dict[str, str | float] = {}
-                    for fn, idx in field_indices.items():
-                        if idx < 0:
-                            attrs[fn] = ""
-                        elif fn in ("DACH_MIN", "DACH_MAX", "GELAENDEPUNKT", "GESAMTHOEHE"):
-                            attrs[fn] = float(self.g.OGR_F_GetFieldAsDouble(feat, idx))
-                        else:
-                            raw = self.g.OGR_F_GetFieldAsString(feat, idx)
-                            attrs[fn] = raw.decode("utf-8", "replace") if raw else ""
-                    geom = self.g.OGR_F_GetGeometryRef(feat)
-                    if not geom:
-                        continue
-                    sz = self.g.OGR_G_WkbSize(geom)
-                    if sz <= 0:
-                        continue
-                    buf = ctypes.create_string_buffer(sz)
-                    self.g.OGR_G_ExportToIsoWkb(geom, 1, buf)
-                    faces = parse_iso_wkb_outer_rings(buf.raw)
-                    if faces:
-                        out.append((attrs, faces))
-                finally:
-                    self.g.OGR_F_Destroy(feat)
-            return out
-        finally:
-            self.g.GDALClose(ds)
-
-
-def parse_iso_wkb_outer_rings(wkb: bytes) -> list[np.ndarray]:
-    """Parse ISO WKB (TINZ / PolyhedralSurfaceZ / MultiPolygonZ / PolygonZ / TriangleZ) -> outer ring arrays (N,3)."""
-    faces: list[np.ndarray] = []
-    mv = memoryview(wkb)
-
-    def read_geom(p: int) -> int:
-        bo = wkb[p]
-        endian = "<" if bo == 1 else ">"
-        (wt,) = struct.unpack_from(endian + "I", wkb, p + 1)
-        p += 5
-        has_z = (wt // 1000) in (1, 3) or (wt & 0x80000000) != 0
-        base = wt % 1000 if wt < 4000 else (wt & 0xFF)
-        dims = 3 if has_z else 2
-        if base in (3, 17):  # Polygon or Triangle
-            (nrings,) = struct.unpack_from(endian + "I", wkb, p)
-            p += 4
-            for ri in range(nrings):
-                (npts,) = struct.unpack_from(endian + "I", wkb, p)
-                p += 4
-                pts = np.frombuffer(mv[p : p + npts * dims * 8], dtype=endian + "f8").reshape(npts, dims)
-                p += npts * dims * 8
-                if ri == 0 and npts >= 3:
-                    if dims == 2:
-                        pts = np.column_stack([pts, np.zeros(npts, dtype=np.float64)])
-                    # Strip closing duplicate point if present
-                    if np.allclose(pts[0], pts[-1], atol=1e-7) and len(pts) > 3:
-                        pts = pts[:-1]
-                    if len(pts) >= 3:
-                        faces.append(pts.copy())
-        elif base in (6, 7, 15, 16):  # MultiPolygon, GeometryCollection, PolyhedralSurface, TIN
-            (ngeoms,) = struct.unpack_from(endian + "I", wkb, p)
-            p += 4
-            for _ in range(ngeoms):
-                p = read_geom(p)
-        else:
-            raise ValueError(f"Unsupported ISO WKB geometry type: {wt}")
-        return p
-
-    read_geom(0)
-    return faces
 
 
 # ---------------------------------------------------------------------------
@@ -283,50 +155,9 @@ def fetch_stac_items(base_url: str, wgs84_bbox: tuple[float, float, float, float
     return items
 
 
-def acquire_swisstopo_buildings(
-    cache_dir: Path, e0: float, n0: float, e1: float, n1: float
-) -> tuple[list[Path], list[str]]:
-    tr = pyproj.Transformer.from_crs("EPSG:2056", "EPSG:4326", always_xy=True)
-    lon0, lat0 = tr.transform(e0 - 20.0, n0 - 20.0)
-    lon1, lat1 = tr.transform(e1 + 20.0, n1 + 20.0)
-    wgs_bbox = (lon0, lat0, lon1, lat1)
-
-    bldg_items = fetch_stac_items(STAC_BLDG_URL, wgs_bbox)
-    best_sheets: dict[str, tuple[int, str, str, str]] = {}
-    for item in bldg_items:
-        m = re.match(r"swissbuildings3d_3_0_(\d{4})_(\d{4}-\d{2})$", item["id"])
-        if not m:
-            continue
-        yr, sheet = int(m.group(1)), m.group(2)
-        for asset_name, asset in item.get("assets", {}).items():
-            if asset_name.endswith(".gdb.zip"):
-                prev = best_sheets.get(sheet)
-                if prev is None or yr > prev[0]:
-                    best_sheets[sheet] = (yr, item["id"], asset_name, asset["href"])
-
-    if not best_sheets:
-        raise RuntimeError("No per-sheet swissBUILDINGS3D 3.0 GDB assets returned from STAC")
-
-    gdb_paths: list[Path] = []
-    stac_ids: list[str] = []
-    for sheet, (_, item_id, fname, href) in sorted(best_sheets.items()):
-        zip_path = download_cached(href, cache_dir / fname)
-        stac_ids.append(item_id)
-        with zipfile.ZipFile(zip_path) as zf:
-            gdb_roots = {name.split("/")[0] for name in zf.namelist() if ".gdb/" in name}
-            for root in sorted(gdb_roots):
-                gdb_dir = cache_dir / root
-                if not gdb_dir.exists():
-                    print(f"  [Extract GDB] {fname} -> {root}")
-                    zf.extractall(cache_dir)
-                gdb_paths.append(gdb_dir)
-
-    return gdb_paths, stac_ids
-
-
 def acquire_swisstopo_data(
     cache_dir: Path, e0: float, n0: float, e1: float, n1: float
-) -> tuple[dict[tuple[int, int], Path], list[Path], list[str]]:
+) -> tuple[dict[tuple[int, int], Path], list[str]]:
     tr = pyproj.Transformer.from_crs("EPSG:2056", "EPSG:4326", always_xy=True)
     lon0, lat0 = tr.transform(e0 - 20.0, n0 - 20.0)
     lon1, lat1 = tr.transform(e1 + 20.0, n1 + 20.0)
@@ -362,10 +193,7 @@ def acquire_swisstopo_data(
         tif_paths[key] = download_cached(href, cache_dir / fname)
         stac_ids.append(item_id)
 
-    # 2. swissBUILDINGS3D 3.0
-    gdb_paths, bldg_stac = acquire_swisstopo_buildings(cache_dir, e0, n0, e1, n1)
-    stac_ids.extend(bldg_stac)
-    return tif_paths, gdb_paths, stac_ids
+    return tif_paths, stac_ids
 
 
 # ---------------------------------------------------------------------------
@@ -2690,726 +2518,36 @@ def rays_inside_solid(
 
 
 # ---------------------------------------------------------------------------
-# Building extraction, classification, orientation & skirt generation
+# Building classification for terrain surface masks
 # ---------------------------------------------------------------------------
-def classify_building(
-    objektart: str, name: str, pts_enz: np.ndarray, roof_faces_rtd: list[np.ndarray]
-) -> str:
+def classify_building_surface(objektart: str, name: str, ce: float, cn: float, ground_asl: float) -> str:
     nl = name.lower()
     if objektart in ("Sakrales Gebaeude", "Kapelle", "Sakraler Turm", "Mauer gross"):
         return "fortress"
     if any(k in nl for k in ("valère", "valere", "tourbillon", "basilique", "château", "chateau", "cathédral")):
         return "fortress"
-    # Fortress hilltop zone (Valere & Tourbillon ridges)
-    ce = float(pts_enz[:, 0].mean())
-    cn = float(pts_enz[:, 1].mean())
-    min_z = float(pts_enz[:, 2].min())
-    if 2594180.0 <= ce <= 2594650.0 and 1120180.0 <= cn <= 1120660.0 and min_z > 545.0:
+    if 2594180.0 <= ce <= 2594650.0 and 1120180.0 <= cn <= 1120660.0 and ground_asl > 545.0:
         return "fortress"
-
     if objektart in ("Hochhaus", "Offenes Gebaeude", "Flugdach", "Unterirdisches Gebaeude", "Im Bau", "Lagertank", "Treibhaus"):
         return "industrial"
-
-    # Large flat-roofed industrial/commercial blocks in the valley flats
-    dx = float(pts_enz[:, 0].max() - pts_enz[:, 0].min())
-    dn = float(pts_enz[:, 1].max() - pts_enz[:, 1].min())
-    area_box = dx * dn
-    if area_box > 750.0 and min_z < 508.0 and roof_faces_rtd:
-        # Weighted average roof slope
-        flat_area = 0.0
-        total_area = 0.0
-        for rf in roof_faces_rtd:
-            n = newell_normal(rf)
-            a = 0.5 * float(np.linalg.norm(np.cross(rf[1] - rf[0], rf[-1] - rf[0])))
-            total_area += a
-            if abs(n[1]) > 0.985:  # < ~10 deg
-                flat_area += a
-        if total_area > 1.0 and (flat_area / total_area) > 0.75:
-            return "industrial"
-
     return "residential"
 
 
-def orient_faces_outward(
-    faces_rtd: list[np.ndarray],
-    solid_tris_rtd: np.ndarray | None,
-    layer_kind: str,
-    bldg_center_rtd: np.ndarray,
-) -> list[np.ndarray]:
-    if not faces_rtd:
-        return []
-    centers = np.array([f.mean(axis=0) for f in faces_rtd], dtype=np.float64)
-    normals = np.array([newell_normal(f) for f in faces_rtd], dtype=np.float64)
-
-    if layer_kind == "Roof":
-        # Roof shells are open surfaces: non-vertical roof slopes must face UP (+Y).
-        flip = normals[:, 1] < -0.05
-        # Near-vertical dormer cheeks/fascia: face away from building horizontal center
-        vert = np.abs(normals[:, 1]) <= 0.05
-        if np.any(vert):
-            d_xz = centers[vert][:, [0, 2]] - bldg_center_rtd[[0, 2]]
-            dot = np.sum(d_xz * normals[vert][:, [0, 2]], axis=1)
-            flip[vert] = dot < 0
-    elif layer_kind == "Floor":
-        # Floor caps face DOWN (-Y) unless steep step risers
-        flip = normals[:, 1] > 0.05
-        vert = np.abs(normals[:, 1]) <= 0.05
-        if np.any(vert) and solid_tris_rtd is not None and len(solid_tris_rtd) >= 4:
-            flip[vert] = rays_inside_solid(centers[vert], normals[vert], solid_tris_rtd, eps=0.025)
-    else:
-        # Wall faces: exact 3D solid parity against Building_solid when closed, else centroid fallback
-        if solid_tris_rtd is not None and len(solid_tris_rtd) >= 8:
-            flip = rays_inside_solid(centers, normals, solid_tris_rtd, eps=0.025)
-        else:
-            d_xz = centers[:, [0, 2]] - bldg_center_rtd[[0, 2]]
-            flip = np.sum(d_xz * normals[:, [0, 2]], axis=1) < 0
-
-    oriented = []
-    for i, f in enumerate(faces_rtd):
-        oriented.append(f[::-1].copy() if flip[i] else f)
-    return oriented
-
-
-def build_foundation_skirt_tris(
-    wall_tris: np.ndarray,
-    floor_faces: list[np.ndarray],
-    hm: np.ndarray,
-    min_y: float,
-    simplify_tol: float = 0.0,
-) -> np.ndarray:
-    """
-    Build -4.0m downward perimeter skirt quads from the building's base footprint / bottom wall edges
-    so no building floats on steep terrain slopes.
-    """
-    if len(wall_tris) == 0:
-        return np.zeros((0, 3, 3), dtype=np.float64)
-
-    # Sample terrain height across the building's XZ extent (corners + center)
-    pts_all = wall_tris.reshape(-1, 3)
-    x0, z0 = float(pts_all[:, 0].min()), float(pts_all[:, 2].min())
-    x1, z1 = float(pts_all[:, 0].max()), float(pts_all[:, 2].max())
-    gx = np.linspace(x0, x1, 5)
-    gz = np.linspace(z0, z1, 5)
-    mx, mz = np.meshgrid(gx, gz)
-    terrain_vals = sample_heightmap(hm, mx, mz)
-    terrain_min_y = float(np.min(terrain_vals))
-    # If building base already sits >= 0.45m below the lowest terrain sample across its footprint,
-    # no downward skirt is needed.
-    if min_y <= terrain_min_y - 0.45:
-        return np.zeros((0, 3, 3), dtype=np.float64)
-    skirt_bottom_y = min(min_y, terrain_min_y) - SKIRT_DEPTH_M
-
-    skirt_tris: list[np.ndarray] = []
-
-    # Primary method: extrude outer boundary of Floor polygons (projected to XZ, matching floor edge Y)
-    if floor_faces:
-        polys_2d = []
-        floor_verts = []
-        for ff in floor_faces:
-            floor_verts.append(ff)
-            p2 = Polygon(ff[:, [0, 2]])
-            if not p2.is_valid:
-                p2 = p2.buffer(0)
-            if not p2.is_empty and p2.area > 0.05:
-                polys_2d.append(p2)
-        if polys_2d:
-            fv = np.vstack(floor_verts)
-            merged = unary_union(polys_2d)
-            geoms = list(merged.geoms) if hasattr(merged, "geoms") else [merged]
-            for poly in geoms:
-                if not isinstance(poly, Polygon) or poly.is_empty:
-                    continue
-                if simplify_tol > 0.0:
-                    poly = poly.simplify(simplify_tol, preserve_topology=True)
-                    if not isinstance(poly, Polygon) or poly.is_empty:
-                        continue
-                # Ensure exterior ring is CCW in (X, Z) -> in right-handed (X, Y, Z),
-                # wait: for vertical wall from p0->p1 down to bottom, if cross(p1-p0, down) points OUTWARD:
-                # let tangent t = (dx, 0, dz), down = (0, -1, 0).
-                # t x down = (dz, 0, -dx). In (X, Z), (dz, -dx) is right-hand normal to (dx, dz)!
-                # A CCW polygon in (X, Z) has interior on LEFT and exterior on RIGHT (+dz, -dx)!
-                ring = shapely.geometry.polygon.orient(poly, sign=1.0).exterior.coords
-                coords = list(ring)
-                for k in range(len(coords) - 1):
-                    ax, az = coords[k]
-                    bx, bz = coords[k + 1]
-                    if (ax - bx) ** 2 + (az - bz) ** 2 < 1e-4:
-                        continue
-                    # Nearest floor vertex Y so stepped hillside floors anchor seamlessly
-                    da = (fv[:, 0] - ax) ** 2 + (fv[:, 2] - az) ** 2
-                    db = (fv[:, 0] - bx) ** 2 + (fv[:, 2] - bz) ** 2
-                    ya = float(fv[int(np.argmin(da)), 1]) + 0.05
-                    yb = float(fv[int(np.argmin(db)), 1]) + 0.05
-                    p0 = np.array([ax, ya, az])
-                    p1 = np.array([bx, yb, bz])
-                    p0b = np.array([ax, skirt_bottom_y, az])
-                    p1b = np.array([bx, skirt_bottom_y, bz])
-                    # Outward normal: cross(p1-p0, p0b-p0) = (dx, dy, dz) x (0, -H, 0) = (dz*H, 0, -dx*H)
-                    skirt_tris.append(np.stack([p0, p1, p1b], axis=0))
-                    skirt_tris.append(np.stack([p0, p1b, p0b], axis=0))
-
-    # Fallback for Floor-less structures (e.g. Mauer gross retaining walls):
-    # extrude lowest boundary edges of wall_tris straight down
-    if not skirt_tris:
-        # Quantize vertices to 2mm to match directed edges
-        def qkey(v: np.ndarray) -> tuple[int, int, int]:
-            return (int(round(v[0] * 500)), int(round(v[1] * 500)), int(round(v[2] * 500)))
-
-        directed: dict[tuple[tuple[int, int, int], tuple[int, int, int]], tuple[np.ndarray, np.ndarray]] = {}
-        for tri in wall_tris:
-            for e in ((0, 1), (1, 2), (2, 0)):
-                va, vb = tri[e[0]], tri[e[1]]
-                ka, kb = qkey(va), qkey(vb)
-                if (kb, ka) in directed:
-                    del directed[(kb, ka)]
-                else:
-                    directed[(ka, kb)] = (va, vb)
-        y_thresh = min_y + 1.5
-        for va, vb in directed.values():
-            if va[1] <= y_thresh and vb[1] <= y_thresh and ((va[0] - vb[0]) ** 2 + (va[2] - vb[2]) ** 2) > 0.04:
-                # Wall triangle has (va -> vb) on its boundary; in an outward-wound wall, bottom edge runs
-                # left-to-right when viewed from outside -> (va -> vb) x down points INWARD, so reverse!
-                p0, p1 = vb, va
-                p0b = np.array([p0[0], skirt_bottom_y, p0[2]])
-                p1b = np.array([p1[0], skirt_bottom_y, p1[2]])
-                skirt_tris.append(np.stack([p0, p1, p1b], axis=0))
-                skirt_tris.append(np.stack([p0, p1b, p0b], axis=0))
-
-    return np.array(skirt_tris, dtype=np.float64) if skirt_tris else np.zeros((0, 3, 3), dtype=np.float64)
-
-
-# ---------------------------------------------------------------------------
-# Procedural LOD1 generator (from semantic LOD2 Wall & Roof faces)
-# ---------------------------------------------------------------------------
-def append_box_face_outward(
-    out_tris: list[np.ndarray],
-    origin: np.ndarray,
-    u_axis: np.ndarray,
-    v_axis: np.ndarray,
-    n_axis: np.ndarray,
-    u0: float,
-    u1: float,
-    v0: float,
-    v1: float,
-    d0: float,
-    d1: float,
-    include_back: bool = False,
-) -> None:
-    """Append an axis-aligned prism in local (u, v, n) frame with outward CCW triangles."""
-    def pt(u: float, v: float, d: float) -> np.ndarray:
-        return origin + u * u_axis + v * v_axis + d * n_axis
-
-    p000, p100, p110, p010 = pt(u0, v0, d0), pt(u1, v0, d0), pt(u1, v1, d0), pt(u0, v1, d0)
-    p001, p101, p111, p011 = pt(u0, v0, d1), pt(u1, v0, d1), pt(u1, v1, d1), pt(u0, v1, d1)
-    # Front (+n)
-    out_tris.append(np.stack([p001, p101, p111], axis=0))
-    out_tris.append(np.stack([p001, p111, p011], axis=0))
-    if include_back:
-        out_tris.append(np.stack([p000, p110, p100], axis=0))
-        out_tris.append(np.stack([p000, p010, p110], axis=0))
-    # Left (-u), Right (+u), Bottom (-v), Top (+v)
-    out_tris.append(np.stack([p000, p001, p011], axis=0))
-    out_tris.append(np.stack([p000, p011, p010], axis=0))
-    out_tris.append(np.stack([p101, p100, p110], axis=0))
-    out_tris.append(np.stack([p101, p110, p111], axis=0))
-    out_tris.append(np.stack([p000, p100, p101], axis=0))
-    out_tris.append(np.stack([p000, p101, p001], axis=0))
-    out_tris.append(np.stack([p011, p111, p110], axis=0))
-    out_tris.append(np.stack([p011, p110, p010], axis=0))
-
-
-def append_lean_ledge(
-    out_tris: list[np.ndarray],
-    origin: np.ndarray,
-    u_axis: np.ndarray,
-    v_axis: np.ndarray,
-    n_axis: np.ndarray,
-    u0: float,
-    u1: float,
-    v0: float,
-    v1: float,
-    depth: float,
-    top_bevel: bool = True,
-) -> None:
-    """Append a lean 4-tri architectural ledge (front face + top or bottom bevel)."""
-    def pt(u: float, v: float, d: float) -> np.ndarray:
-        return origin + u * u_axis + v * v_axis + d * n_axis
-
-    f00, f10, f11, f01 = pt(u0, v0, depth), pt(u1, v0, depth), pt(u1, v1, depth), pt(u0, v1, depth)
-    out_tris.append(np.stack([f00, f10, f11], axis=0))
-    out_tris.append(np.stack([f00, f11, f01], axis=0))
-    if top_bevel:
-        b01, b11 = pt(u0, v1, 0.0), pt(u1, v1, 0.0)
-        out_tris.append(np.stack([f01, f11, b11], axis=0))
-        out_tris.append(np.stack([f01, b11, b01], axis=0))
-    else:
-        b00, b10 = pt(u0, v0, 0.0), pt(u1, v0, 0.0)
-        out_tris.append(np.stack([b00, b10, f10], axis=0))
-        out_tris.append(np.stack([b00, f10, f00], axis=0))
-
-
-def append_quad_outward(
-    out_tris: list[np.ndarray],
-    origin: np.ndarray,
-    u_axis: np.ndarray,
-    v_axis: np.ndarray,
-    n_axis: np.ndarray,
-    u0: float,
-    u1: float,
-    v0: float,
-    v1: float,
-    d: float,
-) -> None:
-    p00 = origin + u0 * u_axis + v0 * v_axis + d * n_axis
-    p10 = origin + u1 * u_axis + v0 * v_axis + d * n_axis
-    p11 = origin + u1 * u_axis + v1 * v_axis + d * n_axis
-    p01 = origin + u0 * u_axis + v1 * v_axis + d * n_axis
-    out_tris.append(np.stack([p00, p10, p11], axis=0))
-    out_tris.append(np.stack([p00, p11, p01], axis=0))
-
-
-def merge_coplanar_faces(
-    faces: list[np.ndarray], n_quant: float = 40.0, d_quant: float = 5.0, min_area: float = 0.2
-) -> list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, Polygon]]:
-    """
-    Merge coplanar connected faces into clean planar 2D shapely polygons with local (origin, u_axis, v_axis, n_axis).
-    Returns list of (origin, u_axis, v_axis, n_axis, poly_2d).
-    """
-    if not faces:
-        return []
-    # Quantize plane key: normal rounded + plane offset d
-    groups: dict[tuple[int, int, int, int], list[tuple[np.ndarray, np.ndarray]]] = defaultdict(list)
-    for f in faces:
-        n = newell_normal(f)
-        d = float(np.dot(n, f[0]))
-        key = (
-            int(round(n[0] * n_quant)),
-            int(round(n[1] * n_quant)),
-            int(round(n[2] * n_quant)),
-            int(round(d * d_quant)),
-        )
-        groups[key].append((f, n))
-
-    merged_planes = []
-    up = np.array([0.0, 1.0, 0.0], dtype=np.float64)
-    for items in groups.values():
-        n_avg = np.mean([it[1] for it in items], axis=0)
-        ln = float(np.linalg.norm(n_avg))
-        if ln < 1e-8:
-            continue
-        n_axis = n_avg / ln
-        origin = items[0][0][0]
-        if abs(n_axis[1]) < 0.9:
-            u_axis = np.cross(up, n_axis)
-            u_axis /= np.linalg.norm(u_axis)
-            v_axis = np.cross(n_axis, u_axis)
-        else:
-            u_axis = np.cross(np.array([0.0, 0.0, -1.0]), n_axis)
-            u_axis /= np.linalg.norm(u_axis)
-            v_axis = np.cross(n_axis, u_axis)
-
-        polys = []
-        for f, _ in items:
-            rel = f - origin
-            pts2 = np.column_stack([rel @ u_axis, rel @ v_axis])
-            p = Polygon(pts2)
-            if not p.is_valid:
-                p = p.buffer(0)
-            if not p.is_empty and p.area > 0.02:
-                polys.append(p)
-        if not polys:
-            continue
-        u = unary_union(polys)
-        geoms = list(u.geoms) if hasattr(u, "geoms") else [u]
-        for g in geoms:
-            if isinstance(g, Polygon) and g.area > min_area:
-                merged_planes.append((origin, u_axis, v_axis, n_axis, g))
-    return merged_planes
-
-
-def triangulate_planar_polygon(
-    origin: np.ndarray,
-    u_axis: np.ndarray,
-    v_axis: np.ndarray,
-    poly: Polygon,
-    simplify_tol: float = 0.08,
-) -> list[np.ndarray]:
-    """Triangulate a 2D shapely Polygon (with holes) in (u, v) and lift to 3D with +n_axis winding."""
-    use_tol = simplify_tol if (simplify_tol > 0.0 and poly.area >= 1.0 and len(poly.exterior.coords) > 4) else 0.0
-    p = poly.simplify(use_tol, preserve_topology=True) if use_tol > 0.0 else poly
-    if p.is_empty or p.area < 0.05:
-        p = poly
-    geoms = list(p.geoms) if hasattr(p, "geoms") else [p]
-    tris_3d: list[np.ndarray] = []
-    for g in geoms:
-        if not isinstance(g, Polygon) or g.is_empty or g.area < 0.02:
-            continue
-        cdt = shapely.constrained_delaunay_triangles(g)
-        for tri_poly in cdt.geoms:
-            coords = list(tri_poly.exterior.coords)
-            if len(coords) < 4:
-                continue
-            a, b, c = coords[0], coords[1], coords[2]
-            if (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]) < 0.0:
-                b, c = c, b
-            p0 = origin + a[0] * u_axis + a[1] * v_axis
-            p1 = origin + b[0] * u_axis + b[1] * v_axis
-            p2 = origin + c[0] * u_axis + c[1] * v_axis
-            tris_3d.append(np.stack([p0, p1, p2], axis=0))
-    return tris_3d
-
-
-def prepare_lod1_building(
-    bldg_uuid: str,
-    arch_style: str,
-    objektart: str,
-    in_core: bool,
-    wall_faces: list[np.ndarray],
-    roof_faces: list[np.ndarray],
-    wall_tris_raw: np.ndarray,
-    roof_tris_raw: np.ndarray,
-    skirt_tris_simp: np.ndarray,
-) -> tuple:
-    """Precompute simplified coplanar planes, clean LOD2/COL & LOD1 shells, and roof trim once per building."""
-    if arch_style == "fortress":
-        wall_planes = merge_coplanar_faces(wall_faces, n_quant=40.0, d_quant=5.0, min_area=0.2)
-        roof_planes = merge_coplanar_faces(roof_faces, n_quant=40.0, d_quant=5.0, min_area=0.2)
-        l1_wtol, l1_rtol = 0.08, 0.06
-        l2_wtol, l2_rtol, l2_min = 0.08, 0.06, 0.2
-    else:
-        wall_planes = merge_coplanar_faces(wall_faces, n_quant=14.0, d_quant=2.0, min_area=0.8)
-        roof_planes = merge_coplanar_faces(roof_faces, n_quant=20.0, d_quant=3.0, min_area=0.6)
-        l1_wtol, l1_rtol = 0.38, 0.28
-        l2_wtol, l2_rtol, l2_min = 0.78, 0.58, 1.6
-
-    lod1_wall_tris: list[np.ndarray] = []
-    lod2_wall_tris: list[np.ndarray] = []
-    if wall_planes:
-        for origin, u_axis, v_axis, _, poly in wall_planes:
-            lod1_wall_tris.extend(triangulate_planar_polygon(origin, u_axis, v_axis, poly, simplify_tol=l1_wtol))
-            if poly.area >= l2_min:
-                lod2_wall_tris.extend(triangulate_planar_polygon(origin, u_axis, v_axis, poly, simplify_tol=l2_wtol))
-    if not lod1_wall_tris and len(wall_tris_raw) > 0:
-        lod1_wall_tris = list(wall_tris_raw)
-    if not lod2_wall_tris:
-        lod2_wall_tris = lod1_wall_tris
-
-    lod1_roof_tris: list[np.ndarray] = []
-    lod2_roof_tris: list[np.ndarray] = []
-    if roof_planes:
-        for origin, u_axis, v_axis, _, poly in roof_planes:
-            lod1_roof_tris.extend(triangulate_planar_polygon(origin, u_axis, v_axis, poly, simplify_tol=l1_rtol))
-            if poly.area >= l2_min:
-                lod2_roof_tris.extend(triangulate_planar_polygon(origin, u_axis, v_axis, poly, simplify_tol=l2_rtol))
-    if not lod1_roof_tris and len(roof_tris_raw) > 0:
-        lod1_roof_tris = list(roof_tris_raw)
-    if not lod2_roof_tris:
-        lod2_roof_tris = lod1_roof_tris
-
-    # Precompute roof eaves overhang (~0.35m), ridge caps, and chimneys once
-    roof_mat = {"fortress": "roof_fortress", "industrial": "roof_industrial", "residential": "roof_terracotta"}[arch_style]
-    roof_detail_mats: dict[str, list[np.ndarray]] = defaultdict(list)
-    if roof_planes:
-        all_roof_xz = []
-        for origin, u_axis, v_axis, n_axis, poly in roof_planes:
-            pts2 = np.array(poly.exterior.coords)
-            pts3 = origin + pts2[:, 0:1] * u_axis + pts2[:, 1:2] * v_axis
-            pxz = Polygon(pts3[:, [0, 2]])
-            if not pxz.is_valid:
-                pxz = pxz.buffer(0)
-            if not pxz.is_empty:
-                all_roof_xz.append(pxz)
-        roof_union_xz = unary_union(all_roof_xz) if all_roof_xz else None
-        ext_boundary = roof_union_xz.boundary if roof_union_xz is not None else None
-
-        ridge_edges: list[tuple[np.ndarray, np.ndarray]] = []
-        pitched_planes: list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, Polygon]] = []
-        min_roof_area = 12.0 if arch_style == "fortress" else (24.0 if in_core else 42.0)
-
-        for origin, u_axis, v_axis, n_axis, poly in roof_planes:
-            slope_cos = float(abs(n_axis[1]))
-            if 0.15 < slope_cos < 0.993 and ext_boundary is not None and poly.area > min_roof_area:
-                pitched_planes.append((origin, u_axis, v_axis, n_axis, poly))
-                simp = shapely.geometry.polygon.orient(poly, sign=1.0).simplify(0.45, preserve_topology=True)
-                if isinstance(simp, Polygon) and not simp.is_empty:
-                    c2 = np.array(simp.exterior.coords)
-                    c3 = origin + c2[:, 0:1] * u_axis + c2[:, 1:2] * v_axis
-                    for k in range(len(c2) - 1):
-                        p0_3, p1_3 = c3[k], c3[k + 1]
-                        elen = float(np.linalg.norm(p1_3 - p0_3))
-                        if elen < 2.4:
-                            continue
-                        mid_xz = shapely.geometry.Point(0.5 * (p0_3[0] + p1_3[0]), 0.5 * (p0_3[2] + p1_3[2]))
-                        if ext_boundary.distance(mid_xz) < 0.30:
-                            du, dv = c2[k + 1, 0] - c2[k, 0], c2[k + 1, 1] - c2[k, 1]
-                            out2 = np.array([dv, -du], dtype=np.float64)
-                            ln2 = float(np.linalg.norm(out2))
-                            if ln2 < 1e-6:
-                                continue
-                            out2 /= ln2
-                            out3 = out2[0] * u_axis + out2[1] * v_axis
-                            if out3[1] <= 0.15:
-                                e0 = p0_3 + out3 * 0.35
-                                e1 = p1_3 + out3 * 0.35
-                                roof_detail_mats[roof_mat].append(np.stack([p0_3, e0, e1], axis=0))
-                                roof_detail_mats[roof_mat].append(np.stack([p0_3, e1, p1_3], axis=0))
-                        elif 0.5 * (p0_3[1] + p1_3[1]) > float(c3[:, 1].mean()) + 0.4 and elen > 3.2:
-                            ridge_edges.append((p0_3, p1_3))
-
-        seen_ridges: list[tuple[np.ndarray, np.ndarray]] = []
-        for a, b in ridge_edges:
-            mid = 0.5 * (a + b)
-            if any(np.linalg.norm(mid - 0.5 * (sa + sb)) < 0.8 for sa, sb in seen_ridges):
-                continue
-            seen_ridges.append((a, b))
-            d_ab = b - a
-            rlen = float(np.linalg.norm(d_ab))
-            ru = d_ab / rlen
-            rn = np.cross(np.array([0.0, 1.0, 0.0]), ru)
-            ln = float(np.linalg.norm(rn))
-            if ln < 1e-4:
-                continue
-            rn /= ln
-            peak = np.array([0.0, 0.15, 0.0])
-            a_l, a_r = a - rn * 0.15, a + rn * 0.15
-            b_l, b_r = b - rn * 0.15, b + rn * 0.15
-            a_p, b_p = a + peak, b + peak
-            roof_detail_mats[roof_mat].append(np.stack([a_l, b_l, b_p], axis=0))
-            roof_detail_mats[roof_mat].append(np.stack([a_l, b_p, a_p], axis=0))
-            roof_detail_mats[roof_mat].append(np.stack([a_r, a_p, b_p], axis=0))
-            roof_detail_mats[roof_mat].append(np.stack([a_r, b_p, b_r], axis=0))
-
-        if arch_style == "residential" and pitched_planes:
-            h_byte = hashlib.blake2b(bldg_uuid.encode("utf-8"), digest_size=1).digest()[0]
-            if h_byte % 4 == 0:
-                origin, u_axis, v_axis, n_axis, poly = max(pitched_planes, key=lambda it: it[4].area)
-                if poly.area > 55.0:
-                    rp = poly.representative_point()
-                    c3 = origin + rp.x * u_axis + rp.y * v_axis
-                    cy = float(c3[1])
-                    up_v = np.array([0.0, 1.0, 0.0])
-                    cu = np.array([1.0, 0.0, 0.0])
-                    cz = np.array([0.0, 0.0, 1.0])
-                    append_box_face_outward(
-                        roof_detail_mats["stone_trim"], np.array([c3[0], cy - 0.4, c3[2]]),
-                        cu, up_v, cz, -0.32, 0.32, 0.0, 1.45, -0.32, 0.32, include_back=False,
-                    )
-                    append_box_face_outward(
-                        roof_detail_mats["stone_trim"], np.array([c3[0], cy + 1.05, c3[2]]),
-                        cu, up_v, cz, -0.40, 0.40, 0.0, 0.14, -0.40, 0.40, include_back=False,
-                    )
-
-    return (
-        bldg_uuid,
-        arch_style,
-        objektart,
-        in_core,
-        wall_planes,
-        lod1_wall_tris,
-        lod1_roof_tris,
-        lod2_wall_tris,
-        lod2_roof_tris,
-        list(skirt_tris_simp) if len(skirt_tris_simp) > 0 else [],
-        dict(roof_detail_mats),
-    )
-
-
-def generate_lod1_building(
-    prepared: tuple,
-    bay_scale: float = 1.0,
-) -> dict[str, list[np.ndarray]]:
-    """
-    Derive procedural LOD1 architectural geometry from precomputed semantic Wall & Roof planes:
-      - Subdivides vertical walls (>3.5m tall, >3.0m wide) into realistic floor bays & architectural openings
-      - Attaches precomputed pitched roof eaves overhang (~0.35m), ridge caps, and chimneys
-    Returns dict mapping material key -> list of (3,3) triangle arrays.
-    """
-    (
-        _bldg_uuid,
-        arch_style,
-        objektart,
-        in_core,
-        wall_planes,
-        lod1_wall_tris,
-        lod1_roof_tris,
-        _lod2_wall_tris,
-        _lod2_roof_tris,
-        skirt_tris,
-        roof_detail_mats,
-    ) = prepared
-    out: dict[str, list[np.ndarray]] = defaultdict(list)
-
-    wall_mat = {
-        "fortress": "wall_fortress",
-        "industrial": "wall_industrial",
-        "residential": "wall_plaster",
-    }[arch_style]
-    roof_mat = {
-        "fortress": "roof_fortress",
-        "industrial": "roof_industrial",
-        "residential": "roof_terracotta",
-    }[arch_style]
-    trim_mat = "stone_trim" if arch_style != "industrial" else "concrete_trim"
-
-    if lod1_wall_tris:
-        out[wall_mat].extend(lod1_wall_tris)
-    if skirt_tris:
-        out["foundation_stone"].extend(skirt_tris)
-
-    # 1. Procedural facade detailing from merged vertical semantic Wall panels
-    # Prioritize Old Town core & fortress landmarks with rich window bays, while scaling outer suburbs cleanly
-    local_scale = (bay_scale * 0.72) if in_core else (bay_scale * 1.65)
-    area_thresh = (14.0 * (local_scale ** 1.15)) if in_core else (34.0 * (bay_scale ** 1.55))
-    eff_bay_scale = min(max(1.0, local_scale), 2.4)
-    for origin, u_axis, v_axis, n_axis, poly in wall_planes:
-        if abs(n_axis[1]) > 0.25:
-            continue  # non-vertical wall slope
-        umin, vmin, umax, vmax = poly.bounds
-        w = umax - umin
-        h = vmax - vmin
-        # Always detail fortress hero walls (>14m2); prioritize larger facades first on residential/industrial
-        min_area = 14.0 if arch_style == "fortress" else area_thresh
-        if h <= 3.5 or w <= 3.2 or poly.area < min_area:
-            continue
-
-        if arch_style == "fortress":
-            if objektart == "Mauer gross":
-                if w >= 6.0:
-                    n_but = max(2, min(7, int(w / (8.0 * eff_bay_scale)) + 1))
-                    for bi in range(n_but):
-                        bu = umin + 0.6 + (w - 1.2) * (bi / max(1, n_but - 1))
-                        if poly.contains(box(bu - 0.25, vmin + 0.2, bu + 0.25, vmax - 0.2)):
-                            append_lean_ledge(
-                                out[trim_mat], origin, u_axis, v_axis, n_axis,
-                                bu - 0.24, bu + 0.24, vmin, vmax - 0.1, 0.34, top_bevel=True,
-                            )
-                if poly.contains(box(umin + 0.2, vmax - 0.35, umax - 0.2, vmax - 0.05)):
-                    append_quad_outward(
-                        out[trim_mat], origin, u_axis, v_axis, n_axis,
-                        umin - 0.06, umax + 0.06, vmax - 0.24, vmax + 0.04, 0.18,
-                    )
-            else:
-                if w >= 7.5:
-                    n_but = max(2, min(7, int(w / (8.0 * eff_bay_scale)) + 1))
-                    for bi in range(n_but):
-                        bu = umin + 0.45 + (w - 0.9) * (bi / max(1, n_but - 1))
-                        if poly.contains(box(bu - 0.25, vmin + 0.3, bu + 0.25, vmax - 0.3)):
-                            append_lean_ledge(
-                                out[trim_mat], origin, u_axis, v_axis, n_axis,
-                                bu - 0.22, bu + 0.22, vmin, vmax - 0.15, 0.32, top_bevel=True,
-                            )
-                bay_w = 3.2 * eff_bay_scale
-                story_h = 3.8
-                nx = max(1, int((w - 1.2) / bay_w))
-                ny = max(1, int((h - 1.0) / story_h))
-                step_u = (w - 1.2) / nx
-                step_v = (h - 1.0) / ny
-                for iy in range(ny):
-                    vc = vmin + 0.6 + (iy + 0.52) * step_v
-                    win_h = min(2.1, step_v * 0.56)
-                    win_w = 0.58
-                    for ix in range(nx):
-                        uc = umin + 0.6 + (ix + 0.5) * step_u
-                        if poly.contains(box(uc - 0.45, vc - win_h * 0.5 - 0.2, uc + 0.45, vc + win_h * 0.5 + 0.2)):
-                            append_quad_outward(
-                                out["window_glass"], origin, u_axis, v_axis, n_axis,
-                                uc - win_w * 0.5, uc + win_w * 0.5, vc - win_h * 0.5, vc + win_h * 0.5, 0.03,
-                            )
-                            append_quad_outward(
-                                out[trim_mat], origin, u_axis, v_axis, n_axis,
-                                uc - win_w * 0.72, uc + win_w * 0.72, vc - win_h * 0.5 - 0.16, vc - win_h * 0.5, 0.14,
-                            )
-                            append_quad_outward(
-                                out[trim_mat], origin, u_axis, v_axis, n_axis,
-                                uc - win_w * 0.72, uc + win_w * 0.72, vc + win_h * 0.5, vc + win_h * 0.5 + 0.18, 0.14,
-                            )
-
-        elif arch_style == "industrial":
-            story_h = 3.5
-            ny = max(1, int((h - 0.6) / story_h))
-            step_v = (h - 0.5) / ny
-            if w >= 6.0:
-                door_step = 6.2 * eff_bay_scale
-                nd = max(1, int((w - 1.4) / door_step))
-                du = (w - 1.4) / nd
-                for ix in range(nd):
-                    uc = umin + 0.7 + (ix + 0.5) * du
-                    dw = min(3.4, du * 0.62)
-                    dh = min(3.0, step_v * 0.82)
-                    if poly.contains(box(uc - dw * 0.5 - 0.15, vmin + 0.05, uc + dw * 0.5 + 0.15, vmin + dh + 0.2)):
-                        append_quad_outward(
-                            out["industrial_door"], origin, u_axis, v_axis, n_axis,
-                            uc - dw * 0.5, uc + dw * 0.5, vmin + 0.05, vmin + dh, 0.03,
-                        )
-                        append_quad_outward(
-                            out[trim_mat], origin, u_axis, v_axis, n_axis,
-                            uc - dw * 0.54, uc + dw * 0.54, vmin + dh, vmin + dh + 0.18, 0.14,
-                        )
-            for iy in range(1 if w >= 6.0 and ny > 1 else 0, ny):
-                vc = vmin + 0.3 + (iy + 0.62) * step_v
-                ch = min(0.95, step_v * 0.34)
-                cw = w - 1.2
-                if cw >= 2.2 and poly.contains(box(umin + 0.5, vc - ch * 0.5 - 0.1, umax - 0.5, vc + ch * 0.5 + 0.1)):
-                    append_quad_outward(
-                        out["window_glass"], origin, u_axis, v_axis, n_axis,
-                        umin + 0.6, umax - 0.6, vc - ch * 0.5, vc + ch * 0.5, 0.03,
-                    )
-                    append_quad_outward(
-                        out[trim_mat], origin, u_axis, v_axis, n_axis,
-                        umin + 0.55, umax - 0.55, vc - ch * 0.5 - 0.11, vc - ch * 0.5, 0.12,
-                    )
-
-        else:
-            # Residential / Old Town / Civic: ~3.1m stories, ~2.4m-3.4m multi-bay windows
-            story_h = 3.1
-            bay_w = 2.4 * eff_bay_scale
-            ny = max(1, int((h - 0.5) / story_h))
-            nx = max(1, int((w - 0.7) / bay_w))
-            step_v = (h - 0.4) / ny
-            step_u = (w - 0.6) / nx
-
-            # Subtle horizontal floor belt-courses on multi-story main facades
-            if ny >= 3 and w >= 7.0:
-                for iy in range(1, ny):
-                    bv = vmin + 0.2 + iy * step_v
-                    if poly.contains(box(umin + 0.25, bv - 0.08, umax - 0.25, bv + 0.08)):
-                        append_quad_outward(
-                            out[trim_mat], origin, u_axis, v_axis, n_axis,
-                            umin + 0.05, umax - 0.05, bv - 0.07, bv + 0.07, 0.08,
-                        )
-
-            win_w = min(1.15, step_u * 0.48)
-            win_h = min(1.48, step_v * 0.52)
-            has_lintel = w >= 7.0 and bay_scale <= 1.25
-            for iy in range(ny):
-                vc = vmin + 0.25 + (iy + 0.52) * step_v
-                for ix in range(nx):
-                    uc = umin + 0.3 + (ix + 0.5) * step_u
-                    if poly.contains(
-                        box(uc - win_w * 0.62, vc - win_h * 0.55 - 0.14, uc + win_w * 0.62, vc + win_h * 0.55 + 0.14)
-                    ):
-                        append_quad_outward(
-                            out["window_glass"], origin, u_axis, v_axis, n_axis,
-                            uc - win_w * 0.5, uc + win_w * 0.5, vc - win_h * 0.5, vc + win_h * 0.5, 0.03,
-                        )
-                        append_quad_outward(
-                            out[trim_mat], origin, u_axis, v_axis, n_axis,
-                            uc - win_w * 0.58, uc + win_w * 0.58, vc - win_h * 0.5 - 0.13, vc - win_h * 0.5, 0.13,
-                        )
-                        if has_lintel:
-                            append_quad_outward(
-                                out[trim_mat], origin, u_axis, v_axis, n_axis,
-                                uc - win_w * 0.56, uc + win_w * 0.56, vc + win_h * 0.5, vc + win_h * 0.5 + 0.11, 0.09,
-                            )
-
-    # 2. Precomputed Roof detailing: eaves overhang (~0.35m), ridge caps, chimneys
-    if lod1_roof_tris:
-        out[roof_mat].extend(lod1_roof_tris)
-    for mk, tlist in roof_detail_mats.items():
-        if tlist:
-            out[mk].extend(tlist)
-
-    return out
+def _triangulate_footprint_for_surface(poly: Polygon, y_val: float = 0.0) -> list[np.ndarray]:
+    tris: list[np.ndarray] = []
+    try:
+        cdt = shapely.constrained_delaunay_triangles(poly)
+    except Exception:
+        return tris
+    for tp in cdt.geoms:
+        c = list(tp.exterior.coords)
+        if len(c) >= 4:
+            tris.append(np.array([
+                [c[0][0], y_val, c[0][1]],
+                [c[1][0], y_val, c[1][1]],
+                [c[2][0], y_val, c[2][1]],
+            ], dtype=np.float64))
+    return tris
 
 
 # ---------------------------------------------------------------------------
@@ -3626,107 +2764,123 @@ def export_collision_bin(
     return v_count, i_count // 3, out_path.stat().st_size, [round(v, 3) for v in bmin], [round(v, 3) for v in bmax]
 
 
-def _read_swissbuildings_records(
-    gdb_paths: list[Path],
+def _load_tlm_building_footprints(
+    cache_dir: Path,
+    cE: float,
+    cN: float,
     e0: float,
     n0: float,
     e1: float,
     n1: float,
-) -> list[tuple[str, dict, list[np.ndarray], list[np.ndarray], list[np.ndarray], list[np.ndarray]]]:
-    print("[Sion Baker] Reading swissBUILDINGS3D 3.0 layers (Building_solid, Wall, Roof, Floor)...")
-    reader = OgrReader()
-    bbox = (e0, n0, e1, n1)
-    fields = ["UUID", "OBJEKTART", "NAME_KOMPLETT", "DACH_MIN", "DACH_MAX", "GELAENDEPUNKT", "EGID"]
+) -> list[dict]:
+    """
+    Load authoritative 2D building footprints from swissTLM3D `TLM_GEBAEUDE_FOOTPRINT`,
+    convert to RTD XZ, clean via `_clean_polygon_2d(poly, min_area=4.0)`, deduplicate
+    overlapping footprints (largest area wins), and sort deterministically by
+    `(round(cx, 2), round(cz, 2), uuid)`.
+    """
+    import pyogrio.raw
+    import shapely.wkb
+    from shapely.affinity import affine_transform
+    from shapely.strtree import STRtree
 
-    solids_by_uuid: dict[str, tuple[dict, list[np.ndarray]]] = {}
-    walls_by_uuid: dict[str, tuple[dict, list[np.ndarray]]] = {}
-    floors_by_uuid: dict[str, tuple[dict, list[np.ndarray]]] = {}
-    roofs_list: list[tuple[dict, list[np.ndarray]]] = []
+    tlm_gdb = cache_dir / "swissTLM3D_2026_LV95_LN02.gdb"
+    if not tlm_gdb.exists():
+        zip_path = cache_dir / "swisstlm3d_2026-02_2056_5728.gdb.zip"
+        if zip_path.exists():
+            with zipfile.ZipFile(zip_path, "r") as zf:
+                zf.extractall(cache_dir)
+    if not tlm_gdb.exists():
+        raise RuntimeError(f"swissTLM3D GDB missing at {tlm_gdb}; cannot load TLM_GEBAEUDE_FOOTPRINT")
 
-    for gdb in gdb_paths:
-        for attrs, faces in reader.read_layer(str(gdb), "Building_solid", bbox, fields):
-            u = str(attrs.get("UUID", ""))
-            if u and u not in solids_by_uuid:
-                solids_by_uuid[u] = (attrs, faces)
-        for attrs, faces in reader.read_layer(str(gdb), "Wall", bbox, fields):
-            u = str(attrs.get("UUID", ""))
-            if u and u not in walls_by_uuid:
-                walls_by_uuid[u] = (attrs, faces)
-        for attrs, faces in reader.read_layer(str(gdb), "Floor", bbox, fields):
-            u = str(attrs.get("UUID", ""))
-            if u and u not in floors_by_uuid:
-                floors_by_uuid[u] = (attrs, faces)
-        for attrs, faces in reader.read_layer(str(gdb), "Roof", bbox, fields):
-            roofs_list.append((attrs, faces))
-
-    roofs_by_uuid: dict[str, list[list[np.ndarray]]] = defaultdict(list)
-    bldg_egids: dict[str, str] = {}
-    bldg_boxes: list[tuple[str, float, float, float, float]] = []
-    for u, (attrs, faces) in walls_by_uuid.items():
-        pts = np.vstack(faces)
-        bldg_boxes.append((u, float(pts[:, 0].min()), float(pts[:, 1].min()), float(pts[:, 0].max()), float(pts[:, 1].max())))
-        egid = str(attrs.get("EGID", "")).strip()
-        if egid:
-            bldg_egids[egid] = u
-
-    standalone_roofs: list[tuple[str, dict, list[np.ndarray]]] = []
-    seen_roof_sigs: set[tuple[int, int, int]] = set()
-    for idx_r, (attrs, faces) in enumerate(roofs_list):
-        pts = np.vstack(faces)
-        sig = (int(round(pts[:, 0].mean() * 10)), int(round(pts[:, 1].mean() * 10)), len(faces))
-        if sig in seen_roof_sigs:
-            continue
-        seen_roof_sigs.add(sig)
-        u = str(attrs.get("UUID", "")).strip()
-        if u and u in walls_by_uuid:
-            roofs_by_uuid[u].append(faces)
-            continue
-        egid = str(attrs.get("EGID", "")).strip()
-        if egid and egid in bldg_egids:
-            roofs_by_uuid[bldg_egids[egid]].append(faces)
-            continue
-        rx, ry = float(pts[:, 0].mean()), float(pts[:, 1].mean())
-        rx0, ry0, rx1, ry1 = float(pts[:, 0].min()), float(pts[:, 1].min()), float(pts[:, 0].max()), float(pts[:, 1].max())
-        r_area = max(0.1, (rx1 - rx0) * (ry1 - ry0))
-        matched_u = None
-        swallowed_candidate = False
-        best_overlap = 0.0
-        for bu, bx0, by0, bx1, by1 in bldg_boxes:
-            if bx0 - 0.5 <= rx <= bx1 + 0.5 and by0 - 0.5 <= ry <= by1 + 0.5:
-                b_area = max(0.1, (bx1 - bx0) * (by1 - by0))
-                ix0, iy0 = max(rx0, bx0), max(ry0, by0)
-                ix1, iy1 = min(rx1, bx1), min(ry1, by1)
-                i_area = max(0.0, ix1 - ix0) * max(0.0, iy1 - iy0)
-                ov_r = i_area / r_area
-                # Cut 43f: Never swallow a giant/mismatched orphan roof (e.g. Old Town {5061F63A-...},
-                # 13,666 m^2, overlap=0.12, ratio=8.6x) into a smaller neighboring wall-building.
-                if ov_r >= 0.70 and (r_area / b_area) <= 1.80 and ov_r > best_overlap:
-                    best_overlap = ov_r
-                    matched_u = bu
-                else:
-                    swallowed_candidate = True
-        if matched_u:
-            roofs_by_uuid[matched_u].append(faces)
-        else:
-            r_attrs = dict(attrs)
-            if swallowed_candidate:
-                r_attrs["_rescued_orphan"] = True
-            standalone_roofs.append((u or f"roof_{idx_r:04d}", r_attrs, faces))
-
-    print(
-        f"  Raw extracted: {len(walls_by_uuid)} wall-buildings, "
-        f"{len(roofs_by_uuid)} matched roofs, {len(standalone_roofs)} roof-only structures"
+    print("[Sion Baker] Reading swissTLM3D TLM_GEBAEUDE_FOOTPRINT...")
+    _, _, wkbs, flds = pyogrio.raw.read(
+        str(tlm_gdb),
+        layer="TLM_GEBAEUDE_FOOTPRINT",
+        bbox=(e0, n0, e1, n1),
+        columns=["UUID", "OBJEKTART", "NAME"],
     )
 
-    all_records: list[tuple[str, dict, list[np.ndarray], list[np.ndarray], list[np.ndarray], list[np.ndarray]]] = []
-    for u, (attrs, w_faces) in walls_by_uuid.items():
-        r_faces = [f for grp in roofs_by_uuid.get(u, []) for f in grp]
-        fl_faces = floors_by_uuid[u][1] if u in floors_by_uuid else []
-        s_faces = solids_by_uuid[u][1] if u in solids_by_uuid else []
-        all_records.append((u, attrs, w_faces, r_faces, fl_faces, s_faces))
-    for u, attrs, r_faces in standalone_roofs:
-        all_records.append((u, attrs, [], r_faces, [], []))
-    return all_records
+    raw_items: list[dict] = []
+    for i in range(len(wkbs)):
+        w = wkbs[i]
+        if w is None:
+            continue
+        g = shapely.wkb.loads(w)
+        if g is None or g.is_empty:
+            continue
+        g_rtd = affine_transform(shapely.force_2d(g), [1.0, 0.0, 0.0, -1.0, -cE, cN])
+        geoms = list(g_rtd.geoms) if hasattr(g_rtd, "geoms") else [g_rtd]
+        u = str(flds[0][i] or "").strip()
+        obj_int = int(flds[1][i]) if flds[1][i] is not None else 0
+        obj_str = TLM_OBJEKTART_INT_TO_STR.get(obj_int, "Gebaeude Einzelhaus")
+        nm = str(flds[2][i] or "").strip()
+        for sub in geoms:
+            if not isinstance(sub, Polygon) or sub.is_empty:
+                continue
+            cleaned = cga_builder._clean_polygon_2d(sub.simplify(0.08, preserve_topology=True), min_area=4.0)
+            if cleaned is None:
+                continue
+            c = cleaned.centroid
+            if not (-HALF_EXTENT_M + 2.0 <= c.x <= HALF_EXTENT_M - 2.0 and -HALF_EXTENT_M + 2.0 <= c.y <= HALF_EXTENT_M - 2.0):
+                continue
+            raw_items.append({
+                "uuid": u,
+                "obj_int": obj_int,
+                "objektart": obj_str,
+                "name": nm,
+                "poly": cleaned,
+                "area": float(cleaned.area),
+                "cx": float(c.x),
+                "cz": float(c.y),
+            })
+
+    # Deduplicate overlapping footprints: largest area wins
+    raw_items.sort(key=lambda it: (-it["area"], round(it["cx"], 2), round(it["cz"], 2), it["uuid"]))
+    kept: list[dict] = []
+    kept_polys: list[Polygon] = []
+    kept_bounds: list[tuple[float, float, float, float]] = []
+    # Incremental spatial hash at 32m cells for O(1) overlap checks
+    grid_idx: dict[tuple[int, int], list[int]] = defaultdict(list)
+
+    for it in raw_items:
+        p = it["poly"]
+        b = p.bounds
+        gx0, gx1 = int(math.floor(b[0] / 32.0)), int(math.floor(b[2] / 32.0))
+        gz0, gz1 = int(math.floor(b[1] / 32.0)), int(math.floor(b[3] / 32.0))
+        seen_cands: set[int] = set()
+        overlaps = False
+        for gx in range(gx0, gx1 + 1):
+            for gz in range(gz0, gz1 + 1):
+                for ki in grid_idx.get((gx, gz), ()):
+                    if ki in seen_cands:
+                        continue
+                    seen_cands.add(ki)
+                    kb = kept_bounds[ki]
+                    if kb[2] < b[0] or kb[0] > b[2] or kb[3] < b[1] or kb[1] > b[3]:
+                        continue
+                    kp = kept_polys[ki]
+                    inter_a = float(p.intersection(kp).area)
+                    if inter_a > max(1.0, 0.50 * min(it["area"], kept[ki]["area"])):
+                        overlaps = True
+                        break
+                if overlaps:
+                    break
+            if overlaps:
+                break
+        if overlaps:
+            continue
+        ki_new = len(kept)
+        kept.append(it)
+        kept_polys.append(p)
+        kept_bounds.append(b)
+        for gx in range(gx0, gx1 + 1):
+            for gz in range(gz0, gz1 + 1):
+                grid_idx[(gx, gz)].append(ki_new)
+
+    kept.sort(key=lambda it: (round(it["cx"], 2), round(it["cz"], 2), it["uuid"]))
+    print(f"  Loaded {len(raw_items)} raw TLM footprints -> {len(kept)} deduplicated footprints")
+    return kept
 
 
 def _load_tlm_cut13e1_features(
@@ -4109,219 +3263,298 @@ class RstrGroundSampler:
         )
 
 
-def _reconstruct_orphan_roof_buildings(
-    orphan_records: list[tuple[str, dict, list[np.ndarray]]],
-    existing_wall_polys_enz: list[tuple[Polygon, tuple[float, float, float, float]]],
-    hm: np.ndarray,
-    cache_dir: Path,
-    cE: float,
-    cN: float,
-    base_elev: float,
-    e0: float,
-    n0: float,
-    e1: float,
-    n1: float,
-    c6_store: _IndexedClass6Store | None,
-    start_bid: int,
-    tile_slot_counter: Counter[tuple[int, int]],
-    lidar_constraints: dict,
-    sample_ground_edge_fn=None,
-) -> list[tuple[cga_builder.CgaBuildingResult, float | None]]:
-    """
-    Cut 43f: Reconstruct real walled buildings for large/non-canopy orphan swissBUILDINGS3D
-    Roof-only records (specifically restoring the missing Rue du Grand-Pont Old Town block
-    {5061F63A-EF16-43E3-880E-8A18B6573F2C}, 13,666 m^2 / 806 roof faces, omitted by SB3D Wall!).
-    Splits superblock orphan roofs along authoritative TLM_GEBAEUDE_FOOTPRINT polygons with
-    strict 2D polygon deduplication against both all baseline buildings (0..3172) and already-
-    emitted orphan buildings (0 pairwise overlaps > 1 m^2).
-    """
-    import pyogrio.raw
+_LANDMARK_PACK_EXPLICIT_UUIDS: dict[str, set[str]] = {
+    "cathedral": {
+        cga_builder.UUID_CATHEDRALE,
+        "{FE55092D-1CF4-4582-8D7D-56EA0D377D13}",
+        "{F83BBDCD-0E03-4902-A2FC-790B372DBB2C}",
+    },
+    "gare_cff": {
+        cga_builder.UUID_GARE_SBB,
+        "{21601BCC-3A65-4A10-9A13-26010553C3B5}",
+        "{1F9FBAF2-9088-4B3C-B7B5-2B149949117D}",
+        "{6E15E671-1D1A-45B0-9EC3-27C3821EB280}",
+    },
+    "hotel_de_ville": {
+        cga_builder.UUID_HOTEL_DE_VILLE,
+        cga_builder.UUID_TOUR_DES_SORCIERS,
+        "{4FB1A89B-98EB-4C0F-9037-D00BBDD1FE37}",
+    },
+    "oldtown_churches": {
+        cga_builder.UUID_JESUIT,
+        cga_builder.UUID_ST_THEODULE,
+        "{FA071E70-E43C-4015-9D82-2ABFEA73ECF9}",
+        "{E0781F9C-CB8C-4431-8F9D-0C2E7FFB485F}",
+        "{33CA552B-92C4-41B3-8100-9CAF21984D1C}",
+        "{BA23271E-71A3-432E-8678-7ED8D1153337}",
+    },
+    "oldtown_patrician": {
+        "{4F4E9C94-38DB-490C-ABE9-704781F68C45}",
+        "{8FDF260B-F941-4929-940A-C862635FB5AA}",
+        "{BB93C56C-3E36-418E-9893-2D5752A8F43A}",
+        "{19C14512-B8F5-4936-9C98-808FCDE21A10}",
+    },
+    "stade_tourbillon": set(cga_builder.UUID_STADE_STANDS) | {
+        "{F7AA95F5-760A-4E74-A569-731D0F8E176B}",
+        "{25FC5E74-FEC5-40D5-86AB-562CA4BBCA4F}",
+        "{D7C61986-9229-4203-9865-2177FFD1245D}",
+        "{STADE-PITCH}",
+    },
+    "tourbillon": {
+        cga_builder.UUID_TOURBILLON_KEEP,
+        cga_builder.UUID_TOURBILLON_DONJON,
+        "{3D21A046-A2DA-4C2F-9553-72894A04353F}",
+    } | set(cga_builder.UUID_TOURBILLON_RAMPARTS),
+    "valere": {
+        cga_builder.UUID_VALERE,
+        "{2E1B0D21-50AB-48DA-A8FF-C1F673556504}",
+        "{1C4EF3E2-4027-47CB-B168-D73E084CDD6F}",
+        "{C9F172AD-471D-4C57-85DE-B2651747748B}",
+        "{29764B9D-F6C5-4EEB-88D1-1734554691D7}",
+        "{14A0B6B1-4C90-4FA3-9C8C-0F426B8147A4}",
+    },
+    "valere_ramparts": {
+        "{0B7ABEB4-EC9B-40AF-8BD0-936B2CD96CD9}",
+        "{45B776E0-97C5-40D9-B776-E55FB19FA98C}",
+        "{5096FC99-6AA3-4072-9363-6125F30ACCB4}",
+        "{966A3095-C3A2-4545-8B9A-F61295DC6519}",
+        "{36A0B4A2-139F-4FE9-992B-EE349E512560}",
+        "{75EE7C64-4669-4BC4-B25B-2716D891E42F}",
+        "{8DB818B1-E1EB-4902-9ED6-2D54D88248E1}",
+        "{90A636D2-83CA-4624-81DD-702B0AD9EEE7}",
+        "{9AA84D69-6D75-4AEB-9B04-9094A40EFD8F}",
+        "{BB7263AB-81A4-4F50-96C3-8B61904D0043}",
+        "{DA01171F-32D0-460D-B57A-3B1A16E91F13}",
+        "{B82FDEA6-1DE0-44D0-BD81-4476C9370730}",
+        "{30147EE7-2108-4896-B114-65D6CF409662}",
+        "{E50EFA95-4A77-4265-A15D-58A8752A55B9}",
+    },
+}
 
-    tlm_gdb = cache_dir / "swissTLM3D_2026_LV95_LN02.gdb"
-    if not tlm_gdb.exists() or not orphan_records:
-        return []
+# Explicit exclusion UUIDs: Chapelle Tous-les-Saints & Rue des Châteaux houses must NEVER be suppressed
+_LANDMARK_GLOBAL_EXCLUDED_UUIDS: set[str] = {
+    "{7C2AA1F7-6E91-4A09-A0E9-0BDF71DE4410}",  # Chapelle Tous-les-Saints
+    "{8BE68F4B-2A71-4D0E-8C8C-45A43643B61B}",  # Rue des Châteaux house
+    "{9E8F4CD2-5D51-44B9-B29D-04EB1DEB2D38}",  # Rue des Châteaux house
+    "{E2437276-D6DE-45BC-9750-C7CC4715B94A}",  # Rue des Châteaux house
+    "{CE9F78AD-54DB-4C47-A7BC-92CC420B129F}",  # Rue des Châteaux house
+    "{6623F4F1-2811-4FA1-B510-8D1C1A95B1C6}",  # Rue des Châteaux house
+    "{40DF73C7-75A7-4D5D-B27A-60682C494E31}",  # Rue des Châteaux house
+}
 
-    _, _, wkbs_t, flds_t = pyogrio.raw.read(
-        str(tlm_gdb),
-        layer="TLM_GEBAEUDE_FOOTPRINT",
-        bbox=(e0, n0, e1, n1),
-        columns=["UUID", "OBJEKTART"],
-    )
-    tlm_polys: list[tuple[str, Polygon, tuple[float, float, float, float]]] = []
-    for i, w in enumerate(wkbs_t):
-        g = shapely.from_wkb(w)
-        if g is None or g.is_empty:
-            continue
-        p = shapely.force_2d(g)
-        geoms = list(p.geoms) if hasattr(p, "geoms") else [p]
-        for pg in geoms:
-            if not isinstance(pg, Polygon) or pg.area < 20.0:
+_LANDMARK_PACK_EXCLUDED_UUIDS: dict[str, set[str]] = {
+    "valere_ramparts": {cga_builder.UUID_TOUR_DES_SORCIERS},
+}
+
+
+def _glb_placement_footprint_xz(glb_path: Path, px: float, pz: float, yaw_deg: float, scale: float) -> Polygon | None:
+    """Extract 2D world-space XZ footprint polygon from a placed landmark GLB."""
+    if not glb_path.exists():
+        return None
+    raw = glb_path.read_bytes()
+    if len(raw) < 20:
+        return None
+    magic, ver, _length = struct.unpack_from("<III", raw, 0)
+    if magic != 0x46546C67 or ver != 2:
+        return None
+    jlen, jtype = struct.unpack_from("<II", raw, 12)
+    if jtype != 0x4E4F534A:
+        return None
+    g = json.loads(raw[20 : 20 + jlen].decode("utf-8"))
+    bin_off = 20 + jlen
+    bin_data = b""
+    if bin_off + 8 <= len(raw):
+        blen, btype = struct.unpack_from("<II", raw, bin_off)
+        if btype == 0x004E4942:
+            bin_data = raw[bin_off + 8 : bin_off + 8 + blen]
+
+    pts_list: list[np.ndarray] = []
+    bvs = g.get("bufferViews", [])
+    accs = g.get("accessors", [])
+    for mesh in g.get("meshes", []):
+        for prim in mesh.get("primitives", []):
+            pos_idx = prim.get("attributes", {}).get("POSITION")
+            if pos_idx is None or pos_idx >= len(accs):
                 continue
-            pg_v = pg.buffer(0) if not pg.is_valid else pg
-            if isinstance(pg_v, Polygon) and pg_v.area >= 20.0:
-                tlm_polys.append((str(flds_t[0][i] or ""), pg_v, pg_v.bounds))
-
-    def _overlaps_any(cand_pg: Polygon, cand_b: tuple[float, float, float, float], pool: list[tuple[Polygon, tuple[float, float, float, float]]]) -> bool:
-        for ep, eb in pool:
-            if eb[2] < cand_b[0] or eb[0] > cand_b[2] or eb[3] < cand_b[1] or eb[1] > cand_b[3]:
-                continue
-            inter_a = float(cand_pg.intersection(ep).area)
-            if inter_a > 1.0 or (inter_a / max(1e-6, min(cand_pg.area, ep.area))) > 0.15:
-                return True
-        return False
-
-    # Pass 1: Gather all candidate TLM footprints covered by orphan roofs that do NOT overlap
-    # any existing baseline building polygon (exact 2D polygon check regardless of AABB size).
-    all_candidates: list[tuple[str, str, Polygon, tuple[float, float, float, float], list[np.ndarray]]] = []
-    for u, attrs, r_faces_enz in orphan_records:
-        objektart = str(attrs.get("OBJEKTART", "") or "Gebaeude Einzelhaus")
-        if objektart in ("Offenes Gebaeude", "Flugdach", "Unterirdisches Gebaeude") or not r_faces_enz:
-            continue
-        all_r_enz = np.vstack(r_faces_enz)
-        rx0, ry0 = float(all_r_enz[:, 0].min()), float(all_r_enz[:, 1].min())
-        rx1, ry1 = float(all_r_enz[:, 0].max()), float(all_r_enz[:, 1].max())
-        r_area = (rx1 - rx0) * (ry1 - ry0)
-        if r_area < 40.0 or len(r_faces_enz) < 4:
-            continue
-
-        r_face_polys: list[tuple[Polygon, np.ndarray, tuple[float, float, float, float]]] = []
-        for f in r_faces_enz:
-            if len(f) < 3:
-                continue
-            fp2 = Polygon(f[:, :2])
-            if not fp2.is_valid:
-                fp2 = fp2.buffer(0)
-            if not fp2.is_empty and fp2.area >= 0.05:
-                r_face_polys.append((fp2, f, fp2.bounds))
-
-        for tu, tpg, tb in tlm_polys:
-            if tb[2] < rx0 or tb[0] > rx1 or tb[3] < ry0 or tb[1] > ry1:
-                continue
-            if tpg.area < 25.0:
-                continue
-            if _overlaps_any(tpg, tb, existing_wall_polys_enz):
-                continue
-            t_buf = tpg.buffer(1.2, join_style="bevel")
-            cand_r = [
-                (rf_p, rf_arr)
-                for rf_p, rf_arr, rb in r_face_polys
-                if not (rb[2] < tb[0] - 1.2 or rb[0] > tb[2] + 1.2 or rb[3] < tb[1] - 1.2 or rb[1] > tb[3] + 1.2)
-                and t_buf.intersects(rf_p)
-            ]
-            if not cand_r:
-                continue
-            cov_r = sum(rf_p.intersection(tpg).area for rf_p, _ in cand_r)
-            if cov_r < max(12.0, 0.35 * tpg.area):
-                continue
-            all_candidates.append((u, tu, tpg, tb, [arr for _, arr in cand_r]))
-
-    # Pass 2: Deduplicate overlapping orphan footprints across all orphan records.
-    # Larger authoritative footprints win cleanly; sort tie-breaks deterministically by centroid.
-    all_candidates.sort(key=lambda item: (-item[2].area, round(item[2].centroid.x, 2), round(item[2].centroid.y, 2)))
-    dedup_candidates: list[tuple[str, str, Polygon, list[np.ndarray]]] = []
-    emitted_polys: list[tuple[Polygon, tuple[float, float, float, float]]] = []
-    for u, tu, tpg, tb, sub_r_enz in all_candidates:
-        if _overlaps_any(tpg, tb, emitted_polys):
-            continue
-        emitted_polys.append((tpg, tb))
-        dedup_candidates.append((u, tu, tpg, sub_r_enz))
-
-    # Re-sort deterministically by centroid for reproducible BuildingId ordering
-    dedup_candidates.sort(key=lambda item: (round(item[2].centroid.x, 2), round(item[2].centroid.y, 2)))
-
-    results: list[tuple[cga_builder.CgaBuildingResult, float | None]] = []
-    emitted_final_polys: list[tuple[Polygon, tuple[float, float, float, float]]] = []
-    next_bid = start_bid
-    for idx_m, (u, tu, tpg, sub_r_enz) in enumerate(dedup_candidates):
-        ext_xy = np.asarray(tpg.exterior.coords, dtype=np.float64)
-        if len(ext_xy) < 4:
-            continue
-        rx_arr = ext_xy[:, 0] - cE
-        rz_arr = -(ext_xy[:, 1] - cN)
-        g_y_rtd = sample_heightmap(hm, rx_arr, rz_arr)
-        g_min_asl = float(np.min(g_y_rtd)) + base_elev
-        r_all_z = np.vstack(sub_r_enz)[:, 2]
-        eave_asl = max(g_min_asl + 3.2, float(np.percentile(r_all_z, 15)))
-        fl_enz = np.column_stack([ext_xy[:, 0], ext_xy[:, 1], np.full(len(ext_xy), g_min_asl, dtype=np.float64)])
-        w_enz_syn: list[np.ndarray] = []
-        for k in range(len(ext_xy) - 1):
-            p0x, p0y = float(ext_xy[k, 0]), float(ext_xy[k, 1])
-            p1x, p1y = float(ext_xy[k + 1, 0]), float(ext_xy[k + 1, 1])
-            if math.hypot(p1x - p0x, p1y - p0y) < 0.15:
-                continue
-            w_enz_syn.append(np.array([
-                [p0x, p0y, g_min_asl],
-                [p1x, p1y, g_min_asl],
-                [p1x, p1y, eave_asl],
-                [p0x, p0y, eave_asl],
-                [p0x, p0y, g_min_asl],
-            ], dtype=np.float64))
-        if not w_enz_syn:
-            continue
-
-        w_rtd = [enz_to_rtd(f, cE, cN, base_elev) for f in w_enz_syn]
-        r_rtd = [enz_to_rtd(f, cE, cN, base_elev) for f in sub_r_enz]
-        fl_rtd = [enz_to_rtd(fl_enz, cE, cN, base_elev)]
-        all_rtd_pts = np.vstack(w_rtd + r_rtd + fl_rtd)
-        b_ctr = all_rtd_pts.mean(axis=0)
-        r_oriented = orient_faces_outward(r_rtd, None, "Roof", b_ctr)
-
-        b_c6 = None
-        if c6_store is not None:
-            b_c6 = c6_store.query_bbox(
-                float(all_rtd_pts[:, 0].min()), float(all_rtd_pts[:, 2].min()),
-                float(all_rtd_pts[:, 0].max()), float(all_rtd_pts[:, 2].max()),
-                pad_m=1.2,
-            )
-        res = cga_builder.build_cga_building(
-            building_id=next_bid,
-            egid=0,
-            uuid=tu or f"{u}_{idx_m:03d}",
-            name="",
-            objektart="Gebaeude Einzelhaus",
-            pts_enz=np.vstack(w_enz_syn + sub_r_enz),
-            w_rtd=w_rtd,
-            r_rtd=r_oriented,
-            fl_rtd=fl_rtd,
-            s_rtd=[],
-            sample_terrain_fn=lambda xs, zs: sample_heightmap(hm, xs, zs),
-            tx=0,
-            tz=0,
-            local_slot=0,
-            lidar_constraints=lidar_constraints,
-            lidar_c6_pts=b_c6,
-            sample_ground_edge_fn=sample_ground_edge_fn,
-        )
-        # Final check against actual baked plinth top polygon (sanitized footprints can expand slightly)
-        if res.zones:
-            p0_pts = res.zones[0].col_tris.reshape(-1, 3)
-            pl_enz_x = p0_pts[:, 0] + cE
-            pl_enz_y = -p0_pts[:, 2] + cN
-            p_hull = shapely.geometry.MultiPoint(np.column_stack([pl_enz_x, pl_enz_y])).convex_hull
-            if isinstance(p_hull, Polygon) and p_hull.area > 0.5:
-                ph_b = p_hull.bounds
-                if _overlaps_any(p_hull, ph_b, existing_wall_polys_enz) or _overlaps_any(p_hull, ph_b, emitted_final_polys):
+            acc = accs[pos_idx]
+            bv_idx = acc.get("bufferView")
+            if bv_idx is not None and bv_idx < len(bvs) and bin_data and acc.get("componentType") == 5126:
+                bv = bvs[bv_idx]
+                off = int(bv.get("byteOffset", 0)) + int(acc.get("byteOffset", 0))
+                cnt = int(acc.get("count", 0))
+                stride = int(bv.get("byteStride", 12))
+                if cnt > 0 and off + cnt * stride <= len(bin_data):
+                    if stride == 12:
+                        arr = np.frombuffer(bin_data, dtype="<f4", count=cnt * 3, offset=off).reshape(cnt, 3)
+                    else:
+                        arr = np.lib.stride_tricks.as_strided(
+                            np.frombuffer(bin_data, dtype=np.uint8, offset=off),
+                            shape=(cnt, 3),
+                            strides=(stride, 4),
+                        ).view("<f4")
+                    step = max(1, cnt // 500)
+                    pts_list.append(arr[::step, [0, 2]].astype(np.float64))
                     continue
-                emitted_final_polys.append((p_hull, ph_b))
-        final_center = 0.5 * (res.bounds_min + res.bounds_max)
-        tx = max(0, min(TILE_GRID - 1, int(math.floor((float(final_center[0]) + HALF_EXTENT_M) / TILE_SIZE_M))))
-        tz = max(0, min(TILE_GRID - 1, int(math.floor((float(final_center[2]) + HALF_EXTENT_M) / TILE_SIZE_M))))
-        slot = tile_slot_counter[(tx, tz)]
-        tile_slot_counter[(tx, tz)] += 1
-        res.tx = tx
-        res.tz = tz
-        res.local_slot = slot
-        next_bid += 1
-        raw_lim = float(all_rtd_pts[:, 1].max())
-        if b_c6 is not None and len(b_c6) >= 8:
-            raw_lim = max(raw_lim, float(b_c6[:, 1].max()))
-        results.append((res, raw_lim))
+            mn, mx = acc.get("min"), acc.get("max")
+            if mn and mx and len(mn) >= 3 and len(mx) >= 3:
+                pts_list.append(np.array([
+                    [mn[0], mn[2]], [mx[0], mn[2]], [mx[0], mx[2]], [mn[0], mx[2]],
+                ], dtype=np.float64))
+    if not pts_list:
+        return None
+    pts = np.vstack(pts_list) * float(scale)
+    yaw_rad = math.radians(float(yaw_deg))
+    c_y, s_y = math.cos(yaw_rad), math.sin(yaw_rad)
+    wx = pts[:, 0] * c_y + pts[:, 1] * s_y + float(px)
+    wz = -pts[:, 0] * s_y + pts[:, 1] * c_y + float(pz)
+    hull = shapely.geometry.MultiPoint(np.column_stack([wx, wz])).convex_hull
+    return hull if isinstance(hull, Polygon) and not hull.is_empty and hull.area > 0.5 else None
 
-    return results
+
+def sync_replaced_landmark_bids(
+    all_cga_buildings: list[cga_builder.CgaBuildingResult],
+    out_dir: Path,
+) -> set[int]:
+    """
+    Match each of the 9 `assets/kits/sion/landmarks/*/placements.json` packs against
+    `all_cga_buildings` by stable TLM UUIDs + GLB footprint overlap (>= 0.35),
+    respecting explicit exclusions (Chapelle Tous-les-Saints, Rue des Châteaux houses),
+    and write updated `replaces_cga_bids` deterministically BEFORE LOD2 export.
+    """
+    landmarks_root = out_dir.parent.parent / "kits" / "sion" / "landmarks"
+    if not landmarks_root.is_dir():
+        return set()
+
+    # Precompute 2D footprint polygons for all CGA buildings (Zone 0 plinth hull or bbox)
+    bldg_polys: list[tuple[cga_builder.CgaBuildingResult, Polygon]] = []
+    for b in all_cga_buildings:
+        bp: Polygon | None = None
+        if b.zones and len(b.zones[0].col_tris) > 0:
+            p0 = b.zones[0].col_tris.reshape(-1, 3)
+            h = shapely.geometry.MultiPoint(p0[:, [0, 2]]).convex_hull
+            if isinstance(h, Polygon) and not h.is_empty and h.area > 0.5:
+                bp = h
+        if bp is None:
+            bp = box(float(b.bounds_min[0]), float(b.bounds_min[2]), float(b.bounds_max[0]), float(b.bounds_max[2]))
+        bldg_polys.append((b, bp))
+
+    replaced_all: set[int] = set()
+    for manifest_path in sorted(landmarks_root.glob("*/placements.json")):
+        pack_name = manifest_path.parent.name
+        doc = json.loads(manifest_path.read_text(encoding="utf-8"))
+        placements = doc.get("placements") or []
+        if not placements:
+            continue
+
+        explicit_uuids = _LANDMARK_PACK_EXPLICIT_UUIDS.get(pack_name, set())
+        excluded_uuids = _LANDMARK_GLOBAL_EXCLUDED_UUIDS | _LANDMARK_PACK_EXCLUDED_UUIDS.get(pack_name, set())
+
+        glb_polys: list[Polygon] = []
+        for pl in placements:
+            glb_name = pl.get("glb")
+            if not glb_name:
+                continue
+            gp = _glb_placement_footprint_xz(
+                manifest_path.parent / glb_name,
+                float(pl.get("x", 0.0)),
+                float(pl.get("z", 0.0)),
+                float(pl.get("yawDeg", pl.get("yaw_deg", 0.0))),
+                float(pl.get("scale", 1.0)),
+            )
+            if gp is not None:
+                glb_polys.append(gp)
+
+        glb_union = unary_union(glb_polys) if glb_polys else None
+        matched_bids: list[int] = []
+        for b, bp in bldg_polys:
+            u_up = b.uuid.upper()
+            if u_up in excluded_uuids:
+                continue
+            is_match = False
+            if u_up in explicit_uuids:
+                is_match = True
+            elif pack_name == "gare_cff" and u_up.startswith("{GARE-PERRON-"):
+                is_match = True
+            elif pack_name == "stade_tourbillon" and b.name == "Stade de Tourbillon Pitch":
+                is_match = True
+            elif glb_union is not None and bp.intersects(glb_union):
+                inter_a = float(bp.intersection(glb_union).area)
+                ov = inter_a / max(1e-6, min(float(bp.area), float(glb_union.area)))
+                if ov >= 0.35:
+                    # For valere_ramparts, only match fortifications/terraces or explicit UUIDs
+                    if pack_name == "valere_ramparts":
+                        if b.micro_zone == cga_builder.MICRO_FORTRESS or b.objektart == "Mauer gross":
+                            is_match = True
+                    else:
+                        is_match = True
+            if is_match:
+                matched_bids.append(int(b.building_id))
+
+        matched_bids = sorted(set(matched_bids))
+        if doc.get("replaces_cga_bids") != matched_bids:
+            doc["replaces_cga_bids"] = matched_bids
+            manifest_path.write_text(json.dumps(doc, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        replaced_all.update(matched_bids)
+        print(f"  [Landmark Sync] {pack_name}: replaces_cga_bids={matched_bids}")
+
+    return replaced_all
+
+
+_CGA_WORKER_STATE: dict = {}
+
+
+def _cga_worker_init(hm_path_str: str, rstr_path_str: str, lidar_constraints: dict, cE: float, cN: float, base_elev: float) -> None:
+    hm = load_heightmap_u16z(Path(hm_path_str))
+    rstr_sampler = RstrGroundSampler(Path(rstr_path_str), hm)
+    _CGA_WORKER_STATE["hm"] = hm
+    _CGA_WORKER_STATE["sample_fn"] = lambda xs, zs: sample_heightmap(hm, xs, zs)
+    _CGA_WORKER_STATE["edge_fn"] = rstr_sampler.sample_edge_outward
+    _CGA_WORKER_STATE["lidar_constraints"] = lidar_constraints
+    _CGA_WORKER_STATE["cE"] = cE
+    _CGA_WORKER_STATE["cN"] = cN
+    _CGA_WORKER_STATE["base_elev"] = base_elev
+
+
+def _cga_worker_build(task: tuple[int, dict, np.ndarray]) -> tuple[int, cga_builder.CgaBuildingResult, float | None]:
+    bldg_id, rec, b_pts = task
+    fp: Polygon = rec["poly"]
+    u = rec["uuid"]
+    objektart = rec["objektart"]
+    name = rec["name"]
+    sample_fn = _CGA_WORKER_STATE["sample_fn"]
+    cE = _CGA_WORKER_STATE["cE"]
+    cN = _CGA_WORKER_STATE["cN"]
+    base_elev = _CGA_WORKER_STATE["base_elev"]
+
+    ext_xz = np.asarray(fp.exterior.coords, dtype=np.float64)
+    ext_y = np.asarray(sample_fn(ext_xz[:, 0], ext_xz[:, 1]), dtype=np.float64) + base_elev
+    pts_enz = np.column_stack([ext_xz[:, 0] + cE, -ext_xz[:, 1] + cN, ext_y])
+
+    res = cga_builder.build_cga_building(
+        building_id=bldg_id,
+        egid=0,
+        uuid=u,
+        name=name,
+        objektart=objektart,
+        pts_enz=pts_enz,
+        footprint_poly=fp,
+        sample_terrain_fn=sample_fn,
+        tx=0,
+        tz=0,
+        local_slot=0,
+        lidar_constraints=_CGA_WORKER_STATE["lidar_constraints"],
+        lidar_c6_pts=b_pts,
+        sample_ground_edge_fn=_CGA_WORKER_STATE["edge_fn"],
+    )
+    raw_lim: float | None = None
+    if len(b_pts) >= 8 and u.upper() not in cga_builder.HERO_LANDMARK_UUIDS:
+        raw_y_max = float(b_pts[:, 1].max())
+        if not (res.micro_zone == cga_builder.MICRO_CLAVAU and res.roof_y > raw_y_max + 0.75):
+            raw_lim = raw_y_max
+    return bldg_id, res, raw_lim
 
 
 def bake_cga_city(
-    all_records: list[tuple[str, dict, list[np.ndarray], list[np.ndarray], list[np.ndarray], list[np.ndarray]]],
     hm: np.ndarray,
     out_dir: Path,
     tiles_dir: Path,
@@ -4332,11 +3565,13 @@ def bake_cga_city(
     n0: float,
     e1: float,
     n1: float,
-    cache_dir: Path | None = None,
+    cache_dir: Path,
 ) -> tuple[str, list[dict], str]:
     """
-    Build watertight CGA zone decompositions for all buildings inside the 3km arena,
-    export tiles/city_<tx>_<tz>.rcga + tiles/city_lod2_<tx>_<tz>.glb + buildings_cga.bin,
+    Build watertight CGA zone decompositions for all buildings inside the 3km arena
+    purely from `TLM_GEBAEUDE_FOOTPRINT` + `swissSURFACE3D` Class-6/1 LiDAR,
+    sync landmark `replaces_cga_bids`, emit lockstep `buildings_manifest.json`,
+    export `tiles/city_<tx>_<tz>.rcga` + `tiles/city_lod2_<tx>_<tz>.glb` + `buildings_cga.bin`,
     and run automated watertightness & SupportMask DAG verification.
     """
     for stale in tiles_dir.glob("city_*.rcga"):
@@ -4345,31 +3580,106 @@ def bake_cga_city(
         stale.unlink()
 
     rstr_sampler = RstrGroundSampler(out_dir / "streets_sion.rstr", hm)
+    sample_fn = lambda xs, zs: sample_heightmap(hm, xs, zs)
 
-    filtered: list[tuple[tuple[str, str], str, dict, list[np.ndarray], list[np.ndarray], list[np.ndarray], list[np.ndarray]]] = []
-    for u, attrs, w_faces_enz, r_faces_enz, fl_faces_enz, s_faces_enz in all_records:
-        all_enz = np.vstack(w_faces_enz + r_faces_enz + fl_faces_enz)
-        cx_enz, cy_enz = float(all_enz[:, 0].mean()), float(all_enz[:, 1].mean())
-        if not (e0 + 2.0 <= cx_enz <= e1 - 2.0 and n0 + 2.0 <= cy_enz <= n1 - 2.0):
-            continue
-        egid_str = str(attrs.get("EGID", "")).strip()
-        sort_key = (egid_str.zfill(12) if egid_str.isdigit() else "~" + egid_str, u)
-        filtered.append((sort_key, u, attrs, w_faces_enz, r_faces_enz, fl_faces_enz, s_faces_enz))
+    tlm_footprints = _load_tlm_building_footprints(cache_dir, cE, cN, e0, n0, e1, n1)
+    lidar_constraints = mine_swisssurface3d.ensure_landmark_constraints(cache_dir)
 
-    filtered.sort(key=lambda item: item[0])
+    indexed_dir = cache_dir / "swisssurface3d" / "indexed_pts_v1"
+    if not (indexed_dir / "manifest.json").exists():
+        raise RuntimeError(f"Indexed swissSURFACE3D Class-6/1 store missing at {indexed_dir}")
+    t_c6 = time.perf_counter()
+    c6_store = _IndexedClass6Store(indexed_dir, cell_m=16.0)
+    print(
+        f"[Sion CGA] Indexed {c6_store.total_pts:,} Class 6 + {c6_store.total_c1_pts:,} Class 1 LiDAR points "
+        f"from {indexed_dir.name} in {time.perf_counter() - t_c6:.1f}s",
+        flush=True,
+    )
 
-    # Move ONLY newly rescued orphan roofs (previously swallowed by neighbor bboxes, tagged _rescued_orphan)
-    # out of `filtered` to be reconstructed and appended at the end, keeping every baseline BuildingId
-    # (including Valere=451, sion_2077=935, bid=405) 100% unchanged.
-    filtered_main = []
-    orphan_roof_records: list[tuple[str, dict, list[np.ndarray]]] = []
-    for item in filtered:
-        _sk, _u, _attrs, _wf, _rf, _flf, _sf = item
-        if _attrs.get("_rescued_orphan") and not _wf and _rf:
-            orphan_roof_records.append((_u, _attrs, _rf))
+    # Anti-Ghost Gate: filter TLM footprints against 2022 Class-6/1 LiDAR
+    surviving_records: list[tuple[dict, np.ndarray]] = []
+    dropped_ghosts = 0
+    rescued_c1_glass = 0
+
+    for rec in tlm_footprints:
+        fp: Polygon = rec["poly"]
+        u_up = rec["uuid"].upper()
+        obj_int = int(rec["obj_int"])
+        use_c1 = (obj_int == 17) or (u_up in cga_builder.HERO_LANDMARK_UUIDS)
+
+        terrain_min_y, terrain_max_y = cga_builder._sample_terrain_over_polygons([fp], sample_fn)
+        terrain_med_y = 0.5 * (terrain_min_y + terrain_max_y)
+        fp_eave_buf = fp.buffer(0.65, join_style="bevel")
+
+        raw_pts = c6_store.query_bbox(*fp.bounds, pad_m=0.8, include_class1=use_c1)
+        if len(raw_pts) > 0:
+            min_y_gate = terrain_min_y + (1.2 if use_c1 else 1.4)
+            m_ok = (raw_pts[:, 1] >= min_y_gate) & shapely.contains_xy(fp_eave_buf, raw_pts[:, 0], raw_pts[:, 2])
+            pts = raw_pts[m_ok]
         else:
-            filtered_main.append(item)
-    filtered = filtered_main
+            pts = np.empty((0, 3), dtype=np.float32)
+
+        if use_c1:
+            if len(pts) < 8:
+                dropped_ghosts += 1
+                continue
+        else:
+            fp_in = cga_builder._clean_polygon_2d(fp.buffer(-0.15), min_area=1.0) or fp
+            if len(pts) > 0:
+                pts_in = pts[shapely.contains_xy(fp_in, pts[:, 0], pts[:, 2])]
+            else:
+                pts_in = np.empty((0, 3), dtype=np.float32)
+
+            # 2m-cell coverage over footprint
+            bx0, bz0, bx1, bz1 = fp.bounds
+            cx0_2 = int(math.floor(bx0 / 2.0))
+            cx1_2 = int(math.floor(bx1 / 2.0))
+            cz0_2 = int(math.floor(bz0 / 2.0))
+            cz1_2 = int(math.floor(bz1 / 2.0))
+            xs_2 = (np.arange(cx0_2, cx1_2 + 1, dtype=np.float64) + 0.5) * 2.0
+            zs_2 = (np.arange(cz0_2, cz1_2 + 1, dtype=np.float64) + 0.5) * 2.0
+            gx2, gz2 = np.meshgrid(xs_2, zs_2)
+            in_2 = shapely.contains_xy(fp, gx2.ravel(), gz2.ravel())
+            n_fp_cells = max(1, int(np.count_nonzero(in_2)))
+            if len(pts_in) > 0:
+                occ_keys = np.unique(
+                    (np.floor(pts_in[:, 0] / 2.0).astype(np.int64) << 32)
+                    | (np.floor(pts_in[:, 2] / 2.0).astype(np.int64) & 0xFFFFFFFF)
+                )
+                cov_2m = len(occ_keys) / float(n_fp_cells)
+            else:
+                cov_2m = 0.0
+
+            min_pts_req = max(16, int(1.5 * fp.area))
+            fails_c6 = (
+                len(pts_in) < min_pts_req
+                or float(np.percentile(pts_in[:, 1], 75)) < terrain_med_y + 1.8
+                or cov_2m < 0.35
+            )
+            if fails_c6:
+                # Rescue glass/metal roofs where Class-6 was misclassified as Class-1
+                c1_cand = c6_store.query_bbox(*fp.bounds, pad_m=0.8, include_class1=True)
+                if len(c1_cand) > 0:
+                    m_c1_in = (c1_cand[:, 1] >= terrain_med_y + 1.8) & shapely.contains_xy(fp, c1_cand[:, 0], c1_cand[:, 2])
+                    c1_hi = c1_cand[m_c1_in]
+                else:
+                    c1_hi = np.empty((0, 3), dtype=np.float32)
+                if len(c1_hi) >= 16:
+                    m_c1_eave = (c1_cand[:, 1] >= terrain_min_y + 1.4) & shapely.contains_xy(fp_eave_buf, c1_cand[:, 0], c1_cand[:, 2])
+                    pts = c1_cand[m_c1_eave]
+                    rescued_c1_glass += 1
+                else:
+                    dropped_ghosts += 1
+                    continue
+
+        surviving_records.append((rec, pts))
+
+    surviving_records.sort(key=lambda item: (round(item[0]["cx"], 2), round(item[0]["cz"], 2), item[0]["uuid"]))
+    print(
+        f"[Sion CGA] Anti-ghost gate: kept={len(surviving_records)}, dropped={dropped_ghosts}, "
+        f"c1_glass_rescued={rescued_c1_glass}",
+        flush=True,
+    )
 
     tile_buildings: dict[tuple[int, int], list[cga_builder.CgaBuildingResult]] = defaultdict(list)
     tile_slot_counter: Counter[tuple[int, int]] = Counter()
@@ -4377,248 +3687,165 @@ def bake_cga_city(
     micro_counts: Counter[int] = Counter()
     raw_max_y_by_bid: dict[int, float] = {}
 
-    lidar_constraints = mine_swisssurface3d.ensure_landmark_constraints(cache_dir)
-
-    c6_store: _IndexedClass6Store | None = None
-    if cache_dir is not None:
-        indexed_dir = cache_dir / "swisssurface3d" / "indexed_pts_v1"
-        if (indexed_dir / "manifest.json").exists():
-            t_c6 = time.perf_counter()
-            c6_store = _IndexedClass6Store(indexed_dir, cell_m=16.0)
-            print(
-                f"[Sion CGA] Indexed {c6_store.total_pts:,} Class 6 + {c6_store.total_c1_pts:,} Class 1 LiDAR points "
-                f"from {indexed_dir.name} in {time.perf_counter() - t_c6:.1f}s",
-                flush=True,
-            )
-
     t_build_loop = time.perf_counter()
-    existing_wall_polys_enz: list[tuple[Polygon, tuple[float, float, float, float]]] = []
+    n_workers = max(1, min(6, (os.cpu_count() or 4) - 1))
+    hm_path = out_dir / "heightmap_05m.u16z"
+    rstr_path = out_dir / "streets_sion.rstr"
+    tasks = [(bldg_id, rec, b_pts) for bldg_id, (rec, b_pts) in enumerate(surviving_records)]
 
-    for bldg_id, (_sk, u, attrs, w_faces_enz, r_faces_enz, fl_faces_enz, s_faces_enz) in enumerate(filtered):
-        if bldg_id > 0 and bldg_id % 250 == 0:
-            print(f"  [Sion CGA] Built {bldg_id}/{len(filtered)} buildings ({time.perf_counter() - t_build_loop:.1f}s)...", flush=True)
-        all_enz = np.vstack(w_faces_enz + r_faces_enz + fl_faces_enz)
-        objektart = str(attrs.get("OBJEKTART", "") or "Gebaeude Einzelhaus")
-        name = str(attrs.get("NAME_KOMPLETT", "") or "")
-        egid_raw = str(attrs.get("EGID", "")).strip()
-        egid_int = int(egid_raw) if egid_raw.isdigit() else 0
-
-        if w_faces_enz:
-            if fl_faces_enz:
-                fl_p_list = []
-                for ff in fl_faces_enz:
-                    if len(ff) >= 3:
-                        fp_e = Polygon(ff[:, :2])
-                        if not fp_e.is_valid:
-                            fp_e = fp_e.buffer(0)
-                        if not fp_e.is_empty and fp_e.area > 0.1:
-                            fl_p_list.append(fp_e)
-                if fl_p_list:
-                    ep_u = unary_union(fl_p_list)
-                    ep_geoms = list(ep_u.geoms) if hasattr(ep_u, "geoms") else [ep_u]
-                    for ep_g in ep_geoms:
-                        if isinstance(ep_g, Polygon) and ep_g.area > 0.5:
-                            existing_wall_polys_enz.append((ep_g, ep_g.bounds))
-            else:
-                w_enz_pts = np.vstack(w_faces_enz)
-                ep_h = shapely.geometry.MultiPoint(w_enz_pts[:, :2]).convex_hull
-                if isinstance(ep_h, Polygon) and ep_h.area > 0.5:
-                    existing_wall_polys_enz.append((ep_h, ep_h.bounds))
-
-        w_rtd = [enz_to_rtd(f, cE, cN, base_elev) for f in w_faces_enz]
-        r_rtd = [enz_to_rtd(f, cE, cN, base_elev) for f in r_faces_enz]
-        fl_rtd = [enz_to_rtd(f, cE, cN, base_elev) for f in fl_faces_enz]
-        s_rtd = [enz_to_rtd(f, cE, cN, base_elev) for f in s_faces_enz]
-
-        all_rtd_pts = np.vstack(w_rtd + r_rtd + fl_rtd)
-
-        # Emit 0-zone empty-mesh slot for wall-less 0-height Offenes Gebaeude / Flugdach canopies
-        # so they vanish from render/collision/LOD2 while preserving contiguous bldg_id slots (0..N-1).
-        raw_min_y = float(all_rtd_pts[:, 1].min())
-        raw_max_y = float(all_rtd_pts[:, 1].max())
-        if (
-            objektart in ("Offenes Gebaeude", "Flugdach")
-            and not w_faces_enz
-            and (raw_max_y - raw_min_y) < 1.2
-            and u.upper() not in cga_builder.HERO_LANDMARK_UUIDS
-        ):
-            b_min = all_rtd_pts.min(axis=0).astype(np.float32)
-            b_max = all_rtd_pts.max(axis=0).astype(np.float32)
-            b_ctr = 0.5 * (b_min + b_max)
-            tx = max(0, min(TILE_GRID - 1, int(math.floor((float(b_ctr[0]) + HALF_EXTENT_M) / TILE_SIZE_M))))
-            tz = max(0, min(TILE_GRID - 1, int(math.floor((float(b_ctr[2]) + HALF_EXTENT_M) / TILE_SIZE_M))))
+    if n_workers > 1 and hm_path.exists():
+        print(f"[Sion CGA] Dispatching {len(tasks)} buildings across {n_workers} worker processes...", flush=True)
+        with concurrent.futures.ProcessPoolExecutor(
+            max_workers=n_workers,
+            initializer=_cga_worker_init,
+            initargs=(str(hm_path), str(rstr_path), lidar_constraints, cE, cN, base_elev),
+        ) as ex:
+            built_iter = ex.map(_cga_worker_build, tasks, chunksize=16)
+            for idx_done, (bldg_id, res, raw_lim) in enumerate(built_iter, 1):
+                if idx_done % 500 == 0:
+                    print(
+                        f"  [Sion CGA] Built {idx_done}/{len(tasks)} buildings ({time.perf_counter() - t_build_loop:.1f}s)...",
+                        flush=True,
+                    )
+                final_center = 0.5 * (res.bounds_min + res.bounds_max)
+                tx = max(0, min(TILE_GRID - 1, int(math.floor((float(final_center[0]) + HALF_EXTENT_M) / TILE_SIZE_M))))
+                tz = max(0, min(TILE_GRID - 1, int(math.floor((float(final_center[2]) + HALF_EXTENT_M) / TILE_SIZE_M))))
+                slot = tile_slot_counter[(tx, tz)]
+                tile_slot_counter[(tx, tz)] += 1
+                res.tx = tx
+                res.tz = tz
+                res.local_slot = slot
+                all_cga_buildings.append(res)
+                tile_buildings[(tx, tz)].append(res)
+                micro_counts[res.micro_zone] += 1
+                if raw_lim is not None:
+                    raw_max_y_by_bid[bldg_id] = raw_lim
+    else:
+        for bldg_id, rec, b_pts in tasks:
+            if bldg_id > 0 and bldg_id % 250 == 0:
+                print(
+                    f"  [Sion CGA] Built {bldg_id}/{len(tasks)} buildings ({time.perf_counter() - t_build_loop:.1f}s)...",
+                    flush=True,
+                )
+            fp: Polygon = rec["poly"]
+            u = rec["uuid"]
+            objektart = rec["objektart"]
+            name = rec["name"]
+            ext_xz = np.asarray(fp.exterior.coords, dtype=np.float64)
+            ext_y = np.asarray(sample_fn(ext_xz[:, 0], ext_xz[:, 1]), dtype=np.float64) + base_elev
+            pts_enz = np.column_stack([ext_xz[:, 0] + cE, -ext_xz[:, 1] + cN, ext_y])
+            res = cga_builder.build_cga_building(
+                building_id=bldg_id, egid=0, uuid=u, name=name, objektart=objektart,
+                pts_enz=pts_enz, footprint_poly=fp, sample_terrain_fn=sample_fn,
+                tx=0, tz=0, local_slot=0, lidar_constraints=lidar_constraints,
+                lidar_c6_pts=b_pts, sample_ground_edge_fn=rstr_sampler.sample_edge_outward,
+            )
+            final_center = 0.5 * (res.bounds_min + res.bounds_max)
+            tx = max(0, min(TILE_GRID - 1, int(math.floor((float(final_center[0]) + HALF_EXTENT_M) / TILE_SIZE_M))))
+            tz = max(0, min(TILE_GRID - 1, int(math.floor((float(final_center[2]) + HALF_EXTENT_M) / TILE_SIZE_M))))
             slot = tile_slot_counter[(tx, tz)]
             tile_slot_counter[(tx, tz)] += 1
-            empty_res = cga_builder.CgaBuildingResult(
-                building_id=bldg_id,
-                egid=egid_int,
-                uuid=u,
-                name=name,
-                objektart=objektart,
-                micro_zone=cga_builder.MICRO_RONQUOZ,
-                arch_style=cga_builder.ARCH_INDUSTRIAL,
-                tx=tx,
-                tz=tz,
-                local_slot=slot,
-                bounds_min=b_min,
-                bounds_max=b_max,
-                ground_y=float(b_min[1]),
-                roof_y=float(b_max[1]),
-                ground_anchored_mask=0,
-                zones=[],
-                lod2_tris=np.zeros((0, 3, 3), dtype=np.float32),
-                lod2_mats=np.zeros((0,), dtype=np.uint8),
-                lod2_solids=[],
-            )
-            all_cga_buildings.append(empty_res)
-            tile_buildings[(tx, tz)].append(empty_res)
-            micro_counts[empty_res.micro_zone] += 1
-            continue
+            res.tx = tx
+            res.tz = tz
+            res.local_slot = slot
+            all_cga_buildings.append(res)
+            tile_buildings[(tx, tz)].append(res)
+            micro_counts[res.micro_zone] += 1
+            if len(b_pts) >= 8 and u.upper() not in cga_builder.HERO_LANDMARK_UUIDS:
+                raw_y_max = float(b_pts[:, 1].max())
+                if not (res.micro_zone == cga_builder.MICRO_CLAVAU and res.roof_y > raw_y_max + 0.75):
+                    raw_max_y_by_bid[bldg_id] = raw_y_max
 
-        # Orient raw roofs outward when needed
-        s_tris = np.concatenate([triangulate_polygon_3d(f) for f in s_rtd], axis=0) if s_rtd else None
-        bldg_center = all_rtd_pts.mean(axis=0)
-        r_oriented = orient_faces_outward(r_rtd, s_tris, "Roof", bldg_center)
-
-        # Query raw Class 6 LiDAR points inside this building's XZ envelope for Cut 43f roof fitting
-        b_c6 = None
-        if c6_store is not None:
-            b_c6 = c6_store.query_bbox(
-                float(all_rtd_pts[:, 0].min()),
-                float(all_rtd_pts[:, 2].min()),
-                float(all_rtd_pts[:, 0].max()),
-                float(all_rtd_pts[:, 2].max()),
-                pad_m=1.2,
-            )
-
-        res = cga_builder.build_cga_building(
-            building_id=bldg_id,
-            egid=egid_int,
-            uuid=u,
-            name=name,
-            objektart=objektart,
-            pts_enz=all_enz,
-            w_rtd=w_rtd,
-            r_rtd=r_oriented,
-            fl_rtd=fl_rtd,
-            s_rtd=s_rtd,
-            sample_terrain_fn=lambda xs, zs: sample_heightmap(hm, xs, zs),
-            tx=0,
-            tz=0,
-            local_slot=0,
-            lidar_constraints=lidar_constraints,
-            lidar_c6_pts=b_c6,
-            sample_ground_edge_fn=rstr_sampler.sample_edge_outward,
-        )
-        final_center = 0.5 * (res.bounds_min + res.bounds_max)
-        tx = max(0, min(TILE_GRID - 1, int(math.floor((float(final_center[0]) + HALF_EXTENT_M) / TILE_SIZE_M))))
-        tz = max(0, min(TILE_GRID - 1, int(math.floor((float(final_center[2]) + HALF_EXTENT_M) / TILE_SIZE_M))))
-        slot = tile_slot_counter[(tx, tz)]
-        tile_slot_counter[(tx, tz)] += 1
-        res.tx = tx
-        res.tz = tz
-        res.local_slot = slot
-        all_cga_buildings.append(res)
-        tile_buildings[(tx, tz)].append(res)
-        micro_counts[res.micro_zone] += 1
-        if r_rtd and u.upper() not in cga_builder.HERO_LANDMARK_UUIDS:
-            raw_y_max = float(np.vstack(w_rtd + r_rtd + fl_rtd + s_rtd)[:, 1].max())
-            if b_c6 is not None and len(b_c6) >= 16:
-                raw_y_max = max(raw_y_max, float(b_c6[:, 1].max()))
-            if not (res.micro_zone == cga_builder.MICRO_CLAVAU and res.roof_y > raw_y_max + 0.75):
-                raw_max_y_by_bid[bldg_id] = raw_y_max
+    print(f"  [Sion CGA] Main loop finished: {len(surviving_records)} buildings in {time.perf_counter() - t_build_loop:.1f}s", flush=True)
 
     # Synthesize Cut 13e-1 TLM procedural landmarks, bridge, stadium extras & Clavau dry-stone walls
-    if cache_dir is not None:
-        tlm_data = _load_tlm_cut13e1_features(cache_dir, cE, cN, base_elev, e0, n0, e1, n1)
-        sample_fn = lambda xs, zs: sample_heightmap(hm, xs, zs)
-        existing_fps = [
-            box(float(b.bounds_min[0]), float(b.bounds_min[2]), float(b.bounds_max[0]), float(b.bounds_max[2]))
-            for b in all_cga_buildings
-        ]
-        extra_builders = [
-            cga_builder.build_pont_de_chandoline(
-                tlm_data["chandoline_lanes"], sample_fn, len(all_cga_buildings), tile_slot_counter
-            ),
-        ]
-        # Append in sequence so building_id remains contiguous [0 .. N-1]
-        for eb in extra_builders:
-            for item in eb:
-                item.building_id = len(all_cga_buildings)
-                all_cga_buildings.append(item)
-                tile_buildings[(item.tx, item.tz)].append(item)
-                micro_counts[item.micro_zone] += 1
+    tlm_data = _load_tlm_cut13e1_features(cache_dir, cE, cN, base_elev, e0, n0, e1, n1)
+    existing_fps = [
+        box(float(b.bounds_min[0]), float(b.bounds_min[2]), float(b.bounds_max[0]), float(b.bounds_max[2]))
+        for b in all_cga_buildings
+    ]
+    for item in cga_builder.build_pont_de_chandoline(
+        tlm_data["chandoline_lanes"], sample_fn, len(all_cga_buildings), tile_slot_counter
+    ):
+        item.building_id = len(all_cga_buildings)
+        all_cga_buildings.append(item)
+        tile_buildings[(item.tx, item.tz)].append(item)
+        micro_counts[item.micro_zone] += 1
 
-        for item in cga_builder.build_stade_extras(
-            tlm_data["stade_pitch"], sample_fn, len(all_cga_buildings), tile_slot_counter
-        ):
-            item.building_id = len(all_cga_buildings)
-            all_cga_buildings.append(item)
-            tile_buildings[(item.tx, item.tz)].append(item)
-            micro_counts[item.micro_zone] += 1
+    for item in cga_builder.build_stade_extras(
+        tlm_data["stade_pitch"], sample_fn, len(all_cga_buildings), tile_slot_counter
+    ):
+        item.building_id = len(all_cga_buildings)
+        all_cga_buildings.append(item)
+        tile_buildings[(item.tx, item.tz)].append(item)
+        micro_counts[item.micro_zone] += 1
 
-        for item in cga_builder.build_gare_perrons_and_catenary(
-            tlm_data["perrons"], tlm_data["rails"], sample_fn, len(all_cga_buildings), tile_slot_counter
-        ):
-            item.building_id = len(all_cga_buildings)
-            all_cga_buildings.append(item)
-            tile_buildings[(item.tx, item.tz)].append(item)
-            micro_counts[item.micro_zone] += 1
+    for item in cga_builder.build_gare_perrons_and_catenary(
+        tlm_data["perrons"], tlm_data["rails"], sample_fn, len(all_cga_buildings), tile_slot_counter
+    ):
+        item.building_id = len(all_cga_buildings)
+        all_cga_buildings.append(item)
+        tile_buildings[(item.tx, item.tz)].append(item)
+        micro_counts[item.micro_zone] += 1
 
-        for item in cga_builder.build_clavau_drystone_walls(
-            tlm_data["reben"], hm, existing_fps, sample_fn, len(all_cga_buildings), tile_slot_counter
-        ):
-            item.building_id = len(all_cga_buildings)
-            all_cga_buildings.append(item)
-            tile_buildings[(item.tx, item.tz)].append(item)
-            micro_counts[item.micro_zone] += 1
-
-        print(f"  [Sion CGA] Main loop finished: {len(filtered)} buildings in {time.perf_counter() - t_build_loop:.1f}s", flush=True)
-        # Cut 43f: Restore missing walled buildings from orphan swissBUILDINGS3D Roof-only records
-        # (e.g. Rue du Grand-Pont Old Town block {5061F63A-...}) using TLM_GEBAEUDE_FOOTPRINT.
-        if orphan_roof_records:
-            t_orph = time.perf_counter()
-            # Add procedural extra building footprints (0..3172) to exact polygon collision pool
-            for b_ex in all_cga_buildings:
-                if b_ex.zones and b_ex.building_id >= len(filtered):
-                    p0_ex = b_ex.zones[0].col_tris.reshape(-1, 3)
-                    if len(p0_ex) >= 3:
-                        ex_xy = np.column_stack([p0_ex[:, 0] + cE, -p0_ex[:, 2] + cN])
-                        ex_h = shapely.geometry.MultiPoint(ex_xy).convex_hull
-                        if isinstance(ex_h, Polygon) and ex_h.area > 0.5:
-                            existing_wall_polys_enz.append((ex_h, ex_h.bounds))
-            restored_items = _reconstruct_orphan_roof_buildings(
-                orphan_roof_records, existing_wall_polys_enz, hm, cache_dir,
-                cE, cN, base_elev, e0, n0, e1, n1,
-                c6_store, len(all_cga_buildings), tile_slot_counter, lidar_constraints,
-                sample_ground_edge_fn=rstr_sampler.sample_edge_outward,
-            )
-            print(f"[Sion CGA] Restored {len(restored_items)} walled buildings from {len(orphan_roof_records)} orphan roof record(s) in {time.perf_counter() - t_orph:.1f}s", flush=True)
-            for item, raw_lim in restored_items:
-                item.building_id = len(all_cga_buildings)
-                all_cga_buildings.append(item)
-                tile_buildings[(item.tx, item.tz)].append(item)
-                micro_counts[item.micro_zone] += 1
-                if raw_lim is not None:
-                    raw_max_y_by_bid[item.building_id] = raw_lim
+    for item in cga_builder.build_clavau_drystone_walls(
+        tlm_data["reben"], hm, existing_fps, sample_fn, len(all_cga_buildings), tile_slot_counter
+    ):
+        item.building_id = len(all_cga_buildings)
+        all_cga_buildings.append(item)
+        tile_buildings[(item.tx, item.tz)].append(item)
+        micro_counts[item.micro_zone] += 1
 
     print(
         f"[Sion CGA] Built {len(all_cga_buildings)} watertight CGA buildings across "
         f"{len(tile_buildings)}/{TILE_GRID*TILE_GRID} 192m tiles | microZones={dict(sorted(micro_counts.items()))}"
     )
 
-    replaced_landmark_bids: set[int] = set()
-    landmarks_root = out_dir.parent.parent / "kits" / "sion" / "landmarks"
-    if landmarks_root.is_dir():
-        for manifest_path in sorted(landmarks_root.glob("*/placements.json")):
-            try:
-                m_doc = json.loads(manifest_path.read_text(encoding="utf-8"))
-                bids = m_doc.get("replaces_cga_bids") or []
-                placements = m_doc.get("placements") or []
-                if bids and placements:
-                    replaced_landmark_bids.update(int(b) for b in bids)
-            except Exception:
-                pass
+    # Sync landmark replaces_cga_bids BEFORE export_city_lod2_glb
+    replaced_landmark_bids = sync_replaced_landmark_bids(all_cga_buildings, out_dir)
+
+    # Emit lockstep buildings_manifest.json directly from all_cga_buildings in exact 0..N-1 bIdx order
+    arch_names = {
+        cga_builder.ARCH_RESIDENTIAL: "residential",
+        cga_builder.ARCH_INDUSTRIAL: "industrial",
+        cga_builder.ARCH_FORTRESS: "fortress",
+    }
+    class_counts: Counter[str] = Counter()
+    manifest_entries: list[dict] = []
+    for b in all_cga_buildings:
+        class_counts[b.objektart] += 1
+        bmin = b.bounds_min
+        bmax = b.bounds_max
+        ctr = 0.5 * (bmin + bmax)
+        sz = bmax - bmin
+        manifest_entries.append({
+            "id": f"sion_{b.building_id:04d}",
+            "buildingId": int(b.building_id),
+            "uuid": b.uuid,
+            "name": b.name,
+            "class": b.objektart,
+            "archStyle": arch_names.get(b.arch_style, "residential"),
+            "tile": [int(b.tx), int(b.tz)],
+            "center": [round(float(v), 3) for v in ctr],
+            "size": [round(float(v), 3) for v in sz],
+            "groundY": round(float(b.ground_y), 3),
+            "roofY": round(float(b.roof_y), 3),
+            "zoneCount": int(len(b.zones)),
+        })
+    manifest = {
+        "map": "sion",
+        "coordinateSystem": "rusttodust_arena_gltf",
+        "attribution": "Federal Office of Topography swisstopo",
+        "sizeMeters": ARENA_SIZE_M,
+        "tileGrid": TILE_GRID,
+        "tileSizeMeters": TILE_SIZE_M,
+        "count": len(manifest_entries),
+        "classes": dict(class_counts.most_common()),
+        "buildings": manifest_entries,
+    }
+    manifest_path = out_dir / "buildings_manifest.json"
+    manifest_path.write_text(json.dumps(manifest, separators=(",", ":"), ensure_ascii=False), encoding="utf-8")
+    print(f"[Sion CGA] Exported lockstep buildings_manifest.json ({len(manifest_entries)} entries)")
 
     rcga_hashes: list[bytes] = []
     cga_tile_entries: list[dict] = []
@@ -4764,26 +3991,20 @@ def main() -> None:
         fp_res_tris: list[np.ndarray] = []
         fp_ind_tris: list[np.ndarray] = []
         fp_fort_tris: list[np.ndarray] = []
-        gdb_paths, _ = acquire_swisstopo_buildings(cache_dir, e0, n0, e1, n1)
-        all_records = _read_swissbuildings_records(gdb_paths, e0, n0, e1, n1)
-        for _u, attrs, w_faces_enz, r_faces_enz, fl_faces_enz, _s_faces_enz in all_records:
-            all_enz = np.vstack(w_faces_enz + r_faces_enz + fl_faces_enz)
-            cx_enz, cy_enz = float(all_enz[:, 0].mean()), float(all_enz[:, 1].mean())
-            if not (e0 + 2.0 <= cx_enz <= e1 - 2.0 and n0 + 2.0 <= cy_enz <= n1 - 2.0):
-                continue
-            objektart = str(attrs.get("OBJEKTART", "") or "Gebaeude Einzelhaus")
-            name = str(attrs.get("NAME_KOMPLETT", "") or "")
-            r_rtd = [enz_to_rtd(f, cE, cN, base_elev) for f in r_faces_enz]
-            arch_style = classify_building(objektart, name, all_enz, r_rtd)
-            for rf in r_rtd:
-                if len(rf) >= 3:
-                    tris = triangulate_polygon_3d(rf)
-                    if arch_style == "fortress":
-                        fp_fort_tris.extend(tris)
-                    elif arch_style == "industrial":
-                        fp_ind_tris.extend(tris)
-                    else:
-                        fp_res_tris.extend(tris)
+        tlm_fps = _load_tlm_building_footprints(cache_dir, cE, cN, e0, n0, e1, n1)
+        for rec in tlm_fps:
+            fp = rec["poly"]
+            gy_rtd = float(sample_heightmap(hm, rec["cx"], rec["cz"]))
+            arch_style = classify_building_surface(
+                rec["objektart"], rec["name"], rec["cx"] + cE, -rec["cz"] + cN, gy_rtd + base_elev
+            )
+            tris = _triangulate_footprint_for_surface(fp, y_val=gy_rtd)
+            if arch_style == "fortress":
+                fp_fort_tris.extend(tris)
+            elif arch_style == "industrial":
+                fp_ind_tris.extend(tris)
+            else:
+                fp_res_tris.extend(tris)
 
         tlm_gdb = cache_dir / "swissTLM3D_2026_LV95_LN02.gdb"
         print(f"[Sion Baker] Re-baking {SURFACE_TEX_RES}x{SURFACE_TEX_RES} terrain_surface.png + {SURFACE_MASK_RES}x{SURFACE_MASK_RES} terrain_surface_mask.png...")
@@ -4826,9 +4047,12 @@ def main() -> None:
         existing_meta = json.loads(meta_path.read_text(encoding="utf-8"))
         base_elev = float(existing_meta["baseElevationM"])
         hm = load_heightmap_u16z(out_dir / existing_meta.get("heightmapFile", "heightmap_05m.u16z"))
-        gdb_paths, _ = acquire_swisstopo_buildings(cache_dir, e0, n0, e1, n1)
-        all_records = _read_swissbuildings_records(gdb_paths, e0, n0, e1, n1)
-        fingerprint, cga_tiles, raw_roof_b64 = bake_cga_city(all_records, hm, out_dir, tiles_dir, cE, cN, base_elev, e0, n0, e1, n1, cache_dir=cache_dir)
+        fingerprint, cga_tiles, raw_roof_b64 = bake_cga_city(hm, out_dir, tiles_dir, cE, cN, base_elev, e0, n0, e1, n1, cache_dir=cache_dir)
+        existing_meta["sources"] = [
+            "ch.swisstopo.swissalti3d (0.5m DTM, Open Government Data)",
+            "ch.swisstopo.swisstlm3d (TLM_GEBAEUDE_FOOTPRINT 2D Footprints, Open Government Data)",
+            "ch.swisstopo.swisssurface3d (Class-6/1 LiDAR Roof Reconstruction, Open Government Data)",
+        ]
         existing_meta["cgaCatalogFile"] = "buildings_cga.bin"
         existing_meta["cgaCatalogVersion"] = cga_builder.RCGB_VERSION
         existing_meta["cgaAssetFingerprint"] = f"rcga:{fingerprint}"
@@ -4870,7 +4094,7 @@ def main() -> None:
         f"bldg {BUILDING_TILE_GRID}x{BUILDING_TILE_GRID} @ {BUILDING_TILE_SIZE_M:.0f}m) "
         f"EPSG:2056 center=({cE:.1f}, {cN:.1f}) bbox=[{e0:.1f}..{e1:.1f}, {n0:.1f}..{n1:.1f}]"
     )
-    tif_paths, gdb_paths, stac_ids = acquire_swisstopo_data(cache_dir, e0, n0, e1, n1)
+    tif_paths, stac_ids = acquire_swisstopo_data(cache_dir, e0, n0, e1, n1)
 
     wms_masks: dict[str, np.ndarray] | None = None
     try:
@@ -4933,7 +4157,8 @@ def main() -> None:
             "attribution": "Federal Office of Topography swisstopo",
             "sources": [
                 "ch.swisstopo.swissalti3d (0.5m DTM, Open Government Data)",
-                "ch.swisstopo.swissbuildings3d_3_0 (LOD2 3D Buildings, Open Government Data)",
+                "ch.swisstopo.swisstlm3d (TLM_GEBAEUDE_FOOTPRINT 2D Footprints, Open Government Data)",
+                "ch.swisstopo.swisssurface3d (Class-6/1 LiDAR Roof Reconstruction, Open Government Data)",
             ],
             "stacItems": stac_ids,
             "demAssetHash": dem_hash,
@@ -4984,111 +4209,22 @@ def main() -> None:
             raise RuntimeError(f"Total asset budget exceeded: {total_assets_bytes} bytes >= {MAX_TOTAL_ASSETS_BYTES}")
         return
 
-    all_records = _read_swissbuildings_records(gdb_paths, e0, n0, e1, n1)
-
-    # Spatial 6x6 tile buckets
-    tile_lod2_mats: dict[tuple[int, int], dict[str, list[np.ndarray]]] = defaultdict(lambda: defaultdict(list))
-    tile_col_tris: dict[tuple[int, int], list[np.ndarray]] = defaultdict(list)
-    tile_lod1_prepared: dict[tuple[int, int], list[tuple]] = defaultdict(list)
-    tile_bldg_counts: Counter[tuple[int, int]] = Counter()
-
     fp_res_tris: list[np.ndarray] = []
     fp_ind_tris: list[np.ndarray] = []
     fp_fort_tris: list[np.ndarray] = []
-
-    manifest_entries: list[dict] = []
-    class_counts: Counter[str] = Counter()
-
-    bldg_seq = 0
-    for u, attrs, w_faces_enz, r_faces_enz, fl_faces_enz, s_faces_enz in all_records:
-        all_enz = np.vstack(w_faces_enz + r_faces_enz + fl_faces_enz)
-        cx_enz, cy_enz = float(all_enz[:, 0].mean()), float(all_enz[:, 1].mean())
-        # Keep buildings whose centroid falls inside the 3072x3072 arena (with 2m edge margin)
-        if not (e0 + 2.0 <= cx_enz <= e1 - 2.0 and n0 + 2.0 <= cy_enz <= n1 - 2.0):
-            continue
-
-        bldg_seq += 1
-        bid = f"sion_{bldg_seq:04d}"
-        objektart = str(attrs.get("OBJEKTART", "") or "Gebaeude Einzelhaus")
-        name = str(attrs.get("NAME_KOMPLETT", "") or "")
-        class_counts[objektart] += 1
-
-        w_rtd = [enz_to_rtd(f, cE, cN, base_elev) for f in w_faces_enz]
-        r_rtd = [enz_to_rtd(f, cE, cN, base_elev) for f in r_faces_enz]
-        fl_rtd = [enz_to_rtd(f, cE, cN, base_elev) for f in fl_faces_enz]
-        s_rtd = [enz_to_rtd(f, cE, cN, base_elev) for f in s_faces_enz]
-
-        solid_tris = np.concatenate([triangulate_polygon_3d(f) for f in s_rtd], axis=0) if s_rtd else None
-        all_rtd_pts = np.vstack(w_rtd + r_rtd + fl_rtd)
-        bldg_center = all_rtd_pts.mean(axis=0)
-        bmin = all_rtd_pts.min(axis=0)
-        bmax = all_rtd_pts.max(axis=0)
-        box_center = (bmin + bmax) * 0.5
-
-        tx = max(0, min(BUILDING_TILE_GRID - 1, int(math.floor((float(box_center[0]) + HALF_EXTENT_M) / BUILDING_TILE_SIZE_M))))
-        tz = max(0, min(BUILDING_TILE_GRID - 1, int(math.floor((float(box_center[2]) + HALF_EXTENT_M) / BUILDING_TILE_SIZE_M))))
-        tkey = (tx, tz)
-        tile_bldg_counts[tkey] += 1
-
-        w_oriented = orient_faces_outward(w_rtd, solid_tris, "Wall", bldg_center)
-        r_oriented = orient_faces_outward(r_rtd, solid_tris, "Roof", bldg_center)
-        fl_oriented = orient_faces_outward(fl_rtd, solid_tris, "Floor", bldg_center)
-
-        arch_style = classify_building(objektart, name, all_enz, r_oriented)
-        wall_mat = {"fortress": "wall_fortress", "industrial": "wall_industrial", "residential": "wall_plaster"}[arch_style]
-        roof_mat = {"fortress": "roof_fortress", "industrial": "roof_industrial", "residential": "roof_terracotta"}[arch_style]
-
-        wall_tris = np.concatenate([triangulate_polygon_3d(f) for f in w_oriented], axis=0) if w_oriented else np.zeros((0, 3, 3))
-        roof_tris = np.concatenate([triangulate_polygon_3d(f) for f in r_oriented], axis=0) if r_oriented else np.zeros((0, 3, 3))
-
-        min_bldg_y = float(all_rtd_pts[:, 1].min())
-        max_bldg_y = float(all_rtd_pts[:, 1].max())
-        skirt_tol = 0.35 if arch_style == "fortress" else 0.85
-        skirt_tris_simp = build_foundation_skirt_tris(wall_tris, fl_oriented, hm, min_bldg_y, simplify_tol=skirt_tol)
-        in_core = (arch_style == "fortress") or (math.hypot(float(box_center[0]), float(box_center[2])) < 680.0)
-
-        prep = prepare_lod1_building(u, arch_style, objektart, in_core, w_oriented, r_oriented, wall_tris, roof_tris, skirt_tris_simp)
-        tile_lod1_prepared[tkey].append(prep)
-
-        # Clean coplanar LOD2 hull (walls + roofs + simplified foundation skirt; omits buried downward floor caps)
-        clean_walls = prep[7]
-        clean_roofs = prep[8]
-        clean_skirts = prep[9]
-
-        # Footprint triangles for terrain_surface.png plaza masks
-        if clean_roofs:
-            if arch_style == "fortress":
-                fp_fort_tris.extend(clean_roofs)
-            elif arch_style == "industrial":
-                fp_ind_tris.extend(clean_roofs)
-            else:
-                fp_res_tris.extend(clean_roofs)
-
-        if clean_walls:
-            tile_lod2_mats[tkey][wall_mat].extend(clean_walls)
-            tile_col_tris[tkey].extend(clean_walls)
-        if clean_roofs:
-            tile_lod2_mats[tkey][roof_mat].extend(clean_roofs)
-            tile_col_tris[tkey].extend(clean_roofs)
-        if clean_skirts:
-            tile_lod2_mats[tkey]["foundation_stone"].extend(clean_skirts)
-
-        manifest_entries.append(
-            {
-                "id": bid,
-                "uuid": u,
-                "name": name,
-                "class": objektart,
-                "archStyle": arch_style,
-                "tile": [tx, tz],
-                "center": [round(float(v), 3) for v in box_center],
-                "size": [round(float(v), 3) for v in (bmax - bmin)],
-                "groundY": round(min_bldg_y, 3),
-                "roofY": round(max_bldg_y, 3),
-                "wallCount": int(len(clean_walls)),
-                "roofCount": int(len(clean_roofs)),
-            }
+    tlm_fps = _load_tlm_building_footprints(cache_dir, cE, cN, e0, n0, e1, n1)
+    for rec in tlm_fps:
+        gy_rtd = float(sample_heightmap(hm, rec["cx"], rec["cz"]))
+        arch_style = classify_building_surface(
+            rec["objektart"], rec["name"], rec["cx"] + cE, -rec["cz"] + cN, gy_rtd + base_elev
         )
+        tris = _triangulate_footprint_for_surface(rec["poly"], y_val=gy_rtd)
+        if arch_style == "fortress":
+            fp_fort_tris.extend(tris)
+        elif arch_style == "industrial":
+            fp_ind_tris.extend(tris)
+        else:
+            fp_res_tris.extend(tris)
 
     # Bake 4096x4096 terrain_surface.png albedo + 2048x2048 terrain_surface_mask.png
     print(f"[Sion Baker] Synthesizing {SURFACE_TEX_RES}x{SURFACE_TEX_RES} terrain_surface.png + {SURFACE_MASK_RES}x{SURFACE_MASK_RES} terrain_surface_mask.png...")
@@ -5106,105 +4242,17 @@ def main() -> None:
     if len(surf_png) >= MAX_SURFACE_PNG_BYTES:
         raise RuntimeError(f"terrain_surface.png exceeded budget: {len(surf_png)} bytes")
 
-    # Export per-tile LOD2 GLBs & RCOL v1 collision bins
-    non_empty_tiles = sorted(tile_bldg_counts.keys())
-    tile_stats: dict[tuple[int, int], dict] = {}
-    total_lod2_tris = 0
-    total_lod2_bytes = 0
-    total_col_tris = 0
-    total_col_bytes = 0
-
-    for tkey in non_empty_tiles:
-        tx, tz = tkey
-        lod2_path = tiles_dir / f"lod2_{tx}_{tz}.glb"
-        col_path = tiles_dir / f"col_{tx}_{tz}.bin"
-        l2_tris, l2_bytes = export_glb(tile_lod2_mats[tkey], lod2_path, f"Sion_LOD2_{tx}_{tz}")
-        c_verts, c_tris, c_bytes, bmin, bmax = export_collision_bin(tile_col_tris[tkey], col_path, tx, tz)
-        total_lod2_tris += l2_tris
-        total_lod2_bytes += l2_bytes
-        total_col_tris += c_tris
-        total_col_bytes += c_bytes
-        tile_cx = -HALF_EXTENT_M + (tx + 0.5) * BUILDING_TILE_SIZE_M
-        tile_cz = -HALF_EXTENT_M + (tz + 0.5) * BUILDING_TILE_SIZE_M
-        tile_stats[tkey] = {
-            "tx": tx,
-            "tz": tz,
-            "lod2": f"tiles/lod2_{tx}_{tz}.glb",
-            "lod1": f"tiles/lod1_{tx}_{tz}.glb",
-            "collision": f"tiles/col_{tx}_{tz}.bin",
-            "buildingCount": int(tile_bldg_counts[tkey]),
-            "lod2Tris": int(l2_tris),
-            "lod2Bytes": int(l2_bytes),
-            "colVerts": int(c_verts),
-            "colTris": int(c_tris),
-            "colBytes": int(c_bytes),
-            "center": [round(tile_cx, 2), 0.0, round(tile_cz, 2)],
-            "boundsMin": bmin,
-            "boundsMax": bmax,
-        }
-
-    print(
-        f"[Sion Baker] Exported {len(non_empty_tiles)}/{TILE_GRID*TILE_GRID} non-empty LOD2+COL tiles: "
-        f"LOD2={total_lod2_tris:,} tris ({total_lod2_bytes/1e6:.2f} MB), "
-        f"COL={total_col_tris:,} tris ({total_col_bytes/1e6:.2f} MB)"
+    cga_fingerprint, cga_tiles, cga_raw_roof_b64 = bake_cga_city(
+        hm, out_dir, tiles_dir, cE, cN, base_elev, e0, n0, e1, n1, cache_dir=cache_dir
     )
-
-    # Adaptive procedural LOD1 across all tiles so combined GLB footprint stays strictly < 28 MB
-    bay_scale = 1.0
-    all_preps = [p for tkey in non_empty_tiles for p in tile_lod1_prepared[tkey]]
-    for attempt in range(16):
-        est_tris = 0
-        for prep in all_preps:
-            per_mat = generate_lod1_building(prep, bay_scale=bay_scale)
-            est_tris += sum(len(v) for v in per_mat.values())
-        print(f"  LOD1 global pass (bay_scale={bay_scale:.2f}): {est_tris:,} raw tris")
-        if est_tris <= MAX_LOD1_TRIS:
-            break
-        bay_scale *= max(1.16, math.sqrt(est_tris / (MAX_LOD1_TRIS * 0.90)))
-
-    total_lod1_tris = 0
-    total_lod1_bytes = 0
-    for tkey in non_empty_tiles:
-        tx, tz = tkey
-        t_mats: dict[str, list[np.ndarray]] = defaultdict(list)
-        for prep in tile_lod1_prepared[tkey]:
-            per_mat = generate_lod1_building(prep, bay_scale=bay_scale)
-            for mk, tlist in per_mat.items():
-                t_mats[mk].extend(tlist)
-        lod1_path = tiles_dir / f"lod1_{tx}_{tz}.glb"
-        l1_tris, l1_bytes = export_glb(t_mats, lod1_path, f"Sion_LOD1_{tx}_{tz}")
-        total_lod1_tris += l1_tris
-        total_lod1_bytes += l1_bytes
-        tile_stats[tkey]["lod1Tris"] = int(l1_tris)
-        tile_stats[tkey]["lod1Bytes"] = int(l1_bytes)
-
-    print(
-        f"[Sion Baker] Exported {len(non_empty_tiles)} LOD1 tiles (bay_scale={bay_scale:.2f}): "
-        f"{total_lod1_tris:,} tris ({total_lod1_bytes/1e6:.2f} MB)"
-    )
-
-    manifest = {
-        "map": "sion",
-        "coordinateSystem": "rusttodust_arena_gltf",
-        "attribution": "Federal Office of Topography swisstopo",
-        "sizeMeters": ARENA_SIZE_M,
-        "tileGrid": BUILDING_TILE_GRID,
-        "tileSizeMeters": BUILDING_TILE_SIZE_M,
-        "count": len(manifest_entries),
-        "classes": dict(class_counts.most_common()),
-        "buildings": manifest_entries,
-    }
-    manifest_path = out_dir / "buildings_manifest.json"
-    manifest_path.write_text(json.dumps(manifest, separators=(",", ":"), ensure_ascii=False), encoding="utf-8")
-
-    cga_fingerprint, cga_tiles, cga_raw_roof_b64 = bake_cga_city(all_records, hm, out_dir, tiles_dir, cE, cN, base_elev, e0, n0, e1, n1, cache_dir=cache_dir)
 
     meta = {
         "name": "Sion, Valais, Switzerland",
         "attribution": "Federal Office of Topography swisstopo",
         "sources": [
             "ch.swisstopo.swissalti3d (0.5m DTM, Open Government Data)",
-            "ch.swisstopo.swissbuildings3d_3_0 (LOD2 3D Buildings, Open Government Data)",
+            "ch.swisstopo.swisstlm3d (TLM_GEBAEUDE_FOOTPRINT 2D Footprints, Open Government Data)",
+            "ch.swisstopo.swisssurface3d (Class-6/1 LiDAR Roof Reconstruction, Open Government Data)",
         ],
         "stacItems": stac_ids,
         "demAssetHash": dem_hash,
@@ -5234,14 +4282,6 @@ def main() -> None:
         "surfaceMaskTexture": "terrain_surface_mask.png",
         "surfaceMaskTextureSize": SURFACE_MASK_RES,
         "surfaceMaskFormat": "png_rgba_rock_grass_asphalt_water",
-        "collisionFormat": {
-            "magic": "RCOL",
-            "version": 1,
-            "headerBytes": 48,
-            "headerLayout": "magic[4], uint32 version, int32 tx, int32 tz, uint32 vertexCount, uint32 indexCount, float32[3] boundsMin, float32[3] boundsMax",
-            "vertexLayout": "float32[vertexCount * 3] (X, Y, Z in arena glTF space)",
-            "indexLayout": "int32[indexCount] (CCW outward triangles)",
-        },
         "rowOrder": "north_to_south_z_neg_to_pos",
         "colOrder": "west_to_east_x_neg_to_pos",
         "coordinateTransform": {
@@ -5249,9 +4289,8 @@ def main() -> None:
             "Y": "Z_asl - baseElevationM (Up = +Y)",
             "Z": "-(N - centerN) (North = -Z)",
         },
-        "tileCount": len(non_empty_tiles),
-        "tiles": [tile_stats[k] for k in non_empty_tiles],
         "cgaCatalogFile": "buildings_cga.bin",
+        "cgaCatalogVersion": cga_builder.RCGB_VERSION,
         "cgaAssetFingerprint": f"rcga:{cga_fingerprint}",
         "cgaRawRoofYB64": cga_raw_roof_b64,
         "cgaTileGrid": TILE_GRID,
@@ -5273,15 +4312,11 @@ def main() -> None:
     existing_full_meta.update(outer_meta)
     meta_path.write_text(json.dumps(existing_full_meta, indent=2), encoding="utf-8")
 
-    combined_glb_bytes = total_lod1_bytes + total_lod2_bytes
     total_assets_bytes = sum(p.stat().st_size for p in out_dir.rglob("*") if p.is_file())
     print(
-        f"[Sion Baker] Summary: {len(manifest_entries)} buildings across {len(non_empty_tiles)} tiles | "
-        f"LOD1+LOD2 GLBs = {combined_glb_bytes/1e6:.2f} MB (< 28 MB limit) | "
+        f"[Sion Baker] Summary: {len(cga_tiles)} CGA tiles | "
         f"Total assets/maps/sion = {total_assets_bytes/1048576:.2f} MiB (<= {MAX_TOTAL_ASSETS_BYTES/1048576:.0f} MiB limit)"
     )
-    if combined_glb_bytes >= MAX_TILES_GLB_BYTES:
-        raise RuntimeError(f"Combined tile GLB budget exceeded: {combined_glb_bytes} bytes >= {MAX_TILES_GLB_BYTES}")
     if total_assets_bytes >= MAX_TOTAL_ASSETS_BYTES:
         raise RuntimeError(f"Total asset budget exceeded: {total_assets_bytes} bytes >= {MAX_TOTAL_ASSETS_BYTES}")
 

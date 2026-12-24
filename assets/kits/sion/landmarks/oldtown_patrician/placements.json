@@ -3,8 +3,9 @@
   "kit": "landmarks/oldtown_patrician",
   "coordinate_space": "sion_gltf_yup_meters",
   "replaces_cga_bids": [
-    3182,
-    226
+    2260,
+    2274,
+    2341
   ],
   "replaces_notes": "Replaces blank swisstopo CGA monoliths bid=3182 (Maison Supersaxo, 1505 Valais Renaissance patrician mansion at Rue Supersaxo / Rue de Conthey) and bid=226 (La Grenette, 1865-1869 neoclassical covered grain-market & civic gallery on Rue du Grand-Pont).",
   "total_bytes": 1618692,

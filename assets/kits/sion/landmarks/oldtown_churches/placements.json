@@ -3,8 +3,24 @@
   "kit": "landmarks/oldtown_churches",
   "coordinate_space": "sion_gltf_yup_meters",
   "replaces_cga_bids": [
-    107,
-    1135
+    1985,
+    2011,
+    2012,
+    2027,
+    2040,
+    2574,
+    2577,
+    2583,
+    2585,
+    2596,
+    2602,
+    2605,
+    2608,
+    2614,
+    2616,
+    2632,
+    2642,
+    2645
   ],
   "replaces_notes": "Replaces blank swisstopo CGA monoliths bid=107 (Eglise des Jesuites & Old College courtyard complex, Rue du Vieux-College) and bid=1135 (Eglise Saint-Theodule, Flamboyant Gothic 1514-1516, beside Place de la Planta & Cathedrale).",
   "placements": [
