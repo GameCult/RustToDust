@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Text.Json;
 using Godot;
 using RustToDust.Core;
 
@@ -9,7 +10,8 @@ namespace RustToDust.Client;
 public enum ClusterStreamId
 {
     ValereCliffs = 0,
-    CityRcga = 1
+    CityRcga = 1,
+    Foliage = 2
 }
 
 /// <summary>
@@ -23,6 +25,9 @@ public sealed partial class ClusterLodRenderer : Node3D
     public const string CullPhase1ShaderPath = "res://shaders/clod_cull_phase1.glsl";
     public const string CliffMaterialShaderPath = "res://shaders/clod_cluster_cliff.gdshader";
     public const string RcgaMaterialShaderPath = "res://shaders/clod_cluster_rcga.gdshader";
+    public const string FoliageCullInstancesShaderPath = "res://shaders/clod_foliage_cull_instances.glsl";
+    public const string FoliageCullClustersShaderPath = "res://shaders/clod_foliage_cull_clusters.glsl";
+    public const string FoliageMaterialShaderPath = "res://shaders/clod_cluster_foliage.gdshader";
 
     public const int MaxMainVisibleClusters = 16_384;
     public const int MaxShadowVisibleClusters = 8_192;
@@ -32,10 +37,16 @@ public sealed partial class ClusterLodRenderer : Node3D
     public const int RcgaMaxShadowVisibleClusters = 24_576;
     public const int RcgaMaxCandidateOccludedClusters = 64;
 
+    public const int FoliageMaxMainInstances = 131_072;
+    public const int FoliageMaxShadowInstances = 65_536;
+    public const int FoliageMaxNearTrees = 4_096;
+    public const float FoliageCanonicalHeightM = 14.0f;
+    private static readonly Aabb WorldSionAabb = new(new Vector3(-1600f, -100f, -1600f), new Vector3(3200f, 1000f, 3200f));
+
     public const int DummyMeshVertexCount = 372; // 124 tris * 3 verts (non-indexed)
     public const int PageAtlasWidthTexels = 8192; // 8192 * 8B (RGBA16UI) = 65536B (exact 1 page per row)
 
-    private const int StreamCount = 2;
+    private const int StreamCount = 3;
 
     [StructLayout(LayoutKind.Sequential, Pack = 4)]
     private struct GpuClodCluster
@@ -75,6 +86,42 @@ public sealed partial class ClusterLodRenderer : Node3D
         public uint FeedbackEnabled;
     }
 
+    [StructLayout(LayoutKind.Sequential, Pack = 4)]
+    private struct GpuFoliageTree
+    {
+        public Vector4 PosScale; // xyz = worldPos, w = scale
+        public Vector4 YawMeta;  // x = yawRad, y = tint01, z = windPhase, w = float(archetypeIdx)
+    }
+
+    [StructLayout(LayoutKind.Sequential, Pack = 4)]
+    private struct GpuFoliageArchetype
+    {
+        public uint RootOffset;
+        public uint RootCount;
+        public uint ClusterOffset;
+        public uint ClusterCount;
+        public float CanonCenterY;
+        public float CanonRadius;
+        public float MaxRootError;
+        public float Lod0Tris;
+    }
+
+    [StructLayout(LayoutKind.Sequential, Pack = 4)]
+    private struct FoliageCullUbo
+    {
+        public Vector4 Frustum0, Frustum1, Frustum2, Frustum3, Frustum4, Frustum5;
+        public Vector4 CamPosAndNear;
+        public Vector4 LodParams;
+        public uint TreeCount;
+        public uint MaxMainInstances;
+        public uint MaxShadowInstances;
+        public uint MaxNearTrees;
+        public uint MaxArchetypeChunks;
+        public uint PageCount;
+        public uint GroupCount;
+        public uint ArchetypeCount;
+    }
+
     private readonly struct FrameDispatchParams
     {
         public readonly Vector4 Frustum0, Frustum1, Frustum2, Frustum3, Frustum4, Frustum5;
@@ -107,6 +154,9 @@ public sealed partial class ClusterLodRenderer : Node3D
         public readonly int MaxShadowInstances;
         public readonly int MaxCandidateOccluded;
         public readonly bool EnableHiZCulling;
+        public readonly bool UseColorFormat;
+        public readonly bool PinAllPages;
+        public readonly bool IsInstanced;
 
         public ShaderMaterial? Material;
         public Rid MainMmRid;
@@ -136,7 +186,10 @@ public sealed partial class ClusterLodRenderer : Node3D
             int maxMainInstances,
             int maxShadowInstances,
             int maxCandidateOccluded,
-            bool enableHiZCulling)
+            bool enableHiZCulling,
+            bool useColorFormat = false,
+            bool pinAllPages = false,
+            bool isInstanced = false)
         {
             Id = id;
             ShaderPath = shaderPath;
@@ -144,14 +197,21 @@ public sealed partial class ClusterLodRenderer : Node3D
             MaxShadowInstances = maxShadowInstances;
             MaxCandidateOccluded = maxCandidateOccluded;
             EnableHiZCulling = enableHiZCulling;
+            UseColorFormat = useColorFormat;
+            PinAllPages = pinAllPages;
+            IsInstanced = isInstanced;
         }
     }
 
     private static readonly uint CullPhase1UboBytes = (uint)Marshal.SizeOf<CullPhase1Ubo>();
+    private static readonly uint FoliageCullUboBytes = (uint)Marshal.SizeOf<FoliageCullUbo>();
     private static readonly int GpuClusterBytes = Marshal.SizeOf<GpuClodCluster>();
+    private static readonly int GpuFoliageTreeBytes = Marshal.SizeOf<GpuFoliageTree>();
+    private static readonly int GpuFoliageArchetypeBytes = Marshal.SizeOf<GpuFoliageArchetype>();
 
     private readonly bool _isHeadless;
     private readonly byte[] _cullUboBytes = new byte[CullPhase1UboBytes];
+    private readonly byte[] _foliageCullUboBytes = new byte[FoliageCullUboBytes];
     private readonly byte[] _mode0PushBytes = new byte[16];
     private readonly byte[] _mode1PushBytes = new byte[16];
     private readonly byte[] _mode2PushBytes = new byte[16];
@@ -174,6 +234,23 @@ public sealed partial class ClusterLodRenderer : Node3D
     private Rid _cullShaderRid;
     private Rid _cullPipeRid;
     private Rid _cullUboRid;
+    private Rid _foliageStageAShaderRid;
+    private Rid _foliageStageAPipeRid;
+    private Rid _foliageStageBShaderRid;
+    private Rid _foliageStageBPipeRid;
+    private Rid _foliageCullUboRid;
+    private Rid _foliageTreeSsboRd;
+    private Rid _foliageArchetypeSsboRd;
+    private Rid _foliageTreeStateSsboRd;
+    private Rid _foliageNearWorklistSsboRd;
+    private Rid _foliageStageBDispatchCmdRd;
+    private int _foliageUploadedTreeCount;
+    private int _foliageMaxArchetypeChunks;
+    private int _foliageArchetypeCount;
+    private uint _foliageTreeStateBufferBytes;
+    private string? _mountedFoliageCatalogHash;
+    private SionTreeDestructionState? _lastSyncedDestruction;
+    private int _lastSyncedDestructionVersion = -1;
     private Rid _nearestMipSamplerRid;
     private Rid _fallbackHiZRid;
     private Rid _dummyPageAtlasRd;
@@ -184,7 +261,13 @@ public sealed partial class ClusterLodRenderer : Node3D
     private float _shadowMaxDistM = 280f;
 
     public bool IsActive =>
-        !_rdFailed && !_isHeadless && (IsStreamActive(ClusterStreamId.ValereCliffs) || IsStreamActive(ClusterStreamId.CityRcga));
+        !_rdFailed && !_isHeadless && (
+            IsStreamActive(ClusterStreamId.ValereCliffs) ||
+            IsStreamActive(ClusterStreamId.CityRcga) ||
+            IsStreamActive(ClusterStreamId.Foliage));
+
+    public long VirtualizedFoliageTriangleCount { get; private set; }
+    public int MountedFoliageInstanceCount { get; private set; }
 
     public bool IsStreamActive(ClusterStreamId streamId)
     {
@@ -247,6 +330,16 @@ public sealed partial class ClusterLodRenderer : Node3D
             RcgaMaxShadowVisibleClusters,
             RcgaMaxCandidateOccludedClusters,
             enableHiZCulling: false);
+        _streams[(int)ClusterStreamId.Foliage] = new ClusterStream(
+            ClusterStreamId.Foliage,
+            FoliageMaterialShaderPath,
+            FoliageMaxMainInstances,
+            FoliageMaxShadowInstances,
+            maxCandidateOccluded: 64,
+            enableHiZCulling: false,
+            useColorFormat: true,
+            pinAllPages: true,
+            isInstanced: true);
     }
 
     public void ConfigureCacheBudgetForTest(int maxAtlasSlots)
@@ -476,6 +569,203 @@ public sealed partial class ClusterLodRenderer : Node3D
         return IsStreamActive(ClusterStreamId.CityRcga);
     }
 
+    public bool TryMountFoliageStream(
+        string clodPath,
+        SionTreeCatalog trees,
+        AtmosphereSystem atmosphere)
+    {
+        ClusterStream stream = _streams[(int)ClusterStreamId.Foliage];
+        if (_isHeadless || _rdFailed || RenderingServer.GetRenderingDevice() is null)
+        {
+            SetStreamActive(ClusterStreamId.Foliage, false);
+            return false;
+        }
+
+        if (trees is null || trees.Count == 0 || string.IsNullOrWhiteSpace(clodPath) || !File.Exists(clodPath))
+        {
+            SetStreamActive(ClusterStreamId.Foliage, false);
+            return false;
+        }
+
+        string metaPath = Path.Combine(Path.GetDirectoryName(clodPath) ?? string.Empty, "foliage_species_meta.json");
+        if (!File.Exists(metaPath))
+        {
+            SetStreamActive(ClusterStreamId.Foliage, false);
+            return false;
+        }
+
+        EnsureSharedRenderingServerObjects();
+        EnsureStreamRenderingServerObjects(stream);
+
+        bool needAsset = !string.Equals(stream.LoadedClodPath, clodPath, StringComparison.OrdinalIgnoreCase) || stream.Asset is null;
+        bool needTrees = !string.Equals(_mountedFoliageCatalogHash, trees.AssetHash, StringComparison.Ordinal) || MountedFoliageInstanceCount != trees.Count;
+
+        if (needAsset || needTrees)
+        {
+            try
+            {
+                if (needAsset)
+                {
+                    ClusterLodAsset loaded = ClusterLodAsset.Open(clodPath);
+                    stream.Asset = loaded;
+                    stream.LoadedClodPath = clodPath;
+                    UploadStreamAssetToGpu(stream, loaded);
+                }
+
+                GpuFoliageArchetype[] archetypes = LoadFoliageSpeciesMeta(metaPath, out int maxArchChunks);
+                int treeCount = trees.Count;
+                var gpuTrees = new GpuFoliageTree[treeCount];
+                long totalVirtualTris = 0;
+                ReadOnlySpan<SionTreePlacement> span = trees.AsSpan();
+                for (int i = 0; i < treeCount; i++)
+                {
+                    ref readonly SionTreePlacement t = ref span[i];
+                    int archIdx = MapSionSpeciesToFoliageArchetype(t.Species, t.HeightM);
+                    if (archIdx >= archetypes.Length)
+                    {
+                        archIdx = 0;
+                    }
+                    totalVirtualTris += (long)archetypes[archIdx].Lod0Tris;
+
+                    float scale = Math.Clamp(t.HeightM / FoliageCanonicalHeightM, 0.25f, 3.0f);
+                    uint h = HashTreeInstance((uint)t.TreeId, t.X, t.Z);
+                    float tint01 = (h & 0xFFFFu) * (1f / 65535f);
+                    float windPhase = ((h >> 16) & 0xFFFFu) * (1f / 65535f);
+
+                    gpuTrees[i] = new GpuFoliageTree
+                    {
+                        PosScale = new Vector4(t.X, t.Y, t.Z, scale),
+                        YawMeta = new Vector4(t.Yaw, tint01, windPhase, archIdx)
+                    };
+                }
+
+                byte[] treeBytes = new byte[treeCount * GpuFoliageTreeBytes];
+                MemoryMarshal.AsBytes(gpuTrees.AsSpan()).CopyTo(treeBytes);
+                byte[] archBytes = new byte[archetypes.Length * GpuFoliageArchetypeBytes];
+                MemoryMarshal.AsBytes(archetypes.AsSpan()).CopyTo(archBytes);
+                uint stateBytesLen = (uint)Math.Max(16, ((treeCount + 15) / 16) * 4);
+                byte[] zeroStates = new byte[stateBytesLen];
+
+                int archCount = archetypes.Length;
+                RenderingServer.CallOnRenderThread(Callable.From(() =>
+                    RenderThreadUploadFoliageInstances(treeBytes, treeCount, archBytes, archCount, maxArchChunks, zeroStates)));
+
+                _mountedFoliageCatalogHash = trees.AssetHash;
+                _lastSyncedDestruction = null;
+                _lastSyncedDestructionVersion = -1;
+                MountedFoliageInstanceCount = treeCount;
+                VirtualizedFoliageTriangleCount = totalVirtualTris;
+            }
+            catch (Exception ex)
+            {
+                GD.PrintErr($"ClusterLodRenderer: failed to mount Foliage '{clodPath}': {ex.Message}");
+                stream.Asset = null;
+                stream.LoadedClodPath = null;
+                SetStreamActive(ClusterStreamId.Foliage, false);
+                return false;
+            }
+        }
+
+        if (atmosphere.Sun is not null && GodotObject.IsInstanceValid(atmosphere.Sun))
+        {
+            _shadowMaxDistM = atmosphere.Sun.DirectionalShadowMaxDistance;
+        }
+
+        SetStreamActive(ClusterStreamId.Foliage, true);
+        return IsStreamActive(ClusterStreamId.Foliage);
+    }
+
+    public void SyncFoliageDestruction(SionTreeDestructionState? destruction)
+    {
+        if (!IsStreamActive(ClusterStreamId.Foliage) || _rdFailed || _isHeadless)
+        {
+            return;
+        }
+
+        int ver = destruction?.RenderVersion ?? 0;
+        if (ReferenceEquals(_lastSyncedDestruction, destruction) && _lastSyncedDestructionVersion == ver)
+        {
+            return;
+        }
+        _lastSyncedDestruction = destruction;
+        _lastSyncedDestructionVersion = ver;
+
+        int treeCount = MountedFoliageInstanceCount;
+        uint alignedBytes = (uint)Math.Max(16, ((treeCount + 15) / 16) * 4);
+        byte[] stateUpload = new byte[alignedBytes];
+        if (destruction is not null)
+        {
+            ReadOnlySpan<byte> packed = destruction.PackedStates;
+            int copyLen = Math.Min(packed.Length, stateUpload.Length);
+            packed.Slice(0, copyLen).CopyTo(stateUpload);
+        }
+
+        RenderingServer.CallOnRenderThread(Callable.From(() =>
+        {
+            if (_rdInitialized && !_rdFailed && _rd is not null && _foliageTreeStateSsboRd.IsValid && stateUpload.Length <= _foliageTreeStateBufferBytes)
+            {
+                _rd.BufferUpdate(_foliageTreeStateSsboRd, 0u, (uint)stateUpload.Length, stateUpload);
+            }
+        }));
+    }
+
+    private static int MapSionSpeciesToFoliageArchetype(SionTreeSpecies species, float heightM) => species switch
+    {
+        SionTreeSpecies.QuercusPubescens => heightM < 7.5f ? 4 : 0,
+        SionTreeSpecies.PinusSylvestris or SionTreeSpecies.Cedrus => heightM < 7.2f ? 4 : 1,
+        SionTreeSpecies.PiceaAbies or SionTreeSpecies.Sequoiadendron => 2,
+        SionTreeSpecies.PopulusNigra or SionTreeSpecies.PlatanusAcerifolia or SionTreeSpecies.BetulaPendula or SionTreeSpecies.PlatanusMonumental => 3,
+        SionTreeSpecies.MalusOrchard => 5,
+        _ => 0
+    };
+
+    private static uint HashTreeInstance(uint treeId, float x, float z)
+    {
+        uint h = treeId * 0x9E3779B1u ^ (uint)BitConverter.SingleToInt32Bits(x) * 0x85EBCA77u ^ (uint)BitConverter.SingleToInt32Bits(z) * 0xC2B2AE3Du;
+        h ^= h >> 16;
+        h *= 0x7FEB352Du;
+        h ^= h >> 15;
+        h *= 0x846CA68Bu;
+        h ^= h >> 16;
+        return h;
+    }
+
+    private static GpuFoliageArchetype[] LoadFoliageSpeciesMeta(string metaPath, out int maxArchChunks)
+    {
+        using var fs = File.OpenRead(metaPath);
+        using var doc = JsonDocument.Parse(fs);
+        var arr = doc.RootElement.GetProperty("species");
+        int count = arr.GetArrayLength();
+        var list = new GpuFoliageArchetype[count];
+        int maxTotal = 1;
+        int idx = 0;
+        foreach (JsonElement el in arr.EnumerateArray())
+        {
+            uint rootOff = el.GetProperty("rootOffset").GetUInt32();
+            uint rootCnt = el.GetProperty("rootCount").GetUInt32();
+            uint clusOff = el.GetProperty("clusterOffset").GetUInt32();
+            uint clusCnt = el.GetProperty("clusterCount").GetUInt32();
+            int archIdx = el.GetProperty("archetypeIdx").GetInt32();
+            int dst = (archIdx >= 0 && archIdx < count) ? archIdx : idx;
+            list[dst] = new GpuFoliageArchetype
+            {
+                RootOffset = rootOff,
+                RootCount = rootCnt,
+                ClusterOffset = clusOff,
+                ClusterCount = clusCnt,
+                CanonCenterY = el.GetProperty("canonCenterY").GetSingle(),
+                CanonRadius = el.GetProperty("canonRadius").GetSingle(),
+                MaxRootError = el.GetProperty("maxRootError").GetSingle(),
+                Lod0Tris = el.GetProperty("lod0Tris").GetUInt32()
+            };
+            int total = (int)(rootCnt + clusCnt);
+            if (total > maxTotal) maxTotal = total;
+            idx++;
+        }
+        maxArchChunks = Math.Max(1, (maxTotal + 63) / 64);
+        return list;
+    }
+
     public void SyncCliffMaterialAndHiZBinding(TerrainRenderer terrain, AtmosphereSystem atmosphere, float elapsedSeconds)
     {
         ClusterStream stream = _streams[(int)ClusterStreamId.ValereCliffs];
@@ -612,7 +902,7 @@ public sealed partial class ClusterLodRenderer : Node3D
             stream.MainMmRid,
             stream.MaxMainInstances,
             RenderingServer.MultimeshTransformFormat.Transform3D,
-            colorFormat: false,
+            colorFormat: stream.UseColorFormat,
             customDataFormat: true,
             useIndirect: true);
         RenderingServer.MultimeshSetCustomAabb(stream.MainMmRid, initialBounds);
@@ -623,7 +913,7 @@ public sealed partial class ClusterLodRenderer : Node3D
             stream.ShadowMmRid,
             stream.MaxShadowInstances,
             RenderingServer.MultimeshTransformFormat.Transform3D,
-            colorFormat: false,
+            colorFormat: stream.UseColorFormat,
             customDataFormat: true,
             useIndirect: true);
         RenderingServer.MultimeshSetCustomAabb(stream.ShadowMmRid, initialBounds);
@@ -660,13 +950,16 @@ public sealed partial class ClusterLodRenderer : Node3D
         Vector3 bSize = bMax - bMin;
         var boundsAabb = new Aabb(bMin, bSize);
 
+        // Soul Fix 1B: instanced foliage streams must use the world Sion arena AABB for MultiMesh frustum culling,
+        // while still passing canonical tree-local bounds to the shader for vertex dequantization.
+        Aabb mmAabb = stream.IsInstanced ? WorldSionAabb : boundsAabb;
         if (stream.MainMmRid.IsValid)
         {
-            RenderingServer.MultimeshSetCustomAabb(stream.MainMmRid, boundsAabb);
+            RenderingServer.MultimeshSetCustomAabb(stream.MainMmRid, mmAabb);
         }
         if (stream.ShadowMmRid.IsValid)
         {
-            RenderingServer.MultimeshSetCustomAabb(stream.ShadowMmRid, boundsAabb);
+            RenderingServer.MultimeshSetCustomAabb(stream.ShadowMmRid, mmAabb);
         }
         if (stream.Material is not null)
         {
@@ -818,6 +1111,7 @@ public sealed partial class ClusterLodRenderer : Node3D
 
         bool activeCliffs = IsStreamActive(ClusterStreamId.ValereCliffs);
         bool activeRcga = IsStreamActive(ClusterStreamId.CityRcga);
+        bool activeFoliage = IsStreamActive(ClusterStreamId.Foliage);
 
         RenderingServer.CallOnRenderThread(Callable.From(() =>
         {
@@ -867,6 +1161,10 @@ public sealed partial class ClusterLodRenderer : Node3D
             {
                 RenderThreadDispatchPhase1(_streams[(int)ClusterStreamId.CityRcga], frameParams);
             }
+            if (activeFoliage)
+            {
+                RenderThreadDispatchFoliage(_streams[(int)ClusterStreamId.Foliage], frameParams);
+            }
         }));
     }
 
@@ -890,8 +1188,22 @@ public sealed partial class ClusterLodRenderer : Node3D
             _rdFailed = true;
             return;
         }
+        if (!TryCompileComputeFromFile(rd, FoliageCullInstancesShaderPath, "clod_foliage_cull_instances", out _foliageStageAShaderRid, out _foliageStageAPipeRid))
+        {
+            _rdFailed = true;
+            return;
+        }
+        if (!TryCompileComputeFromFile(rd, FoliageCullClustersShaderPath, "clod_foliage_cull_clusters", out _foliageStageBShaderRid, out _foliageStageBPipeRid))
+        {
+            _rdFailed = true;
+            return;
+        }
 
         _cullUboRid = rd.UniformBufferCreate(CullPhase1UboBytes);
+        _foliageCullUboRid = rd.UniformBufferCreate(FoliageCullUboBytes);
+        _foliageNearWorklistSsboRd = rd.StorageBufferCreate((uint)(8 + FoliageMaxNearTrees * 8));
+        // Soul Fix 2A: indirect dispatch buffer MUST carry StorageBufferUsage.Indirect!
+        _foliageStageBDispatchCmdRd = rd.StorageBufferCreate(16u, Array.Empty<byte>(), RenderingDevice.StorageBufferUsage.Indirect);
 
         _nearestMipSamplerRid = rd.SamplerCreate(new RDSamplerState
         {
@@ -984,7 +1296,7 @@ public sealed partial class ClusterLodRenderer : Node3D
         }
 
         stream.ClusterDescSsboRd = _rd.StorageBufferCreate((uint)clusterBytes.Length, clusterBytes);
-        bool cacheOk = _pageCache.MountStream(_rd, (int)stream.Id, asset);
+        bool cacheOk = _pageCache.MountStream(_rd, (int)stream.Id, asset, pinAllPages: stream.PinAllPages);
         if (!stream.ClusterDescSsboRd.IsValid || !cacheOk || !_pageCache.PageAtlasTexRd.IsValid)
         {
             GD.PrintErr($"ClusterLodRenderer: failed to upload cluster descriptors or mount ClusterPageCache for stream {stream.Id}.");
@@ -1026,6 +1338,162 @@ public sealed partial class ClusterLodRenderer : Node3D
                 _hiZEffect.UpdateClusterBinding(b => { b.PageAtlasTexRd = atlasRd; });
             }
         }
+    }
+
+    private void RenderThreadUploadFoliageInstances(
+        byte[] treeBytes,
+        int treeCount,
+        byte[] archBytes,
+        int archCount,
+        int maxArchChunks,
+        byte[] zeroStates)
+    {
+        if (!_rdInitialized)
+        {
+            RenderThreadInitBaseResources();
+        }
+        if (_rdFailed || _rd is null)
+        {
+            return;
+        }
+
+        if (_foliageTreeSsboRd.IsValid) { _rd.FreeRid(_foliageTreeSsboRd); _foliageTreeSsboRd = new Rid(); }
+        if (_foliageArchetypeSsboRd.IsValid) { _rd.FreeRid(_foliageArchetypeSsboRd); _foliageArchetypeSsboRd = new Rid(); }
+        if (_foliageTreeStateSsboRd.IsValid) { _rd.FreeRid(_foliageTreeStateSsboRd); _foliageTreeStateSsboRd = new Rid(); }
+
+        _foliageTreeSsboRd = _rd.StorageBufferCreate((uint)treeBytes.Length, treeBytes);
+        _foliageArchetypeSsboRd = _rd.StorageBufferCreate((uint)archBytes.Length, archBytes);
+        _foliageTreeStateSsboRd = _rd.StorageBufferCreate((uint)zeroStates.Length, zeroStates);
+        _foliageTreeStateBufferBytes = (uint)zeroStates.Length;
+        _foliageUploadedTreeCount = treeCount;
+        _foliageArchetypeCount = archCount;
+        _foliageMaxArchetypeChunks = maxArchChunks;
+    }
+
+    private void RenderThreadDispatchFoliage(ClusterStream stream, FrameDispatchParams p)
+    {
+        int streamId = (int)stream.Id;
+        if (!_rdInitialized || _rdFailed || _rd is null || _foliageUploadedTreeCount <= 0 || _foliageArchetypeCount <= 0
+            || !_pageCache.IsStreamMounted(streamId))
+        {
+            return;
+        }
+        if (!stream.ClusterDescSsboRd.IsValid || !stream.MainCmdRd.IsValid || !stream.MainBufRd.IsValid
+            || !stream.ShadowCmdRd.IsValid || !stream.ShadowBufRd.IsValid
+            || !_foliageTreeSsboRd.IsValid || !_foliageArchetypeSsboRd.IsValid || !_foliageTreeStateSsboRd.IsValid
+            || !_foliageNearWorklistSsboRd.IsValid || !_foliageStageBDispatchCmdRd.IsValid)
+        {
+            return;
+        }
+
+        var ubo = new FoliageCullUbo
+        {
+            Frustum0 = p.Frustum0,
+            Frustum1 = p.Frustum1,
+            Frustum2 = p.Frustum2,
+            Frustum3 = p.Frustum3,
+            Frustum4 = p.Frustum4,
+            Frustum5 = p.Frustum5,
+            CamPosAndNear = new Vector4(p.CamPos.X, p.CamPos.Y, p.CamPos.Z, p.NearM),
+            LodParams = new Vector4(p.PxPerMeterAtUnitDist, p.MainErrorBudgetPx, p.ShadowErrorBudgetPx, p.ShadowMaxDistM),
+            TreeCount = (uint)_foliageUploadedTreeCount,
+            MaxMainInstances = (uint)stream.MaxMainInstances,
+            MaxShadowInstances = (uint)stream.MaxShadowInstances,
+            MaxNearTrees = FoliageMaxNearTrees,
+            MaxArchetypeChunks = (uint)_foliageMaxArchetypeChunks,
+            PageCount = (uint)stream.UploadedPageCount,
+            GroupCount = (uint)stream.UploadedGroupCount,
+            ArchetypeCount = (uint)_foliageArchetypeCount
+        };
+        MemoryMarshal.Write(_foliageCullUboBytes.AsSpan(0, (int)FoliageCullUboBytes), in ubo);
+        _rd.BufferUpdate(_foliageCullUboRid, 0u, FoliageCullUboBytes, _foliageCullUboBytes);
+
+        Rid pageResRd = _pageCache.GetPageResidentSsboRd(streamId);
+        Rid groupResRd = _pageCache.GetGroupResidentSsboRd(streamId);
+
+        static RDUniform MakeUbo(int binding, Rid rid)
+        {
+            var u = new RDUniform { UniformType = RenderingDevice.UniformType.UniformBuffer, Binding = binding };
+            u.AddId(rid);
+            return u;
+        }
+        static RDUniform MakeSsbo(int binding, Rid rid)
+        {
+            var u = new RDUniform { UniformType = RenderingDevice.UniformType.StorageBuffer, Binding = binding };
+            u.AddId(rid);
+            return u;
+        }
+
+        Rid uSetA = UniformSetCacheRD.GetCache(
+            _foliageStageAShaderRid,
+            0,
+            new Godot.Collections.Array<RDUniform>
+            {
+                MakeUbo(0, _foliageCullUboRid),
+                MakeSsbo(1, _foliageTreeSsboRd),
+                MakeSsbo(2, _foliageArchetypeSsboRd),
+                MakeSsbo(3, stream.ClusterDescSsboRd),
+                MakeSsbo(4, pageResRd),
+                MakeSsbo(5, _foliageTreeStateSsboRd),
+                MakeSsbo(6, stream.MainCmdRd),
+                MakeSsbo(7, stream.MainBufRd),
+                MakeSsbo(8, stream.ShadowCmdRd),
+                MakeSsbo(9, stream.ShadowBufRd),
+                MakeSsbo(10, _foliageNearWorklistSsboRd),
+                MakeSsbo(11, _foliageStageBDispatchCmdRd)
+            });
+
+        Rid uSetB = UniformSetCacheRD.GetCache(
+            _foliageStageBShaderRid,
+            0,
+            new Godot.Collections.Array<RDUniform>
+            {
+                MakeUbo(0, _foliageCullUboRid),
+                MakeSsbo(1, _foliageTreeSsboRd),
+                MakeSsbo(2, _foliageArchetypeSsboRd),
+                MakeSsbo(3, stream.ClusterDescSsboRd),
+                MakeSsbo(4, pageResRd),
+                MakeSsbo(5, groupResRd),
+                MakeSsbo(6, _foliageTreeStateSsboRd),
+                MakeSsbo(7, stream.MainCmdRd),
+                MakeSsbo(8, stream.MainBufRd),
+                MakeSsbo(9, stream.ShadowCmdRd),
+                MakeSsbo(10, stream.ShadowBufRd),
+                MakeSsbo(11, _foliageNearWorklistSsboRd)
+            });
+
+        uint treeGroups = (uint)((_foliageUploadedTreeCount + 63) / 64);
+
+        long cl = _rd.ComputeListBegin();
+        _rd.ComputeListBindComputePipeline(cl, _foliageStageAPipeRid);
+        _rd.ComputeListBindUniformSet(cl, uSetA, 0);
+
+        // Stage A Mode 0: reset indirect draw commands, NearWorkCount, and StageBDispatchCmd
+        _rd.ComputeListSetPushConstant(cl, _mode0PushBytes, (uint)_mode0PushBytes.Length);
+        _rd.ComputeListDispatch(cl, 1u, 1u, 1u);
+        _rd.ComputeListAddBarrier(cl);
+
+        // Stage A Mode 1: per-tree frustum + shadow distance + distant root direct-emit + near worklist append
+        _rd.ComputeListSetPushConstant(cl, _mode1PushBytes, (uint)_mode1PushBytes.Length);
+        _rd.ComputeListDispatch(cl, Math.Max(1u, treeGroups), 1u, 1u);
+        _rd.ComputeListAddBarrier(cl);
+
+        // Stage A Mode 2: clamp NearWorkCount <= 4096 and write StageBDispatchCmd.x
+        _rd.ComputeListSetPushConstant(cl, _mode2PushBytes, (uint)_mode2PushBytes.Length);
+        _rd.ComputeListDispatch(cl, 1u, 1u, 1u);
+        _rd.ComputeListAddBarrier(cl);
+
+        // Stage B Mode 1: indirect dispatch over near trees x archetype cluster chunks
+        _rd.ComputeListBindComputePipeline(cl, _foliageStageBPipeRid);
+        _rd.ComputeListBindUniformSet(cl, uSetB, 0);
+        _rd.ComputeListSetPushConstant(cl, _mode1PushBytes, (uint)_mode1PushBytes.Length);
+        _rd.ComputeListDispatchIndirect(cl, _foliageStageBDispatchCmdRd, 0u);
+        _rd.ComputeListAddBarrier(cl);
+
+        // Stage B Mode 2: clamp MainCmd[1] <= 131_072 and ShadowCmd[1] <= 65_536
+        _rd.ComputeListSetPushConstant(cl, _mode2PushBytes, (uint)_mode2PushBytes.Length);
+        _rd.ComputeListDispatch(cl, 1u, 1u, 1u);
+        _rd.ComputeListEnd();
     }
 
     private void RenderThreadDispatchPhase1(ClusterStream stream, FrameDispatchParams p)
@@ -1262,6 +1730,16 @@ public sealed partial class ClusterLodRenderer : Node3D
         if (_cullPipeRid.IsValid) { rd.FreeRid(_cullPipeRid); _cullPipeRid = new Rid(); }
         if (_cullShaderRid.IsValid) { rd.FreeRid(_cullShaderRid); _cullShaderRid = new Rid(); }
         if (_cullUboRid.IsValid) { rd.FreeRid(_cullUboRid); _cullUboRid = new Rid(); }
+        if (_foliageStageAPipeRid.IsValid) { rd.FreeRid(_foliageStageAPipeRid); _foliageStageAPipeRid = new Rid(); }
+        if (_foliageStageAShaderRid.IsValid) { rd.FreeRid(_foliageStageAShaderRid); _foliageStageAShaderRid = new Rid(); }
+        if (_foliageStageBPipeRid.IsValid) { rd.FreeRid(_foliageStageBPipeRid); _foliageStageBPipeRid = new Rid(); }
+        if (_foliageStageBShaderRid.IsValid) { rd.FreeRid(_foliageStageBShaderRid); _foliageStageBShaderRid = new Rid(); }
+        if (_foliageCullUboRid.IsValid) { rd.FreeRid(_foliageCullUboRid); _foliageCullUboRid = new Rid(); }
+        if (_foliageTreeSsboRd.IsValid) { rd.FreeRid(_foliageTreeSsboRd); _foliageTreeSsboRd = new Rid(); }
+        if (_foliageArchetypeSsboRd.IsValid) { rd.FreeRid(_foliageArchetypeSsboRd); _foliageArchetypeSsboRd = new Rid(); }
+        if (_foliageTreeStateSsboRd.IsValid) { rd.FreeRid(_foliageTreeStateSsboRd); _foliageTreeStateSsboRd = new Rid(); }
+        if (_foliageNearWorklistSsboRd.IsValid) { rd.FreeRid(_foliageNearWorklistSsboRd); _foliageNearWorklistSsboRd = new Rid(); }
+        if (_foliageStageBDispatchCmdRd.IsValid) { rd.FreeRid(_foliageStageBDispatchCmdRd); _foliageStageBDispatchCmdRd = new Rid(); }
         if (_nearestMipSamplerRid.IsValid) { rd.FreeRid(_nearestMipSamplerRid); _nearestMipSamplerRid = new Rid(); }
         if (_fallbackHiZRid.IsValid) { rd.FreeRid(_fallbackHiZRid); _fallbackHiZRid = new Rid(); }
         if (_dummyPageAtlasRd.IsValid) { rd.FreeRid(_dummyPageAtlasRd); _dummyPageAtlasRd = new Rid(); }

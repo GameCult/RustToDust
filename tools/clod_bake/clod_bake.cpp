@@ -5,6 +5,7 @@
 //   --glb  <path>         Standard glTF 2.0 binary landmark (.glb) -> .clod v1 (16B verts)
 //   --rcga <path>         Sion procedural city tile (.rcga v1), optional --skip-bids <csv> -> .clod v1 (16B verts)
 //   --rcga-export <path>  Pre-staged city-wide RCGA export (.rcgaexp "RCE1") -> .clod v2 (24B verts)
+//   --foliage-pack <path> Multi-species foliage manifest JSON (.rfol meshes) -> .clod v1 (16B verts) + species meta JSON
 //
 // Output: Little-Endian .clod binary (64B header, 32B PageTable, 48B ClusterTable, 64KiB ZLib pages).
 
@@ -1203,6 +1204,141 @@ static void loadGlb(const std::string& path, std::vector<MaterialMesh>& outMater
 }
 
 // ============================================================================
+// Loader 4: --foliage-pack (Multi-species .rfol manifest JSON -> .clod v1)
+// ============================================================================
+struct FoliageSpeciesStats
+{
+    uint32_t archetypeIdx = 0;
+    std::string name;
+    uint32_t lod0Tris = 0;
+    float minY = FLT_MAX;
+    float maxY = -FLT_MAX;
+    float canonCenterY = 0.0f;
+    float canonRadius = 1.0f;
+    uint32_t rootOffset = 0;
+    uint32_t rootCount = 0;
+    uint32_t clusterOffset = 0;
+    uint32_t clusterCount = 0;
+    float maxRootError = 0.0f;
+};
+
+static void loadFoliagePack(
+    const std::string& manifestPath,
+    std::vector<MaterialMesh>& outMaterials,
+    uint32_t& outFlags,
+    std::vector<FoliageSpeciesStats>& outSpeciesStats)
+{
+    auto rawJson = readFileBytes(manifestPath);
+    JsonParser parser(reinterpret_cast<const char*>(rawJson.data()), rawJson.size());
+    JsonVal root = parser.parse();
+
+    const JsonVal* entries = root.get("entries");
+    if (!entries || entries->kind != JsonVal::Kind::Arr || entries->arr.empty())
+        throw std::runtime_error("Foliage pack manifest missing non-empty 'entries' array");
+
+    std::map<uint8_t, MaterialMesh> byMat;
+    std::map<uint32_t, FoliageSpeciesStats> byArch;
+    std::map<uint32_t, std::vector<std::array<float, 3>>> archPositions;
+
+    for (const JsonVal& item : entries->arr)
+    {
+        const JsonVal* archVal = item.get("archetypeIdx");
+        const JsonVal* pathVal = item.get("path");
+        if (!archVal || !pathVal || pathVal->kind != JsonVal::Kind::Str)
+            throw std::runtime_error("Foliage pack entry missing 'archetypeIdx' or 'path'");
+
+        uint32_t archIdx = static_cast<uint32_t>(archVal->asInt(0));
+        if (archIdx > 127u)
+            throw std::runtime_error("Foliage pack archetypeIdx out of range: " + std::to_string(archIdx));
+
+        auto& st = byArch[archIdx];
+        st.archetypeIdx = archIdx;
+        if (const JsonVal* nameVal = item.get("name"); nameVal && nameVal->kind == JsonVal::Kind::Str && !nameVal->str.empty())
+            st.name = nameVal->str;
+
+        auto raw = readFileBytes(pathVal->str);
+        if (raw.size() < 9)
+            throw std::runtime_error("RFOL file too small: " + pathVal->str);
+
+        uint32_t vertCount = readU32LE(raw.data() + 0);
+        uint32_t idxCount = readU32LE(raw.data() + 4);
+        uint8_t isLeaf = raw[8] ? 1u : 0u;
+        if (vertCount == 0 || idxCount == 0 || (idxCount % 3) != 0)
+            throw std::runtime_error("Invalid RFOL counts in: " + pathVal->str);
+
+        uint64_t vertBytes = static_cast<uint64_t>(vertCount) * sizeof(InputVertex);
+        uint64_t idxBytes = static_cast<uint64_t>(idxCount) * sizeof(uint32_t);
+        if (9ULL + vertBytes + idxBytes != static_cast<uint64_t>(raw.size()))
+            throw std::runtime_error("RFOL payload size mismatch in: " + pathVal->str);
+
+        uint8_t matId = static_cast<uint8_t>(archIdx * 2u + isLeaf);
+        MaterialMesh& dst = byMat[matId];
+        dst.materialId = matId;
+
+        uint32_t baseVert = static_cast<uint32_t>(dst.vertices.size());
+        dst.vertices.resize(baseVert + vertCount);
+        std::memcpy(dst.vertices.data() + baseVert, raw.data() + 9, static_cast<size_t>(vertBytes));
+
+        auto& posList = archPositions[archIdx];
+        posList.reserve(posList.size() + vertCount);
+        for (uint32_t vi = 0; vi < vertCount; ++vi)
+        {
+            const InputVertex& v = dst.vertices[baseVert + vi];
+            st.minY = std::min(st.minY, v.pos[1]);
+            st.maxY = std::max(st.maxY, v.pos[1]);
+            posList.push_back({v.pos[0], v.pos[1], v.pos[2]});
+        }
+
+        const uint8_t* ip = raw.data() + 9 + vertBytes;
+        dst.indices.reserve(dst.indices.size() + idxCount);
+        uint32_t validTris = 0;
+        for (uint32_t ii = 0; ii < idxCount; ii += 3)
+        {
+            uint32_t a = readU32LE(ip + 0);
+            uint32_t b = readU32LE(ip + 4);
+            uint32_t c = readU32LE(ip + 8);
+            ip += 12;
+            if (a >= vertCount || b >= vertCount || c >= vertCount)
+                throw std::runtime_error("RFOL index out of range in: " + pathVal->str);
+            if (a == b || b == c || c == a)
+                continue;
+            dst.indices.push_back(baseVert + a);
+            dst.indices.push_back(baseVert + b);
+            dst.indices.push_back(baseVert + c);
+            validTris++;
+        }
+        st.lod0Tris += validTris;
+    }
+
+    for (auto& kv : byMat)
+    {
+        if (!kv.second.indices.empty())
+            outMaterials.push_back(std::move(kv.second));
+    }
+
+    outSpeciesStats.clear();
+    for (auto& kv : byArch)
+    {
+        FoliageSpeciesStats st = kv.second;
+        if (st.minY <= st.maxY)
+        {
+            st.canonCenterY = 0.5f * (st.minY + st.maxY);
+            float maxR2 = 0.0f;
+            for (const auto& p : archPositions[st.archetypeIdx])
+            {
+                float dy = p[1] - st.canonCenterY;
+                float r2 = p[0] * p[0] + dy * dy + p[2] * p[2];
+                if (r2 > maxR2) maxR2 = r2;
+            }
+            st.canonRadius = std::max(0.5f, std::sqrt(maxR2));
+        }
+        outSpeciesStats.push_back(std::move(st));
+    }
+
+    outFlags |= kClodFlagSourceWindingCcw;
+}
+
+// ============================================================================
 // Cluster-DAG Builder + Paging + .clod v1 Writer
 // ============================================================================
 static void dedupMaterialMesh(MaterialMesh& mat)
@@ -1236,7 +1372,10 @@ static void writeClod(
     uint32_t formatVersion,
     uint8_t vertexStride,
     size_t partitionSize,
-    bool quiet)
+    bool quiet,
+    bool foliagePackMode = false,
+    std::vector<FoliageSpeciesStats>* speciesStats = nullptr,
+    const std::string& metaOutPath = "")
 {
     if (materials.empty())
         throw std::runtime_error("Input mesh contains zero triangles");
@@ -1267,6 +1406,18 @@ static void writeClod(
     if (totalInputTris == 0)
         throw std::runtime_error("Input mesh contains zero non-degenerate triangles");
 
+    // Soul Fix 5B: apply 10% bounds padding BEFORE clodBuild so dilateBorders never clamps u16 positions.
+    if (foliagePackMode)
+    {
+        for (int k = 0; k < 3; ++k)
+        {
+            float span = std::max(boundsMax[k] - boundsMin[k], 1e-3f);
+            float pad = span * 0.10f;
+            boundsMin[k] -= pad;
+            boundsMax[k] += pad;
+        }
+    }
+
     // 2. Run clodBuild per material group
     clodConfig cfg = clodDefaultConfig(kMaxClusterTris);
     cfg.max_vertices = kMaxClusterVerts;
@@ -1278,7 +1429,16 @@ static void writeClod(
     cfg.optimize_bounds = false; // preserve exact group-merged bounds for bitwise parent/child parity
     cfg.optimize_clusters = true;
     cfg.optimize_clusters_level = 1;
-    if (vertexStride == 24u)
+    if (foliagePackMode)
+    {
+        cfg.cluster_spatial = true;
+        cfg.simplify_permissive = true;
+        cfg.simplify_fallback_sloppy = true;
+        cfg.simplify_dilate_borders = true;
+        cfg.simplify_error_edge_limit = 1.0f;
+        cfg.simplify_preserve_folds = true;
+    }
+    else if (vertexStride == 24u)
     {
         cfg.simplify_fallback_sloppy = false;
         cfg.simplify_fallback_permissive = false;
@@ -1292,7 +1452,8 @@ static void writeClod(
     uint32_t buildOrderCounter = 0;
     uint8_t maxLodLevel = 0;
 
-    for (const auto& mat : materials)
+    // Soul Fix 5B: non-const mat loop because simplify_dilate_borders mutates vertex positions in place.
+    for (auto& mat : materials)
     {
         if (mat.indices.empty()) continue;
 
@@ -1504,6 +1665,14 @@ static void writeClod(
     auto detCmp = [&](size_t ia, size_t ib) -> bool {
         const BuiltCluster& a = allClusters[ia];
         const BuiltCluster& b = allClusters[ib];
+        // Soul Fix 5A: in --foliage-pack mode, archetypeIdx (= materialId / 2) is primary sort key
+        // so each species occupies a contiguous root slice [rootOffset, rootCount) and non-root slice [clusterOffset, clusterCount).
+        if (foliagePackMode)
+        {
+            uint8_t archA = static_cast<uint8_t>(a.entry.materialId / 2u);
+            uint8_t archB = static_cast<uint8_t>(b.entry.materialId / 2u);
+            if (archA != archB) return archA < archB;
+        }
         if (a.entry.lodLevel != b.entry.lodLevel) return a.entry.lodLevel > b.entry.lodLevel;
         if (a.entry.materialId != b.entry.materialId) return a.entry.materialId < b.entry.materialId;
         bool aInf = std::isinf(a.entry.parentError);
@@ -1665,6 +1834,73 @@ static void writeClod(
     if (!out)
         throw std::runtime_error("Write error while writing: " + outPath);
 
+    if (foliagePackMode && speciesStats && !metaOutPath.empty())
+    {
+        std::map<uint32_t, size_t> archToStatIdx;
+        for (size_t i = 0; i < speciesStats->size(); ++i)
+        {
+            auto& st = (*speciesStats)[i];
+            st.rootOffset = 0;
+            st.rootCount = 0;
+            st.clusterOffset = 0;
+            st.clusterCount = 0;
+            st.maxRootError = 0.0f;
+            archToStatIdx[st.archetypeIdx] = i;
+        }
+
+        uint32_t rootEnd = hdr.rootClusterCount;
+        for (uint32_t ci = 0; ci < rootEnd; ++ci)
+        {
+            const ClodClusterEntry& ce = orderedClusters[ci];
+            uint32_t arch = static_cast<uint32_t>(ce.materialId / 2u);
+            auto it = archToStatIdx.find(arch);
+            if (it == archToStatIdx.end()) continue;
+            auto& st = (*speciesStats)[it->second];
+            if (st.rootCount == 0) st.rootOffset = ci;
+            else if (ci != st.rootOffset + st.rootCount)
+                throw std::runtime_error("Foliage root slice is not contiguous for archetype " + std::to_string(arch));
+            st.rootCount++;
+            if (std::isfinite(ce.error) && ce.error > st.maxRootError)
+                st.maxRootError = ce.error;
+        }
+        for (uint32_t ci = rootEnd; ci < hdr.clusterCount; ++ci)
+        {
+            const ClodClusterEntry& ce = orderedClusters[ci];
+            uint32_t arch = static_cast<uint32_t>(ce.materialId / 2u);
+            auto it = archToStatIdx.find(arch);
+            if (it == archToStatIdx.end()) continue;
+            auto& st = (*speciesStats)[it->second];
+            if (st.clusterCount == 0) st.clusterOffset = ci;
+            else if (ci != st.clusterOffset + st.clusterCount)
+                throw std::runtime_error("Foliage non-root slice is not contiguous for archetype " + std::to_string(arch));
+            st.clusterCount++;
+        }
+
+        std::ofstream mout(metaOutPath, std::ios::trunc);
+        if (!mout)
+            throw std::runtime_error("Failed to open meta-out file for writing: " + metaOutPath);
+        mout << "{\n  \"species\": [\n";
+        for (size_t i = 0; i < speciesStats->size(); ++i)
+        {
+            const auto& st = (*speciesStats)[i];
+            mout << "    {\n"
+                 << "      \"archetypeIdx\": " << st.archetypeIdx << ",\n"
+                 << "      \"name\": \"" << st.name << "\",\n"
+                 << "      \"lod0Tris\": " << st.lod0Tris << ",\n"
+                 << "      \"rootOffset\": " << st.rootOffset << ",\n"
+                 << "      \"rootCount\": " << st.rootCount << ",\n"
+                 << "      \"clusterOffset\": " << st.clusterOffset << ",\n"
+                 << "      \"clusterCount\": " << st.clusterCount << ",\n"
+                 << "      \"canonCenterY\": " << st.canonCenterY << ",\n"
+                 << "      \"canonRadius\": " << st.canonRadius << ",\n"
+                 << "      \"maxRootError\": " << st.maxRootError << "\n"
+                 << "    }" << (i + 1 < speciesStats->size() ? "," : "") << "\n";
+        }
+        mout << "  ]\n}\n";
+        if (!mout)
+            throw std::runtime_error("Write error while writing: " + metaOutPath);
+    }
+
     if (!quiet)
     {
         std::printf(
@@ -1699,9 +1935,10 @@ static std::unordered_set<uint16_t> parseSkipBids(const std::string& csv)
 static void printUsage()
 {
     std::fprintf(stderr,
-        "Usage: clod_bake (--rclf <file> | --glb <file> | --rcga <file> | --rcga-export <file>) -o <out.clod> [options]\n"
+        "Usage: clod_bake (--rclf <file> | --glb <file> | --rcga <file> | --rcga-export <file> | --foliage-pack <manifest.json>) -o <out.clod> [options]\n"
         "Options:\n"
         "  --skip-bids <csv>       Comma-separated RCGA building IDs to omit (RCGA mode only)\n"
+        "  --meta-out <path>       Output foliage species metadata JSON (--foliage-pack mode)\n"
         "  --partition-size <N>    Target cluster partition size (default: 16, range 4..32)\n"
         "  --quiet                 Suppress summary output\n");
 }
@@ -1715,6 +1952,7 @@ int main(int argc, char** argv)
         std::string mode;
         std::string inPath;
         std::string outPath;
+        std::string metaOutPath;
         std::string skipBidsCsv;
         size_t partitionSize = 16;
         bool quiet = false;
@@ -1728,7 +1966,7 @@ int main(int argc, char** argv)
                 return argv[++i];
             };
 
-            if (arg == "--rclf" || arg == "--glb" || arg == "--rcga" || arg == "--rcga-export")
+            if (arg == "--rclf" || arg == "--glb" || arg == "--rcga" || arg == "--rcga-export" || arg == "--foliage-pack")
             {
                 if (!mode.empty())
                     throw std::runtime_error("Multiple input modes specified");
@@ -1738,6 +1976,10 @@ int main(int argc, char** argv)
             else if (arg == "-o" || arg == "--out")
             {
                 outPath = nextArg(arg.c_str());
+            }
+            else if (arg == "--meta-out")
+            {
+                metaOutPath = nextArg("--meta-out");
             }
             else if (arg == "--skip-bids")
             {
@@ -1770,9 +2012,11 @@ int main(int argc, char** argv)
         }
 
         std::vector<MaterialMesh> materials;
+        std::vector<FoliageSpeciesStats> foliageStats;
         uint32_t flags = 0;
         uint32_t formatVersion = kClodVersion;
         uint8_t vertexStride = 16u;
+        bool foliagePackMode = false;
 
         if (mode == "--rclf")
         {
@@ -1793,8 +2037,14 @@ int main(int argc, char** argv)
             formatVersion = kClodVersion2;
             vertexStride = 24u;
         }
+        else if (mode == "--foliage-pack")
+        {
+            loadFoliagePack(inPath, materials, flags, foliageStats);
+            foliagePackMode = true;
+        }
 
-        writeClod(outPath, materials, flags, formatVersion, vertexStride, partitionSize, quiet);
+        writeClod(outPath, materials, flags, formatVersion, vertexStride, partitionSize, quiet,
+                  foliagePackMode, foliagePackMode ? &foliageStats : nullptr, metaOutPath);
         return 0;
     }
     catch (const std::exception& ex)

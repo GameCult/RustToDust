@@ -1,0 +1,76 @@
+{
+  "species": [
+    {
+      "archetypeIdx": 0,
+      "name": "downy_oak",
+      "lod0Tris": 84806,
+      "rootOffset": 0,
+      "rootCount": 2,
+      "clusterOffset": 12,
+      "clusterCount": 5038,
+      "canonCenterY": 6.55466,
+      "canonRadius": 10.824,
+      "maxRootError": 9.63528
+    },
+    {
+      "archetypeIdx": 1,
+      "name": "scots_pine",
+      "lod0Tris": 69812,
+      "rootOffset": 2,
+      "rootCount": 2,
+      "clusterOffset": 5050,
+      "clusterCount": 4246,
+      "canonCenterY": 6.67541,
+      "canonRadius": 8.67019,
+      "maxRootError": 7.96445
+    },
+    {
+      "archetypeIdx": 2,
+      "name": "valais_spruce",
+      "lod0Tris": 79636,
+      "rootOffset": 4,
+      "rootCount": 2,
+      "clusterOffset": 9296,
+      "clusterCount": 5210,
+      "canonCenterY": 6.64528,
+      "canonRadius": 7.94104,
+      "maxRootError": 5.4597
+    },
+    {
+      "archetypeIdx": 3,
+      "name": "riparian_poplar",
+      "lod0Tris": 74686,
+      "rootOffset": 6,
+      "rootCount": 2,
+      "clusterOffset": 14506,
+      "clusterCount": 4424,
+      "canonCenterY": 6.60382,
+      "canonRadius": 9.06937,
+      "maxRootError": 8.32972
+    },
+    {
+      "archetypeIdx": 4,
+      "name": "xeric_scrub",
+      "lod0Tris": 55550,
+      "rootOffset": 8,
+      "rootCount": 2,
+      "clusterOffset": 18930,
+      "clusterCount": 3253,
+      "canonCenterY": 6.24111,
+      "canonRadius": 11.6186,
+      "maxRootError": 7.76136
+    },
+    {
+      "archetypeIdx": 5,
+      "name": "orchard_fringe",
+      "lod0Tris": 55612,
+      "rootOffset": 10,
+      "rootCount": 2,
+      "clusterOffset": 22183,
+      "clusterCount": 3225,
+      "canonCenterY": 6.45618,
+      "canonRadius": 10.2868,
+      "maxRootError": 10.4662
+    }
+  ]
+}

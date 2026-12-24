@@ -96,6 +96,49 @@ public partial class FoliageRenderer : Node3D
     private bool _lastCamConeActive;
     private bool _assetsLoaded;
     private bool _assetsLoadAttempted;
+    private bool _standingOwnedByClod;
+
+    public bool StandingOwnedByClod => _standingOwnedByClod;
+
+    public void SetStandingOwnedByClod(bool owned)
+    {
+        if (_standingOwnedByClod == owned)
+        {
+            return;
+        }
+        _standingOwnedByClod = owned;
+        if (owned)
+        {
+            for (int a = 0; a < _archetypes.Count; a++)
+            {
+                var arch = _archetypes[a];
+                ClearBucketImmediate(arch.BucketLod0);
+                if (arch.BucketLod1 is not null) ClearBucketImmediate(arch.BucketLod1);
+                if (arch.BucketLod2 is not null) ClearBucketImmediate(arch.BucketLod2);
+                if (arch.BucketImpostor is not null) ClearBucketImmediate(arch.BucketImpostor);
+                if (arch.BucketCharred is not null) ClearBucketImmediate(arch.BucketCharred);
+            }
+            VisibleLod0Count = 0;
+            VisibleLod1Count = 0;
+            VisibleLod2Count = 0;
+            VisibleImpostorCount = 0;
+            VisibleCharredCount = 0;
+        }
+        Invalidate();
+    }
+
+    private static void ClearBucketImmediate(BucketState bucket)
+    {
+        bucket.Indices.Clear();
+        if (bucket.MultiMesh is not null)
+        {
+            MultiMeshBufferHelper.Commit16(bucket.MultiMesh, ref bucket.StagingBuffer, 0);
+        }
+        if (bucket.Instance is not null)
+        {
+            bucket.Instance.Visible = false;
+        }
+    }
 
     private static float GetBacklightStrength(TerrainQuality quality) => quality switch
     {
@@ -801,34 +844,37 @@ public partial class FoliageRenderer : Node3D
                     canonArch.BucketStump.Indices.Add(i);
                 }
             }
-            else if (st == SionTreeState.Charred)
+            else if (!_standingOwnedByClod)
             {
-                if (dSq <= lod2Sq && canonArch.BucketCharred is not null)
+                if (st == SionTreeState.Charred)
                 {
-                    canonArch.BucketCharred.Indices.Add(i);
+                    if (dSq <= lod2Sq && canonArch.BucketCharred is not null)
+                    {
+                        canonArch.BucketCharred.Indices.Add(i);
+                    }
+                    else if (canonArch.BucketImpostor is not null)
+                    {
+                        canonArch.BucketImpostor.Indices.Add(i);
+                    }
                 }
-                else if (canonArch.BucketImpostor is not null)
+                else
                 {
-                    canonArch.BucketImpostor.Indices.Add(i);
-                }
-            }
-            else
-            {
-                if (dSq <= lod0Sq)
-                {
-                    arch.BucketLod0.Indices.Add(i);
-                }
-                else if (dSq <= lod1Sq && canonArch.BucketLod1 is not null)
-                {
-                    canonArch.BucketLod1.Indices.Add(i);
-                }
-                else if (dSq <= lod2Sq && canonArch.BucketLod2 is not null)
-                {
-                    canonArch.BucketLod2.Indices.Add(i);
-                }
-                else if (canonArch.BucketImpostor is not null)
-                {
-                    canonArch.BucketImpostor.Indices.Add(i);
+                    if (dSq <= lod0Sq)
+                    {
+                        arch.BucketLod0.Indices.Add(i);
+                    }
+                    else if (dSq <= lod1Sq && canonArch.BucketLod1 is not null)
+                    {
+                        canonArch.BucketLod1.Indices.Add(i);
+                    }
+                    else if (dSq <= lod2Sq && canonArch.BucketLod2 is not null)
+                    {
+                        canonArch.BucketLod2.Indices.Add(i);
+                    }
+                    else if (canonArch.BucketImpostor is not null)
+                    {
+                        canonArch.BucketImpostor.Indices.Add(i);
+                    }
                 }
             }
         }

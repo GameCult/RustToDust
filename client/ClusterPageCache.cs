@@ -21,7 +21,7 @@ public sealed class ClusterPageCache
 {
     public const int PageAtlasWidthTexels = 8192;
     public const int PageByteSize = PageAtlasWidthTexels * 8; // 65,536 bytes (64 KiB)
-    public const int DefaultMaxAtlasSlots = 1024;             // 1024 * 64 KiB = 64 MiB
+    public const int DefaultMaxAtlasSlots = 1536;             // 1536 * 64 KiB = 96 MiB
     public const uint NonResidentSlot = 0xFFFFFFFFu;
     public const int EvictionGraceFrames = 4;
     public const int DefaultMaxUploadsPerFrame = 8;           // 512 KiB/frame cap per stream
@@ -55,6 +55,7 @@ public sealed class ClusterPageCache
         public readonly int StreamId;
         public ClusterLodAsset? Asset;
         public uint MountGeneration;
+        public bool PinAllPages;
         public int PinnedPageCount;
         public int ResidentPageCount;
         public int PageBitsetWordCount = 1;
@@ -218,7 +219,7 @@ public sealed class ClusterPageCache
     /// ensures the shared fixed-budget atlas + 64 KiB staging row, dynamically allocates pinned root slots,
     /// initializes per-stream residency SSBOs and 2-frame feedback ring, and starts the stream's background worker.
     /// </summary>
-    public bool MountStream(RenderingDevice rd, int streamId, ClusterLodAsset asset)
+    public bool MountStream(RenderingDevice rd, int streamId, ClusterLodAsset asset, bool pinAllPages = false)
     {
         ArgumentNullException.ThrowIfNull(rd);
         ArgumentNullException.ThrowIfNull(asset);
@@ -238,6 +239,7 @@ public sealed class ClusterPageCache
         StopStreamWorker(stream);
         FreeStreamBuffers(rd, stream);
 
+        int effectivePinnedCount = pinAllPages ? asset.PageCount : asset.PinnedPageCount;
         int otherPinnedCount;
         int targetSlots;
         uint generation;
@@ -249,7 +251,8 @@ public sealed class ClusterPageCache
             stream.MountGeneration++;
             generation = stream.MountGeneration;
             stream.Asset = asset;
-            stream.PinnedPageCount = asset.PinnedPageCount;
+            stream.PinAllPages = pinAllPages;
+            stream.PinnedPageCount = effectivePinnedCount;
             stream.ResidentPageCount = 0;
             stream.DeferredUploads.Clear();
             stream.CompletedPages = new ConcurrentQueue<CompletedPage>();
@@ -258,7 +261,7 @@ public sealed class ClusterPageCache
             stream.ResidencyDirty = false;
 
             otherPinnedCount = _pinnedPageCount;
-            targetSlots = Math.Max(_maxAtlasSlots, Math.Max(1, otherPinnedCount + asset.PinnedPageCount));
+            targetSlots = Math.Max(_maxAtlasSlots, Math.Max(1, otherPinnedCount + effectivePinnedCount));
             _maxAtlasSlots = targetSlots;
             needAtlasRealloc = !_pageAtlasTexRd.IsValid || _allocatedAtlasSlots != targetSlots;
         }
@@ -349,7 +352,10 @@ public sealed class ClusterPageCache
                             GD.PrintErr($"ClusterPageCache: out of atlas slots re-pinning stream {peer.StreamId}.");
                             return false;
                         }
-                        UploadPageRow(rd, pSlot, peer.Asset.GetPinnedPageBytes((ushort)p));
+                        ReadOnlySpan<byte> peerBytes = p < peer.Asset.PinnedPageCount
+                            ? peer.Asset.GetPinnedPageBytes((ushort)p)
+                            : peer.Asset.ReadPage((ushort)p);
+                        UploadPageRow(rd, pSlot, peerBytes);
                         _slots[pSlot] = new SlotEntry
                         {
                             StreamId = peer.StreamId,
@@ -389,7 +395,9 @@ public sealed class ClusterPageCache
                 }
 
                 EvictSlotIfOccupiedLocked(slot);
-                ReadOnlySpan<byte> pinnedBytes = asset.GetPinnedPageBytes((ushort)p);
+                ReadOnlySpan<byte> pinnedBytes = p < asset.PinnedPageCount
+                    ? asset.GetPinnedPageBytes((ushort)p)
+                    : asset.ReadPage((ushort)p);
                 UploadPageRow(rd, slot, pinnedBytes);
                 _slots[slot] = new SlotEntry
                 {
@@ -430,7 +438,10 @@ public sealed class ClusterPageCache
             return false;
         }
 
-        StartStreamWorker(stream, asset, generation);
+        if (!pinAllPages)
+        {
+            StartStreamWorker(stream, asset, generation);
+        }
         return true;
     }
 
@@ -491,6 +502,7 @@ public sealed class ClusterPageCache
             if (_disposed || !_pageAtlasTexRd.IsValid
                 || !_streams.TryGetValue(streamId, out StreamState? stream)
                 || stream.Asset is null
+                || stream.PinAllPages
                 || !stream.PageResidentSsboRd.IsValid)
             {
                 return;
@@ -593,6 +605,7 @@ public sealed class ClusterPageCache
             if (_disposed || !_pageAtlasTexRd.IsValid
                 || !_streams.TryGetValue(streamId, out StreamState? stream)
                 || stream.Asset is null
+                || stream.PinAllPages
                 || !stream.PageResidentSsboRd.IsValid)
             {
                 return;
@@ -708,7 +721,7 @@ public sealed class ClusterPageCache
                     // ONLY pages belonging to active frustum-visible cuts & their prefix-resident chains.
                     foreach (StreamState stream in _streams.Values)
                     {
-                        if (stream.Asset is null || !stream.PageResidentSsboRd.IsValid)
+                        if (stream.Asset is null || stream.PinAllPages || !stream.PageResidentSsboRd.IsValid)
                         {
                             continue;
                         }

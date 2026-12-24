@@ -211,7 +211,7 @@ public sealed class WorldRenderRig
             Foliage.Sync(state, Camera.GlobalPosition);
             Props.Sync(state, Camera.GlobalPosition);
             SionWater.Sync(state, Camera.GlobalPosition);
-            SyncClusterLod(state.SionMap, elapsedSeconds, flushTilesSync);
+            SyncClusterLod(state.SionMap, elapsedSeconds, flushTilesSync, state.SionTrees);
             GroundCover.Sync(Terrain, state.SionMap, Atmosphere, Camera.GlobalPosition, elapsedSeconds);
         }
         else
@@ -310,7 +310,7 @@ public sealed class WorldRenderRig
             SionWater.Sync(state, Camera.GlobalPosition);
             Foliage.Sync(state, Camera.GlobalPosition);
             Props.Sync(state, Camera.GlobalPosition);
-            SyncClusterLod(state.SionMap, elapsedSeconds, flushTilesSync);
+            SyncClusterLod(state.SionMap, elapsedSeconds, flushTilesSync, state.SionTrees);
             GroundCover.Sync(Terrain, state.SionMap, Atmosphere, Camera.GlobalPosition, elapsedSeconds);
         }
         else
@@ -323,12 +323,17 @@ public sealed class WorldRenderRig
         }
     }
 
-    public void SyncClusterLod(SionMapData? sionMap, float elapsedSeconds, bool flushSync)
+    public void SyncClusterLod(
+        SionMapData? sionMap,
+        float elapsedSeconds,
+        bool flushSync,
+        SionTreeDestructionState? treeDestruction = null)
     {
         if (sionMap is null || Terrain is null || Atmosphere is null || ClusterLod is null)
         {
             ClusterLod?.SetActive(false);
             Terrain?.SetHeroCliffActive(false);
+            Foliage?.SetStandingOwnedByClod(false);
             return;
         }
 
@@ -342,7 +347,15 @@ public sealed class WorldRenderRig
             rcgaActive = ClusterLod.TryMountRcgaStream(rcgaClodPath, WorldCity, Atmosphere);
         }
 
-        if ((cliffsActive || rcgaActive) && flushSync)
+        string foliageClodPath = Path.Combine(sionMap.DirectoryPath, "foliage_species.clod");
+        bool foliageActive = ClusterLod.TryMountFoliageStream(foliageClodPath, sionMap.Trees, Atmosphere);
+        if (foliageActive)
+        {
+            ClusterLod.SyncFoliageDestruction(treeDestruction);
+        }
+        Foliage?.SetStandingOwnedByClod(foliageActive);
+
+        if ((cliffsActive || rcgaActive || foliageActive) && flushSync)
         {
             ClusterLod.FlushPendingPagesSync();
         }

@@ -40,7 +40,7 @@ ARENA_SIZE_M = 3072.0
 HALF_EXTENT_M = 1536.0
 TILE_GRID = 16
 TILE_SIZE_M = ARENA_SIZE_M / TILE_GRID  # 192.0m
-MAX_TREES = 6500
+MAX_TREES = 24000
 
 # Canonical species IDs matching RustToDust.Core.SionTreeSpecies (0..9, 0 wild beech!)
 SP_PINUS_SYLVESTRIS = 0
@@ -372,10 +372,152 @@ def classify_species(
     return SP_BETULA_PENDULA, 0.17 + 0.08 * u
 
 
+def load_existing_trees_bin(path: Path) -> list[dict]:
+    """Load existing RDTR v1 trees_sion.bin placements as immutable base."""
+    raw = path.read_bytes()
+    if len(raw) < 16 or raw[:4] != b"RDTR":
+        raise RuntimeError(f"Invalid RDTR binary: {path}")
+    _, ver, count, _ = struct.unpack("<4sIII", raw[:16])
+    if ver != 1 or len(raw) != 16 + count * 30:
+        raise RuntimeError(f"Unexpected RDTR v{ver} length in {path}")
+    out: list[dict] = []
+    off = 16
+    for _ in range(count):
+        _tid, tx, tz, x, y, z, yaw, h, r, sp, var = struct.unpack("<HBBffffffBB", raw[off : off + 30])
+        off += 30
+        out.append({
+            "tx": tx,
+            "tz": tz,
+            "x": x,
+            "y": y,
+            "z": z,
+            "yaw": yaw,
+            "height": h,
+            "radius": r,
+            "species": sp,
+            "variant": var,
+        })
+    return out
+
+
+def run_local_alpine_fill(
+    sion_dir: Path,
+    hm: np.ndarray,
+    slope_grid: np.ndarray,
+    rock_grid: np.ndarray,
+    asphalt_grid: np.ndarray,
+    water_grid: np.ndarray,
+    is_blocked_xz,
+    placed: list[dict],
+    too_close,
+    add_tree,
+    sample_safe_max,
+    target_trees: int = 19500,
+) -> int:
+    """Fast local offline alpine hillside & woodland fill pass using terrain_veg_density.png (0 network calls)."""
+    veg_path = sion_dir / "terrain_veg_density.png"
+    veg_rgba = imagecodecs.png_decode(veg_path.read_bytes()).astype(np.float32) / 255.0
+    veg_grid = veg_rgba[..., :3].max(axis=-1) if veg_rgba.ndim == 3 else veg_rgba
+
+    SLOPE_MAX = math.tan(math.radians(34.5))
+    added = 0
+    step_m = 5.8
+    candidates: list[tuple[float, float, float, float]] = []
+
+    row_idx = 0
+    wz = -HALF_EXTENT_M + 14.0
+    while wz <= HALF_EXTENT_M - 14.0:
+        x_off = (step_m * 0.5) if (row_idx & 1) else 0.0
+        wx = -HALF_EXTENT_M + 14.0 + x_off
+        while wx <= HALF_EXTENT_M - 14.0:
+            vd = sample_bilinear(veg_grid, wx, wz)
+            gy = sample_bilinear(hm, wx, wz)
+            if vd >= 0.24 or (gy > 28.0 and vd >= 0.14):
+                u = deterministic_rng(wx + 2594150.0, 1120050.0 - wz)
+                jx = wx + (u - 0.5) * 2.2
+                jz = wz + (deterministic_rng(wx + 2594157.1, 1120046.7 - wz) - 0.5) * 2.2
+                if abs(jx) < HALF_EXTENT_M - 6.0 and abs(jz) < HALF_EXTENT_M - 6.0:
+                    candidates.append((-vd, u, jx, jz))
+            wx += step_m
+        wz += step_m * 0.866
+        row_idx += 1
+
+    # Densest alpine forest & woodland slopes first
+    candidates.sort(key=lambda item: (item[0], item[2], item[3]))
+    cap = min(MAX_TREES, target_trees)
+
+    for neg_vd, u, wx, wz in candidates:
+        if len(placed) >= cap:
+            break
+        if too_close(wx, wz, 5.15):
+            continue
+        if is_blocked_xz(wx, wz, pad=True, pad_m=3.2):
+            continue
+        if sample_safe_max(water_grid, wx, wz) >= 0.22:
+            continue
+        if sample_safe_max(asphalt_grid, wx, wz) >= 0.18:
+            continue
+        rock = sample_safe_max(rock_grid, wx, wz)
+        slope = sample_safe_max(slope_grid, wx, wz)
+        if rock >= 0.45 or slope > SLOPE_MAX:
+            continue
+
+        gy = sample_bilinear(hm, wx, wz)
+        vd = -neg_vd
+        # Authentic Valais ecological zoning (0 wild beech!)
+        in_vt = (-380.0 <= wx <= 580.0) and (-480.0 <= wz <= 280.0) and (gy > 18.0)
+        if gy > 110.0:
+            sp = SP_PICEA_ABIES if u < 0.62 else SP_PINUS_SYLVESTRIS
+            h = 11.0 + 13.0 * u
+            rad = 0.26 + 0.18 * u
+        elif in_vt or gy > 36.0 or rock > 0.22:
+            if u < 0.48:
+                sp = SP_PINUS_SYLVESTRIS
+            elif u < 0.86:
+                sp = SP_QUERCUS_PUBESCENS
+            else:
+                sp = SP_PICEA_ABIES
+            h = 9.0 + 11.0 * u
+            rad = 0.24 + 0.16 * u
+        elif gy < 16.0:
+            if u < 0.52:
+                sp = SP_POPULUS_NIGRA
+                h = 11.5 + 10.5 * u
+                rad = 0.28 + 0.15 * u
+            elif u < 0.84:
+                sp = SP_QUERCUS_PUBESCENS
+                h = 10.0 + 8.5 * u
+                rad = 0.26 + 0.14 * u
+            else:
+                sp = SP_MALUS_ORCHARD
+                h = 5.2 + 2.4 * u
+                rad = 0.15 + 0.06 * u
+        else:
+            sp = SP_QUERCUS_PUBESCENS if u < 0.56 else SP_PINUS_SYLVESTRIS
+            h = 9.5 + 9.5 * u
+            rad = 0.25 + 0.14 * u
+
+        h = max(4.2, min(36.0, h * (0.88 + 0.22 * vd)))
+        rad = max(0.12, min(1.10, rad))
+        if sp in (SP_PINUS_SYLVESTRIS, SP_QUERCUS_PUBESCENS, SP_POPULUS_NIGRA, SP_PICEA_ABIES) and h >= 9.0 and u < 0.55:
+            var = 2
+        else:
+            var = 0 if (int(u * 1000) & 1) == 0 else 1
+
+        add_tree(wx, wz, h, rad, sp, var, u * math.tau)
+        added += 1
+
+    print(f"  [LocalAlpineFill] Added {added:,d} hillside/woodland trees (total={len(placed):,d})")
+    return added
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--cache-dir", type=Path, default=Path.home() / "nibu-ci" / "sion-cache")
     parser.add_argument("--sion-dir", type=Path, default=Path(__file__).resolve().parents[3] / "assets" / "maps" / "sion")
+    parser.add_argument("--local-alpine-fill", action="store_true",
+                        help="Preserve existing trees_sion.bin and run fast offline alpine hillside fill (0 network downloads)")
+    parser.add_argument("--target-trees", type=int, default=19500)
     args = parser.parse_args()
 
     script_dir = Path(__file__).resolve().parent
@@ -416,6 +558,96 @@ def main() -> None:
         query_geom = shp_box(wx - pad_m, wz - pad_m, wx + pad_m, wz + pad_m) if pad else Point(wx, wz)
         hits = bldg_tree.query(query_geom, predicate="intersects")
         return len(hits) > 0
+
+    if args.local_alpine_fill:
+        out_path = sion_dir / "trees_sion.bin"
+        base_trees = load_existing_trees_bin(out_path)
+        print(f"[TreeBaker] --local-alpine-fill: loaded {len(base_trees):,d} base trees from {out_path.name}")
+        placed: list[dict] = []
+        cell_m = 8.0
+        grid_buckets: dict[tuple[int, int], list[tuple[float, float]]] = {}
+
+        def too_close_local(wx: float, wz: float, min_dist: float) -> bool:
+            cx = int(math.floor(wx / cell_m))
+            cz = int(math.floor(wz / cell_m))
+            r_cells = int(math.ceil(min_dist / cell_m))
+            md2 = min_dist * min_dist
+            for dz in range(-r_cells, r_cells + 1):
+                for dx in range(-r_cells, r_cells + 1):
+                    pts = grid_buckets.get((cx + dx, cz + dz))
+                    if not pts:
+                        continue
+                    for px, pz in pts:
+                        if (px - wx) ** 2 + (pz - wz) ** 2 < md2:
+                            return True
+            return False
+
+        def add_tree_local(wx: float, wz: float, height_m: float, radius_m: float, species: int, variant: int, yaw: float) -> None:
+            tx = max(0, min(TILE_GRID - 1, int(math.floor((wx + HALF_EXTENT_M) / TILE_SIZE_M))))
+            tz = max(0, min(TILE_GRID - 1, int(math.floor((wz + HALF_EXTENT_M) / TILE_SIZE_M))))
+            y = sample_bilinear(hm, wx, wz)
+            placed.append({
+                "tx": tx, "tz": tz, "x": wx, "y": y, "z": wz,
+                "yaw": yaw, "height": height_m, "radius": radius_m,
+                "species": species, "variant": variant,
+            })
+            cx = int(math.floor(wx / cell_m))
+            cz = int(math.floor(wz / cell_m))
+            grid_buckets.setdefault((cx, cz), []).append((wx, wz))
+
+        def sample_safe_max_local(grid: np.ndarray, wx: float, wz: float) -> float:
+            gh, gw = grid.shape
+            fx = max(0.0, min(gw - 1.00001, (wx + HALF_EXTENT_M) / ARENA_SIZE_M * (gw - 1)))
+            fz = max(0.0, min(gh - 1.00001, (wz + HALF_EXTENT_M) / ARENA_SIZE_M * (gh - 1)))
+            nr = min(gh - 1, int(round(fz)))
+            nc = min(gw - 1, int(round(fx)))
+            return max(sample_bilinear(grid, wx, wz), float(grid[nr, nc]))
+
+        pruned_base = 0
+        for t in base_trees:
+            if is_blocked_xz(t["x"], t["z"], pad=False):
+                pruned_base += 1
+                continue
+            placed.append(t)
+            cx = int(math.floor(t["x"] / cell_m))
+            cz = int(math.floor(t["z"] / cell_m))
+            grid_buckets.setdefault((cx, cz), []).append((t["x"], t["z"]))
+        if pruned_base > 0:
+            print(f"  [LocalAlpineFill] Pruned {pruned_base} stale base trees overlapping buildings/water")
+
+        run_local_alpine_fill(
+            sion_dir, hm, slope_grid, rock_grid, asphalt_grid, water_grid,
+            is_blocked_xz, placed, too_close_local, add_tree_local, sample_safe_max_local,
+            target_trees=args.target_trees,
+        )
+
+        placed.sort(key=lambda t: (
+            t["tx"], t["tz"],
+            morton2d(
+                max(0, min(65535, int((t["x"] + HALF_EXTENT_M) / ARENA_SIZE_M * 65535))),
+                max(0, min(65535, int((t["z"] + HALF_EXTENT_M) / ARENA_SIZE_M * 65535))),
+            ),
+            t["x"], t["z"],
+        ))
+        assert len(placed) <= MAX_TREES, f"Exceeded {MAX_TREES}: {len(placed)}"
+        assert all(0 <= t["species"] <= 9 for t in placed), "Invalid species ID"
+
+        header = struct.pack("<4sIII", b"RDTR", 1, len(placed), 0)
+        chunks = [header]
+        sp_counts = [0] * 10
+        for tree_id, t in enumerate(placed):
+            sp_counts[t["species"]] += 1
+            chunks.append(struct.pack(
+                "<HBBffffffBB",
+                tree_id, t["tx"], t["tz"], t["x"], t["y"], t["z"],
+                t["yaw"], t["height"], t["radius"], t["species"], t["variant"],
+            ))
+        out_bytes = b"".join(chunks)
+        out_path.write_bytes(out_bytes)
+        print(f"[TreeBaker] Wrote {out_path} ({len(out_bytes):,} bytes, {len(placed):,d} trees)")
+        for sid, cnt in enumerate(sp_counts):
+            print(f"  Species {sid} ({SPECIES_NAMES[sid]}): {cnt}")
+        return
 
     print("[TreeBaker] Fetching/caching Swisstopo COGs (VHM 2022, waldmischungsgrad, uferbestockung)...")
     vhm_arr, vhm_ox, vhm_ny, vhm_sx, vhm_sy = read_cog_window(VHM_2022_URL, cache_dir / "sion_vhm_2022.npz", e0, n0, e1, n1, 0.0)

@@ -3318,7 +3318,9 @@ public partial class Smoke : Node
             $"Expected Sion tree count in (0..{SionTreeCatalog.MaxTrees}], got {_main.Foliage.TotalTreeCount}");
         int visibleTrees = _main.Foliage.VisibleLod0Count + _main.Foliage.VisibleLod1Count +
                            _main.Foliage.VisibleLod2Count + _main.Foliage.VisibleImpostorCount;
-        Check(visibleTrees > 0, $"Expected > 0 visible Sion trees, got {visibleTrees}");
+        bool clodFoliageActive = _main.RenderRig?.ClusterLod?.IsStreamActive(ClusterStreamId.Foliage) ?? false;
+        Check(visibleTrees > 0 || clodFoliageActive,
+            $"Expected > 0 visible Sion trees or active .clod Foliage stream, got visibleTrees={visibleTrees}, clodFoliageActive={clodFoliageActive}");
         Check(_main.Foliage.TryGetToppleVisual((byte)SionTreeSpecies.PinusSylvestris, 2, out var copseToppleMesh, out _, out _, out float copseCanonH, out int copseVar) &&
               copseVar == 2 && copseCanonH >= 10f && copseToppleMesh.GetSurfaceCount() >= 2,
             "Expected FoliageRenderer.TryGetToppleVisual to expose multi-surface Variant=2 copse Intact_LOD1 mesh");

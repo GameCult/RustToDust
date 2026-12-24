@@ -24,7 +24,7 @@ namespace RustToDust.Tests
             Assert.False(string.IsNullOrWhiteSpace(catalog.AssetHash));
             Assert.Contains($":trees:{catalog.AssetHash}", sion.AssetFingerprint, StringComparison.Ordinal);
 
-            // Check binary disk budget + tree assets directory <= 12.4 MiB
+            // Check binary disk budget + tree assets directory <= 36.0 MiB (parity with FoliageCalibrationVerify)
             string treesBin = Path.Combine(sion.DirectoryPath, "trees_sion.bin");
             string treesDir = Path.Combine(sion.DirectoryPath, "trees");
             long totalBytes = new FileInfo(treesBin).Length;
@@ -32,15 +32,15 @@ namespace RustToDust.Tests
             {
                 totalBytes += new FileInfo(f).Length;
             }
-            Assert.True(totalBytes <= 13_000_000L, $"Expected Sion tree assets + bin <= 12.4 MiB, got {totalBytes:N0} B");
+            Assert.True(totalBytes <= 37_748_736L, $"Expected Sion tree assets + bin <= 36.0 MiB, got {totalBytes:N0} B");
 
             long totalSionBytes = 0;
             foreach (var f in Directory.EnumerateFiles(sion.DirectoryPath, "*", SearchOption.AllDirectories))
             {
                 totalSionBytes += new FileInfo(f).Length;
             }
-            Assert.True(totalSionBytes <= 106L * 1024L * 1024L,
-                $"Expected assets/maps/sion total <= 106 MiB, got {totalSionBytes:N0} B");
+            Assert.True(totalSionBytes <= 300L * 1024L * 1024L,
+                $"Expected assets/maps/sion total <= 300 MiB, got {totalSionBytes:N0} B");
 
             string catJson = File.ReadAllText(Path.Combine(treesDir, "trees_catalog.json"));
             using var catDoc = JsonDocument.Parse(catJson);
@@ -326,19 +326,27 @@ namespace RustToDust.Tests
             bool found = false;
             foreach (var t in sion.Trees.Trees)
             {
-                if (t.IsMonumental || t.TrunkRadiusM < 0.32f || t.TrunkRadiusM > 0.42f) continue;
+                if (t.IsMonumental || t.Variant == 2 || t.TrunkRadiusM < 0.32f || t.TrunkRadiusM > 0.42f) continue;
+                if (MathF.Abs(t.X) > 1300f || MathF.Abs(t.Z) > 1300f) continue;
                 if (sion.IsInsideAnyBuildingXz(t.X, t.Z, 16f)) continue;
-                var (_, ny, _) = session.State.Terrain.SampleNormal(t.X, t.Z);
-                if (ny < 0.96f) continue;
-                var (_, nyStart, _) = session.State.Terrain.SampleNormal(t.X, t.Z - 24f);
-                if (nyStart < 0.96f || sion.IsInsideAnyBuildingXz(t.X, t.Z - 24f, 10f)) continue;
+                bool runwayFlatAndClear = true;
+                for (float dz = 0f; dz <= 24f; dz += 6f)
+                {
+                    var (_, nyCheck, _) = session.State.Terrain.SampleNormal(t.X, t.Z - dz);
+                    if (nyCheck < 0.96f || sion.IsInsideAnyBuildingXz(t.X, t.Z - dz, 10f))
+                    {
+                        runwayFlatAndClear = false;
+                        break;
+                    }
+                }
+                if (!runwayFlatAndClear) continue;
 
-                // Ensure no other solid tree blocks the 24m runway along -Z -> +Z
+                // Ensure no other solid tree (including Variant=2 copse stems) blocks the 24m runway along -Z -> +Z
                 bool pathClear = true;
                 foreach (var other in sion.Trees.Trees)
                 {
                     if (other.TreeId == t.TreeId || other.TrunkRadiusM < SionTreeDestructionState.MinColliderTrunkRadiusM) continue;
-                    if (MathF.Abs(other.X - t.X) < 5.5f && other.Z >= t.Z - 28f && other.Z <= t.Z + 8f)
+                    if (MathF.Abs(other.X - t.X) < 8.5f && other.Z >= t.Z - 28f && other.Z <= t.Z + 8f)
                     {
                         pathClear = false;
                         break;

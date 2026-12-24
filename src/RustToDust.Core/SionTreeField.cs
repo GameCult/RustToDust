@@ -55,7 +55,7 @@ namespace RustToDust.Core
 
     public sealed class SionTreeCatalog
     {
-        public const int MaxTrees = 6500;
+        public const int MaxTrees = 24000;
         public const int TileGrid = 16;
         public const int TileCount = TileGrid * TileGrid;
         public const float TileSizeMeters = 192f;
@@ -332,6 +332,7 @@ namespace RustToDust.Core
         }
 
         public SionTreeCatalog Catalog => _catalog;
+        public ReadOnlySpan<byte> PackedStates => _packedStates;
         public int RenderVersion { get; private set; }
         public int[] TileColVersions => _tileColVersions;
         public int[] NonTrampleableTileColVersions => _nonTrampleableTileColVersions;
