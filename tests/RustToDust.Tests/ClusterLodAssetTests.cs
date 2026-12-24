@@ -1,0 +1,749 @@
+using System;
+using System.Buffers.Binary;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.IO.Compression;
+using System.Linq;
+using System.Numerics;
+using System.Security.Cryptography;
+using RustToDust.Core;
+using Xunit;
+
+namespace RustToDust.Tests
+{
+    public sealed class ClusterLodAssetTests
+    {
+        private static string FindRepoRoot()
+        {
+            string dir = AppContext.BaseDirectory;
+            for (int i = 0; i < 8; i++)
+            {
+                if (Directory.Exists(Path.Combine(dir, "assets", "maps", "sion")) &&
+                    File.Exists(Path.Combine(dir, "RustToDust.slnx")))
+                {
+                    return dir;
+                }
+                string? parent = Directory.GetParent(dir)?.FullName;
+                if (parent is null) break;
+                dir = parent;
+            }
+            throw new DirectoryNotFoundException("Could not locate RustToDust repo root from " + AppContext.BaseDirectory);
+        }
+
+        private static string? TryFindClodBakeExe(string repoRoot)
+        {
+            string[] candidates =
+            {
+                @"F:\Temp\clod_bake_build\Release\clod_bake.exe",
+                @"F:\Temp\clod_bake_build\clod_bake.exe",
+                Path.Combine(repoRoot, "tools", "clod_bake", "build", "Release", "clod_bake.exe"),
+                Path.Combine(repoRoot, "tools", "clod_bake", "build", "clod_bake.exe"),
+            };
+            foreach (string c in candidates)
+            {
+                if (File.Exists(c)) return c;
+            }
+            return null;
+        }
+
+        private static void RunClodBake(string exePath, string args)
+        {
+            var psi = new ProcessStartInfo
+            {
+                FileName = exePath,
+                Arguments = args,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+            };
+            using var proc = Process.Start(psi) ?? throw new InvalidOperationException("Failed to start clod_bake.");
+            string stdout = proc.StandardOutput.ReadToEnd();
+            string stderr = proc.StandardError.ReadToEnd();
+            proc.WaitForExit(120_000);
+            Assert.True(proc.HasExited, "clod_bake timed out.");
+            Assert.True(proc.ExitCode == 0, $"clod_bake failed ({proc.ExitCode}): {stderr}\n{stdout}");
+        }
+
+        private static string ComputeFileSha256(string path)
+        {
+            using var fs = File.OpenRead(path);
+            return Convert.ToHexString(SHA256.HashData(fs));
+        }
+
+        // ====================================================================
+        // 1. Pure-C# Synthetic Fixture (zero dependency on native clod_bake)
+        // ====================================================================
+        private static byte[] BuildSyntheticClodV1(
+            bool corruptMagic = false,
+            bool corruptPinnedCrc = false,
+            bool corruptNonPinnedCrc = false,
+            bool placeRootInNonPinnedPage = false,
+            bool violateMonotonicError = false)
+        {
+            var bMin = new Vector3(-10f, 0f, -20f);
+            var bMax = new Vector3(10f, 20f, 20f);
+
+            // Helper to pack ClodVertex16
+            byte[] PackVert(Vector3 pos, Vector3 nrm, Vector2 uv, byte a0, byte a1, byte a2, byte a3)
+            {
+                byte[] b = new byte[16];
+                Vector3 span = bMax - bMin;
+                ushort qx = (ushort)Math.Clamp(MathF.Round((pos.X - bMin.X) / span.X * 65535f), 0f, 65535f);
+                ushort qy = (ushort)Math.Clamp(MathF.Round((pos.Y - bMin.Y) / span.Y * 65535f), 0f, 65535f);
+                ushort qz = (ushort)Math.Clamp(MathF.Round((pos.Z - bMin.Z) / span.Z * 65535f), 0f, 65535f);
+                BinaryPrimitives.WriteUInt16LittleEndian(b.AsSpan(0, 2), qx);
+                BinaryPrimitives.WriteUInt16LittleEndian(b.AsSpan(2, 2), qy);
+                BinaryPrimitives.WriteUInt16LittleEndian(b.AsSpan(4, 2), qz);
+
+                Vector3 nn = Vector3.Normalize(nrm);
+                float l1 = MathF.Abs(nn.X) + MathF.Abs(nn.Y) + MathF.Abs(nn.Z);
+                float ox = nn.X / l1;
+                float oy = nn.Y / l1;
+                if (nn.Z < 0f)
+                {
+                    float oldOx = ox;
+                    ox = (1f - MathF.Abs(oy)) * (oldOx >= 0f ? 1f : -1f);
+                    oy = (1f - MathF.Abs(oldOx)) * (oy >= 0f ? 1f : -1f);
+                }
+                b[6] = unchecked((byte)(sbyte)Math.Clamp((int)MathF.Round(ox * 127f), -127, 127));
+                b[7] = unchecked((byte)(sbyte)Math.Clamp((int)MathF.Round(oy * 127f), -127, 127));
+
+                BinaryPrimitives.WriteUInt16LittleEndian(b.AsSpan(8, 2), BitConverter.HalfToUInt16Bits((Half)uv.X));
+                BinaryPrimitives.WriteUInt16LittleEndian(b.AsSpan(10, 2), BitConverter.HalfToUInt16Bits((Half)uv.Y));
+                b[12] = a0;
+                b[13] = a1;
+                b[14] = a2;
+                b[15] = a3;
+                return b;
+            }
+
+            // Page 0 (pinned root): 1 cluster (LOD 1, 3 verts, 1 tri)
+            var p0Raw = new List<byte>();
+            p0Raw.AddRange(PackVert(new Vector3(-5f, 2f, -4f), new Vector3(0f, 1f, 0f), new Vector2(0.25f, 0.5f), 1, 2, 3, 4));
+            p0Raw.AddRange(PackVert(new Vector3(5f, 2f, -4f), new Vector3(0.2f, 0.9f, -0.3f), new Vector2(1.5f, -0.75f), 5, 6, 7, 8));
+            p0Raw.AddRange(PackVert(new Vector3(0f, 10f, 6f), new Vector3(-0.4f, 0.5f, 0.7f), new Vector2(0.0f, 2.0f), 9, 10, 11, 12));
+            p0Raw.AddRange(new byte[] { 0, 1, 2, 0 }); // 1 tri + 1B align pad
+
+            // Page 1 (non-pinned LOD 0): 2 child clusters (each 3 verts, 1 tri)
+            var p1Raw = new List<byte>();
+            int c1Off = 0;
+            p1Raw.AddRange(PackVert(new Vector3(-5f, 2f, -4f), new Vector3(0f, 1f, 0f), new Vector2(0.25f, 0.5f), 10, 20, 30, 40));
+            p1Raw.AddRange(PackVert(new Vector3(0f, 2f, -4f), new Vector3(0f, 1f, 0f), new Vector2(0.75f, 0.5f), 11, 21, 31, 41));
+            p1Raw.AddRange(PackVert(new Vector3(0f, 10f, 6f), new Vector3(0f, 0f, -1f), new Vector2(0.5f, 1.0f), 12, 22, 32, 42));
+            p1Raw.AddRange(new byte[] { 0, 1, 2, 0 });
+            int c2Off = p1Raw.Count;
+            p1Raw.AddRange(PackVert(new Vector3(0f, 2f, -4f), new Vector3(0f, 1f, 0f), new Vector2(0.75f, 0.5f), 11, 21, 31, 41));
+            p1Raw.AddRange(PackVert(new Vector3(5f, 2f, -4f), new Vector3(0f, 1f, 0f), new Vector2(1.25f, 0.5f), 13, 23, 33, 43));
+            p1Raw.AddRange(PackVert(new Vector3(0f, 10f, 6f), new Vector3(0f, 0f, -1f), new Vector2(0.5f, 1.0f), 12, 22, 32, 42));
+            p1Raw.AddRange(new byte[] { 0, 1, 2, 0 });
+
+            byte[] p0Arr = p0Raw.ToArray();
+            byte[] p1Arr = p1Raw.ToArray();
+
+            static byte[] CompressZlib(byte[] raw)
+            {
+                using var ms = new MemoryStream();
+                using (var zs = new ZLibStream(ms, CompressionLevel.SmallestSize, leaveOpen: true))
+                {
+                    zs.Write(raw, 0, raw.Length);
+                }
+                return ms.ToArray();
+            }
+
+            byte[] p0Comp = CompressZlib(p0Arr);
+            byte[] p1Comp = CompressZlib(p1Arr);
+            uint p0Crc = ClusterLodAsset.ComputeCrc32(p0Arr) ^ (corruptPinnedCrc ? 1u : 0u);
+            uint p1Crc = ClusterLodAsset.ComputeCrc32(p1Arr) ^ (corruptNonPinnedCrc ? 1u : 0u);
+
+            const int pageCount = 2;
+            const int clusterCount = 3;
+            ulong tablesEnd = (ulong)(ClusterLodAsset.HeaderBytes + pageCount * ClusterLodAsset.PageEntryBytes + clusterCount * ClusterLodAsset.ClusterEntryBytes);
+            ulong p0Off = tablesEnd;
+            ulong p1Off = p0Off + (ulong)p0Comp.Length;
+
+            using var outMs = new MemoryStream();
+            using var bw = new BinaryWriter(outMs);
+
+            // Header (64B)
+            bw.Write(corruptMagic ? 0xDEADBEEFu : ClusterLodAsset.Magic);
+            bw.Write(ClusterLodAsset.FormatVersion);
+            bw.Write(ClusterLodAsset.FlagZlibPages | ClusterLodAsset.FlagSourceWindingCcw);
+            bw.Write((uint)clusterCount);
+            bw.Write((uint)pageCount);
+            bw.Write(1u); // PinnedPageCount
+            bw.Write(65536u);
+            bw.Write((ushort)64);
+            bw.Write((ushort)124);
+            bw.Write(bMin.X); bw.Write(bMin.Y); bw.Write(bMin.Z);
+            bw.Write(bMax.X); bw.Write(bMax.Y); bw.Write(bMax.Z);
+            bw.Write(1u); // RootClusterCount
+            bw.Write((byte)1); // MaxLodLevel
+            bw.Write((byte)0);
+            bw.Write((ushort)1); // MaterialCount
+
+            // PageTable (2 * 32B)
+            void WritePage(ulong off, uint comp, uint uncomp, uint firstC, ushort cCnt, ushort flags, uint crc, uint maxLod)
+            {
+                bw.Write(off);
+                bw.Write(comp);
+                bw.Write(uncomp);
+                bw.Write(firstC);
+                bw.Write(cCnt);
+                bw.Write(flags);
+                bw.Write(crc);
+                bw.Write(maxLod);
+            }
+            WritePage(p0Off, (uint)p0Comp.Length, (uint)p0Arr.Length, 0u, 1, ClusterLodAsset.PageFlagPinnedRoot | ClusterLodAsset.PageFlagCompressed, p0Crc, 1u);
+            WritePage(p1Off, (uint)p1Comp.Length, (uint)p1Arr.Length, 1u, 2, ClusterLodAsset.PageFlagCompressed, p1Crc, 0u);
+
+            // ClusterTable (3 * 48B)
+            void WriteCluster(Vector3 c, float r, float err, float pErr, Vector3 pc, float pr, ushort pid, ushort poff, byte vc, byte tc, byte lod, byte mat)
+            {
+                bw.Write(c.X); bw.Write(c.Y); bw.Write(c.Z); bw.Write(r);
+                bw.Write(err);
+                bw.Write(pErr);
+                bw.Write(pc.X); bw.Write(pc.Y); bw.Write(pc.Z); bw.Write(pr);
+                bw.Write(pid);
+                bw.Write(poff);
+                bw.Write(vc);
+                bw.Write(tc);
+                bw.Write(lod);
+                bw.Write(mat);
+            }
+
+            var rootSphere = new Vector3(0f, 5f, 0f);
+            const float rootRadius = 8.0f;
+            const float rootErr = 0.5f;
+
+            // Cluster 0: Root (LOD 1)
+            WriteCluster(
+                rootSphere, rootRadius, rootErr,
+                violateMonotonicError ? 0.25f : float.PositiveInfinity,
+                rootSphere, rootRadius,
+                placeRootInNonPinnedPage ? (ushort)1 : (ushort)0,
+                0, 3, 1, 1, 0);
+
+            // Cluster 1 & 2: LOD 0 children (ParentSphere/ParentError bitwise identical to Cluster 0)
+            WriteCluster(new Vector3(-2.5f, 5f, 0f), 5f, 0f, rootErr, rootSphere, rootRadius, 1, (ushort)c1Off, 3, 1, 0, 0);
+            WriteCluster(new Vector3(2.5f, 5f, 0f), 5f, 0f, rootErr, rootSphere, rootRadius, 1, (ushort)c2Off, 3, 1, 0, 0);
+
+            // Page payloads
+            bw.Write(p0Comp);
+            bw.Write(p1Comp);
+
+            return outMs.ToArray();
+        }
+
+        [Fact]
+        public void SyntheticClod_RoundTrip_CutSelection_And_ResidentFallback()
+        {
+            byte[] raw = BuildSyntheticClodV1();
+            using var ms = new MemoryStream(raw, writable: false);
+            var asset = ClusterLodAsset.Open(ms, "synthetic.clod");
+
+            Assert.Equal(3, asset.ClusterCount);
+            Assert.Equal(2, asset.PageCount);
+            Assert.Equal(1, asset.PinnedPageCount);
+            Assert.True(asset.Header.HasZlibPages);
+            Assert.True(asset.Header.SourceWindingCcw);
+
+            // Decode pinned root cluster & verify round-trip quantization
+            ReadOnlySpan<byte> pinned = asset.GetPinnedPageBytes(0);
+            ref readonly var rootC = ref asset.GetCluster(0);
+            ClusterLodAsset.GetClusterRawSlices(pinned, in rootC, out var rawV, out var rawT);
+            Assert.Equal(3 * 16, rawV.Length);
+            Assert.Equal(3, rawT.Length);
+
+            Span<ClodDecodedVertex> verts = stackalloc ClodDecodedVertex[3];
+            Span<byte> tris = stackalloc byte[3];
+            asset.DecodeCluster(pinned, in rootC, verts, tris);
+
+            Assert.InRange(Vector3.Distance(verts[0].Position, new Vector3(-5f, 2f, -4f)), 0f, 0.002f);
+            Assert.InRange(Vector3.Distance(verts[1].Position, new Vector3(5f, 2f, -4f)), 0f, 0.002f);
+            Assert.InRange(Vector3.Distance(verts[2].Position, new Vector3(0f, 10f, 6f)), 0f, 0.002f);
+
+            Assert.True(Vector3.Dot(verts[0].Normal, Vector3.UnitY) >= 0.995f);
+            Assert.True(Vector3.Dot(verts[1].Normal, Vector3.Normalize(new Vector3(0.2f, 0.9f, -0.3f))) >= 0.995f);
+            Assert.True(Vector3.Dot(verts[2].Normal, Vector3.Normalize(new Vector3(-0.4f, 0.5f, 0.7f))) >= 0.995f);
+
+            Assert.InRange(MathF.Abs(verts[0].Uv.X - 0.25f), 0f, 0.002f);
+            Assert.InRange(MathF.Abs(verts[1].Uv.Y - (-0.75f)), 0f, 0.002f);
+            Assert.Equal((uint)(1 | (2 << 8) | (3 << 16) | (4 << 24)), verts[0].AttrRgba);
+            Assert.Equal((uint)(5 | (6 << 8) | (7 << 16) | (8 << 24)), verts[1].AttrRgba);
+            Assert.Equal(new byte[] { 0, 1, 2 }, tris.ToArray());
+
+            // Cut selection sweep: strict threshold selects LOD 0 children (1, 2); coarse selects root (0)
+            var cam = new Vector3(0f, 5f, 20f);
+            const float pxPerM = 1000f;
+            var cut = new List<int>();
+            var missing = new List<ushort>();
+
+            asset.SelectScreenErrorCut(cam, pxPerM, maxScreenErrorPx: 0.01f, cut);
+            Assert.Equal(new[] { 1, 2 }, cut);
+
+            asset.SelectScreenErrorCut(cam, pxPerM, maxScreenErrorPx: 1e6f, cut);
+            Assert.Equal(new[] { 0 }, cut);
+
+            // Resident fallback: only pinned page 0 is resident -> must return root [0] and request page [1]
+            asset.SelectResidentCut(cam, pxPerM, maxScreenErrorPx: 0.01f, pid => pid == 0, cut, missing);
+            Assert.Equal(new[] { 0 }, cut);
+            Assert.Equal(new ushort[] { 1 }, missing);
+
+            // Once page 1 is resident -> must refine cleanly to [1, 2] with zero missing pages
+            asset.SelectResidentCut(cam, pxPerM, maxScreenErrorPx: 0.01f, _ => true, cut, missing);
+            Assert.Equal(new[] { 1, 2 }, cut);
+            Assert.Empty(missing);
+
+            // ReadPage(1) verifies CRC-32 and decodes child cluster
+            byte[] page1 = asset.ReadPage(1);
+            asset.DecodeCluster(page1, in asset.GetCluster(1), verts, tris);
+            Assert.Equal(10, verts[0].Attr0);
+            Assert.Equal(20, verts[0].Attr1);
+            Assert.Equal(30, verts[0].Attr2);
+            Assert.Equal(40, verts[0].Attr3);
+        }
+
+        [Fact]
+        public void SyntheticClod_RejectsCorruptionAndInvalidInvariants()
+        {
+            Assert.Throws<InvalidDataException>(() => ClusterLodAsset.Open(new MemoryStream(BuildSyntheticClodV1(corruptMagic: true))));
+            Assert.Throws<InvalidDataException>(() => ClusterLodAsset.Open(new MemoryStream(BuildSyntheticClodV1(corruptPinnedCrc: true))));
+            Assert.Throws<InvalidDataException>(() => ClusterLodAsset.Open(new MemoryStream(BuildSyntheticClodV1(placeRootInNonPinnedPage: true))));
+            Assert.Throws<InvalidDataException>(() => ClusterLodAsset.Open(new MemoryStream(BuildSyntheticClodV1(violateMonotonicError: true))));
+
+            var badChildCrcAsset = ClusterLodAsset.Open(new MemoryStream(BuildSyntheticClodV1(corruptNonPinnedCrc: true)));
+            Assert.Throws<InvalidDataException>(() => badChildCrcAsset.ReadPage(1));
+        }
+
+        // ====================================================================
+        // 2. Real Sion Asset Verification (RCLF, GLB, RCGA)
+        // ====================================================================
+        private static void AssertAllClodInvariants(ClusterLodAsset asset)
+        {
+            Assert.Equal(ClusterLodAsset.Magic, asset.Header.Magic);
+            Assert.Equal(ClusterLodAsset.FormatVersion, asset.Header.Version);
+            Assert.True(asset.Header.SourceWindingCcw);
+            Assert.True(asset.PinnedPageCount >= 1);
+            Assert.True(asset.Header.MaxClusterVerts <= 64);
+            Assert.True(asset.Header.MaxClusterTris <= 124);
+
+            // Verify every page CRC-32 & bounds
+            for (int pi = 0; pi < asset.PageCount; pi++)
+            {
+                ref readonly var p = ref asset.GetPageDesc(pi);
+                Assert.InRange(p.UncompressedBytes, 1u, 65536u);
+                Assert.Equal(pi < asset.PinnedPageCount, p.IsPinnedRoot);
+                byte[] pageBytes = asset.ReadPage((ushort)pi);
+                Assert.Equal((int)p.UncompressedBytes, pageBytes.Length);
+            }
+
+            // Build set of (MaterialId, LodLevel, SphereBits, ErrorBits) for parent/child bitwise parity check
+            static (byte mat, byte lod, int cx, int cy, int cz, int r, int err) MakeKey(byte mat, byte lod, Vector3 c, float r, float err) =>
+                (mat, lod, BitConverter.SingleToInt32Bits(c.X), BitConverter.SingleToInt32Bits(c.Y),
+                 BitConverter.SingleToInt32Bits(c.Z), BitConverter.SingleToInt32Bits(r), BitConverter.SingleToInt32Bits(err));
+
+            var selfKeys = new HashSet<(byte, byte, int, int, int, int, int)>();
+            int lod0Count = 0;
+            int rootCount = 0;
+
+            for (int i = 0; i < asset.ClusterCount; i++)
+            {
+                ref readonly var c = ref asset.GetCluster(i);
+                Assert.InRange(c.VertexCount, (byte)1, (byte)64);
+                Assert.InRange(c.TriangleCount, (byte)1, (byte)124);
+                Assert.True(c.Error >= 0f && float.IsFinite(c.Error));
+                Assert.True(c.ParentError >= c.Error);
+                if (c.LodLevel == 0)
+                {
+                    Assert.Equal(0f, c.Error);
+                    lod0Count++;
+                }
+                if (c.IsRoot)
+                {
+                    Assert.True(c.PageId < asset.PinnedPageCount);
+                    rootCount++;
+                }
+                selfKeys.Add(MakeKey(c.MaterialId, c.LodLevel, c.SphereCenter, c.SphereRadius, c.Error));
+            }
+
+            Assert.Equal((int)asset.Header.RootClusterCount, rootCount);
+            Assert.True(lod0Count > 0);
+
+            // Every non-root cluster's (ParentSphere, ParentError) must match a parent cluster's (Sphere, Error) BITWISE
+            for (int i = 0; i < asset.ClusterCount; i++)
+            {
+                ref readonly var c = ref asset.GetCluster(i);
+                if (c.IsRoot) continue;
+                var parentKey = MakeKey(c.MaterialId, (byte)(c.LodLevel + 1), c.ParentSphereCenter, c.ParentSphereRadius, c.ParentError);
+                Assert.True(selfKeys.Contains(parentKey), $"Cluster {i} (lod={c.LodLevel}) parent (Sphere, Error) has no bitwise-matching parent cluster.");
+            }
+
+            // Screen-error sweep: 0.01px -> 1e6px
+            Vector3 center = (asset.Header.BoundsMin + asset.Header.BoundsMax) * 0.5f;
+            float diag = Vector3.Distance(asset.Header.BoundsMin, asset.Header.BoundsMax);
+            Vector3 cam = center + new Vector3(0f, diag * 0.15f, diag * 0.45f);
+            const float pxPerM = 900f;
+
+            float[] thresholds = { 0.01f, 0.5f, 1.5f, 4.0f, 16.0f, 64.0f, 1e6f };
+            var idealCut = new List<int>();
+            var residentAllCut = new List<int>();
+            var residentPinCut = new List<int>();
+            var residentHalfCut = new List<int>();
+            var missing = new List<ushort>();
+
+            for (int ti = 0; ti < thresholds.Length; ti++)
+            {
+                float thr = thresholds[ti];
+                asset.SelectScreenErrorCut(cam, pxPerM, thr, idealCut);
+                Assert.NotEmpty(idealCut);
+
+                // All-resident SelectResidentCut must match SelectScreenErrorCut identically
+                asset.SelectResidentCut(cam, pxPerM, thr, _ => true, residentAllCut, missing);
+                Assert.Empty(missing);
+                Assert.Equal(idealCut, residentAllCut);
+
+                // Pinned-only SelectResidentCut must emit ONLY pinned root clusters (zero holes)
+                asset.SelectResidentCut(cam, pxPerM, thr, pid => pid < asset.PinnedPageCount, residentPinCut, missing);
+                Assert.Equal(rootCount, residentPinCut.Count);
+                foreach (int ci in residentPinCut)
+                {
+                    Assert.True(asset.GetCluster(ci).PageId < asset.PinnedPageCount);
+                }
+                if (thr <= 0.01f && asset.PageCount > asset.PinnedPageCount)
+                {
+                    Assert.NotEmpty(missing);
+                }
+
+                // Partial residency (pinned + even pages): every emitted cluster must be resident, every missing page non-resident
+                bool IsHalfResident(ushort pid) => pid < asset.PinnedPageCount || (pid & 1) == 0;
+                asset.SelectResidentCut(cam, pxPerM, thr, IsHalfResident, residentHalfCut, missing);
+                Assert.NotEmpty(residentHalfCut);
+                foreach (int ci in residentHalfCut)
+                {
+                    Assert.True(IsHalfResident(asset.GetCluster(ci).PageId));
+                }
+                foreach (ushort mp in missing)
+                {
+                    Assert.False(IsHalfResident(mp));
+                }
+            }
+
+            // Very coarse threshold must select exactly the roots
+            asset.SelectScreenErrorCut(cam, pxPerM, 1e6f, idealCut);
+            Assert.Equal(rootCount, idealCut.Count);
+            Assert.All(idealCut, ci => Assert.True(asset.GetCluster(ci).IsRoot));
+        }
+
+        [Fact]
+        public void RealSionAssets_Rclf_Glb_Rcga_VerifyInvariants_Cracks_Quantization_And_Determinism()
+        {
+            string repoRoot = FindRepoRoot();
+            string? exe = TryFindClodBakeExe(repoRoot);
+            if (exe is null)
+            {
+                // Pure-C# synthetic tests cover CI environments without C++ toolchain.
+                return;
+            }
+
+            string tmpDir = Path.Combine(Path.GetTempPath(), "rtd_clod_test_" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(tmpDir);
+            try
+            {
+                string rclfSrc = Path.Combine(repoRoot, "assets", "maps", "sion", "valere_tourbillon_cliffs.rclf");
+                string glbSrc = Path.Combine(repoRoot, "assets", "kits", "sion", "landmarks", "cathedral", "cathedral_notre_dame.glb");
+                string rcgaSrc = Path.Combine(repoRoot, "assets", "maps", "sion", "tiles", "city_7_7.rcga");
+
+                // 1. Bake + SHA-256 determinism on all 3 assets
+                string rclfOut1 = Path.Combine(tmpDir, "cliffs_1.clod");
+                string rclfOut2 = Path.Combine(tmpDir, "cliffs_2.clod");
+                RunClodBake(exe, $"--rclf \"{rclfSrc}\" -o \"{rclfOut1}\" --quiet");
+                RunClodBake(exe, $"--rclf \"{rclfSrc}\" -o \"{rclfOut2}\" --quiet");
+                Assert.Equal(ComputeFileSha256(rclfOut1), ComputeFileSha256(rclfOut2));
+
+                string glbOut1 = Path.Combine(tmpDir, "cathedral_1.clod");
+                string glbOut2 = Path.Combine(tmpDir, "cathedral_2.clod");
+                RunClodBake(exe, $"--glb \"{glbSrc}\" -o \"{glbOut1}\" --quiet");
+                RunClodBake(exe, $"--glb \"{glbSrc}\" -o \"{glbOut2}\" --quiet");
+                Assert.Equal(ComputeFileSha256(glbOut1), ComputeFileSha256(glbOut2));
+
+                string rcgaOut1 = Path.Combine(tmpDir, "city_7_7_1.clod");
+                string rcgaOut2 = Path.Combine(tmpDir, "city_7_7_2.clod");
+                RunClodBake(exe, $"--rcga \"{rcgaSrc}\" -o \"{rcgaOut1}\" --quiet");
+                RunClodBake(exe, $"--rcga \"{rcgaSrc}\" -o \"{rcgaOut2}\" --quiet");
+                Assert.Equal(ComputeFileSha256(rcgaOut1), ComputeFileSha256(rcgaOut2));
+
+                var cliffs = ClusterLodAsset.Open(rclfOut1);
+                var cathedral = ClusterLodAsset.Open(glbOut1);
+                var cityTile = ClusterLodAsset.Open(rcgaOut1);
+
+                AssertAllClodInvariants(cliffs);
+                AssertAllClodInvariants(cathedral);
+                AssertAllClodInvariants(cityTile);
+
+                // Multi-material preservation on cathedral GLB
+                Assert.True(cathedral.Header.MaterialCount > 1, "Expected multi-material landmark GLB.");
+                var matIds = new HashSet<byte>();
+                for (int i = 0; i < cathedral.ClusterCount; i++) matIds.Add(cathedral.GetCluster(i).MaterialId);
+                Assert.Equal(cathedral.Header.MaterialCount, matIds.Count);
+
+                // 2. Zero boundary cracks on mixed-LOD cut of valere_tourbillon_cliffs.rclf
+                VerifyZeroBoundaryCracksOnMixedLodCut(cliffs);
+
+                // 3. Round-trip quantization accuracy against source RCLF
+                VerifyRclfQuantizationRoundTrip(rclfSrc, cliffs);
+
+                // 4. RCGA Attr0..3 preservation + --skip-bids filtering
+                VerifyRcgaAttributesAndSkipBids(exe, rcgaSrc, cityTile, tmpDir);
+            }
+            finally
+            {
+                try { Directory.Delete(tmpDir, recursive: true); } catch { }
+            }
+        }
+
+        private static void VerifyZeroBoundaryCracksOnMixedLodCut(ClusterLodAsset cliffs)
+        {
+            // Place camera right near one corner of the cliff bounds to force a rich mixed-LOD cut
+            Vector3 cam = new Vector3(
+                cliffs.Header.BoundsMin.X + (cliffs.Header.BoundsMax.X - cliffs.Header.BoundsMin.X) * 0.15f,
+                cliffs.Header.BoundsMax.Y + 15f,
+                cliffs.Header.BoundsMin.Z + (cliffs.Header.BoundsMax.Z - cliffs.Header.BoundsMin.Z) * 0.2f);
+
+            var cut = new List<int>();
+            cliffs.SelectScreenErrorCut(cam, pxPerMeterAtUnitDist: 900f, maxScreenErrorPx: 2.0f, cut);
+
+            var distinctLods = new HashSet<byte>();
+            foreach (int ci in cut) distinctLods.Add(cliffs.GetCluster(ci).LodLevel);
+            Assert.True(distinctLods.Count >= 3, $"Expected mixed-LOD cut with >=3 LOD levels, got {distinctLods.Count}.");
+
+            // Cache decompressed pages
+            var pageCache = new Dictionary<ushort, byte[]>();
+            byte[] GetPage(ushort pid)
+            {
+                if (!pageCache.TryGetValue(pid, out var b))
+                {
+                    b = cliffs.ReadPage(pid);
+                    pageCache[pid] = b;
+                }
+                return b;
+            }
+
+            // Collect directed half-edges (packed quantized posQ -> packed quantized posQ) across the mixed-LOD cut.
+            // Also track which LOD levels touch each quantized vertex.
+            static ulong PackPosQ(ReadOnlySpan<byte> v16)
+            {
+                ushort qx = BinaryPrimitives.ReadUInt16LittleEndian(v16.Slice(0, 2));
+                ushort qy = BinaryPrimitives.ReadUInt16LittleEndian(v16.Slice(2, 2));
+                ushort qz = BinaryPrimitives.ReadUInt16LittleEndian(v16.Slice(4, 2));
+                return ((ulong)qx) | ((ulong)qy << 16) | ((ulong)qz << 32);
+            }
+
+            // First, find the true exterior boundary vertices of the original LOD 0 mesh (edges without a reverse half-edge)
+            var lod0Edges = new Dictionary<(ulong, ulong), int>();
+            var vKeys = new ulong[64];
+            for (int ci = 0; ci < cliffs.ClusterCount; ci++)
+            {
+                ref readonly var c = ref cliffs.GetCluster(ci);
+                if (c.LodLevel != 0) continue;
+                byte[] pg = GetPage(c.PageId);
+                ClusterLodAsset.GetClusterRawSlices(pg, in c, out var rawV, out var rawT);
+                for (int vi = 0; vi < c.VertexCount; vi++)
+                    vKeys[vi] = PackPosQ(rawV.Slice(vi * 16, 16));
+
+                for (int ti = 0; ti < c.TriangleCount; ti++)
+                {
+                    ulong a = vKeys[rawT[ti * 3 + 0]];
+                    ulong b = vKeys[rawT[ti * 3 + 1]];
+                    ulong d = vKeys[rawT[ti * 3 + 2]];
+                    if (a == b || b == d || d == a) continue;
+                    void AddEdge(ulong u, ulong v)
+                    {
+                        var k = (u, v);
+                        lod0Edges[k] = lod0Edges.TryGetValue(k, out int cnt) ? cnt + 1 : 1;
+                    }
+                    AddEdge(a, b);
+                    AddEdge(b, d);
+                    AddEdge(d, a);
+                }
+            }
+
+            var meshBorderVerts = new HashSet<ulong>();
+            foreach (var kv in lod0Edges)
+            {
+                var rev = (kv.Key.Item2, kv.Key.Item1);
+                if (!lod0Edges.TryGetValue(rev, out int revCnt) || revCnt != kv.Value)
+                {
+                    meshBorderVerts.Add(kv.Key.Item1);
+                    meshBorderVerts.Add(kv.Key.Item2);
+                }
+            }
+
+            // Now collect directed edges + LOD bitmask per vertex in the mixed-LOD cut
+            var cutEdges = new Dictionary<(ulong, ulong), int>();
+            var vertLodMask = new Dictionary<ulong, uint>();
+            foreach (int ci in cut)
+            {
+                ref readonly var c = ref cliffs.GetCluster(ci);
+                byte[] pg = GetPage(c.PageId);
+                ClusterLodAsset.GetClusterRawSlices(pg, in c, out var rawV, out var rawT);
+                uint lodBit = 1u << Math.Min((int)c.LodLevel, 31);
+                for (int vi = 0; vi < c.VertexCount; vi++)
+                {
+                    ulong pk = PackPosQ(rawV.Slice(vi * 16, 16));
+                    vKeys[vi] = pk;
+                    vertLodMask[pk] = vertLodMask.TryGetValue(pk, out uint m) ? (m | lodBit) : lodBit;
+                }
+
+                for (int ti = 0; ti < c.TriangleCount; ti++)
+                {
+                    ulong a = vKeys[rawT[ti * 3 + 0]];
+                    ulong b = vKeys[rawT[ti * 3 + 1]];
+                    ulong d = vKeys[rawT[ti * 3 + 2]];
+                    if (a == b || b == d || d == a) continue;
+                    void AddEdge(ulong u, ulong v)
+                    {
+                        var k = (u, v);
+                        cutEdges[k] = cutEdges.TryGetValue(k, out int cnt) ? cnt + 1 : 1;
+                    }
+                    AddEdge(a, b);
+                    AddEdge(b, d);
+                    AddEdge(d, a);
+                }
+            }
+
+            // Count inter-LOD shared vertices (proving mixed-LOD clusters actually meet) and check for interior cracks
+            int interLodSharedVerts = 0;
+            foreach (var kv in vertLodMask)
+            {
+                if (BitOperations.PopCount(kv.Value) >= 2) interLodSharedVerts++;
+            }
+            Assert.True(interLodSharedVerts > 0, "Expected mixed-LOD cut to have shared inter-LOD boundary vertices.");
+
+            int interiorCracks = 0;
+            foreach (var kv in cutEdges)
+            {
+                ulong u = kv.Key.Item1;
+                ulong v = kv.Key.Item2;
+                if (meshBorderVerts.Contains(u) && meshBorderVerts.Contains(v)) continue;
+                if (!cutEdges.TryGetValue((v, u), out int revCnt) || revCnt != kv.Value)
+                {
+                    interiorCracks++;
+                }
+            }
+
+            Assert.Equal(0, interiorCracks);
+        }
+
+        private static void VerifyRclfQuantizationRoundTrip(string rclfPath, ClusterLodAsset cliffs)
+        {
+            Assert.True(SionHeroCliffMesh.TryLoad(rclfPath, out var srcMesh) && srcMesh is not null);
+
+            Vector3 span = cliffs.Header.BoundsMax - cliffs.Header.BoundsMin;
+            float maxAxisStep = MathF.Max(span.X, MathF.Max(span.Y, span.Z)) / 65535f;
+            float maxPosErr = MathF.Sqrt(3f) * (maxAxisStep * 0.5f) + 1e-4f;
+
+            // Map quantized position -> source vertex index for fast spot-check against LOD 0 clusters
+            // Check first 50 LOD 0 clusters against exact source vertices
+            var srcByPosQ = new Dictionary<(ushort, ushort, ushort), int>(srcMesh.VertexCount);
+            for (int i = 0; i < srcMesh.VertexCount; i++)
+            {
+                Vector3 p = srcMesh.GetPosition(i);
+                ushort qx = (ushort)Math.Clamp(MathF.Round((p.X - cliffs.Header.BoundsMin.X) / span.X * 65535f, MidpointRounding.AwayFromZero), 0f, 65535f);
+                ushort qy = (ushort)Math.Clamp(MathF.Round((p.Y - cliffs.Header.BoundsMin.Y) / span.Y * 65535f, MidpointRounding.AwayFromZero), 0f, 65535f);
+                ushort qz = (ushort)Math.Clamp(MathF.Round((p.Z - cliffs.Header.BoundsMin.Z) / span.Z * 65535f, MidpointRounding.AwayFromZero), 0f, 65535f);
+                srcByPosQ.TryAdd((qx, qy, qz), i);
+            }
+
+            var vertsBuf = new ClodDecodedVertex[64];
+            var trisBuf = new byte[124 * 3];
+            int checkedVerts = 0;
+            int checkedClusters = 0;
+            var pageCache = new Dictionary<ushort, byte[]>();
+
+            for (int ci = 0; ci < cliffs.ClusterCount && checkedClusters < 50; ci++)
+            {
+                ref readonly var c = ref cliffs.GetCluster(ci);
+                if (c.LodLevel != 0) continue;
+                if (!pageCache.TryGetValue(c.PageId, out var pg))
+                {
+                    pg = cliffs.ReadPage(c.PageId);
+                    pageCache[c.PageId] = pg;
+                }
+
+                cliffs.DecodeCluster(pg, in c, vertsBuf, trisBuf);
+                ClusterLodAsset.GetClusterRawSlices(pg, in c, out var rawV, out _);
+
+                for (int vi = 0; vi < c.VertexCount; vi++)
+                {
+                    ReadOnlySpan<byte> rv = rawV.Slice(vi * 16, 16);
+                    var key = (
+                        BinaryPrimitives.ReadUInt16LittleEndian(rv.Slice(0, 2)),
+                        BinaryPrimitives.ReadUInt16LittleEndian(rv.Slice(2, 2)),
+                        BinaryPrimitives.ReadUInt16LittleEndian(rv.Slice(4, 2)));
+
+                    Assert.True(srcByPosQ.TryGetValue(key, out int srcIdx));
+                    Vector3 srcPos = srcMesh.GetPosition(srcIdx);
+                    Vector3 srcNrm = Vector3.Normalize(srcMesh.GetNormal(srcIdx));
+                    Vector2 srcUv = srcMesh.GetUv(srcIdx);
+                    uint srcMask = srcMesh.GetMaskRgba(srcIdx);
+
+                    ref readonly var dv = ref vertsBuf[vi];
+                    Assert.True(Vector3.Distance(dv.Position, srcPos) <= maxPosErr);
+                    Assert.True(Vector3.Dot(dv.Normal, srcNrm) >= 0.995f);
+                    float uvTol = MathF.Max(0.01f, MathF.Max(MathF.Abs(srcUv.X), MathF.Abs(srcUv.Y)) * 0.002f);
+                    Assert.True(MathF.Abs(dv.Uv.X - srcUv.X) <= uvTol);
+                    Assert.True(MathF.Abs(dv.Uv.Y - srcUv.Y) <= uvTol);
+                    Assert.Equal(srcMask, dv.AttrRgba);
+                    checkedVerts++;
+                }
+                checkedClusters++;
+            }
+
+            Assert.True(checkedVerts > 500);
+        }
+
+        private static void VerifyRcgaAttributesAndSkipBids(string exe, string rcgaSrc, ClusterLodAsset fullTile, string tmpDir)
+        {
+            var srcTile = SionCityCatalog.LoadRcgaTile(rcgaSrc, 7, 7);
+            Assert.True(srcTile.Buildings.Length > 5);
+
+            // Collect valid AttrRgba values from source RCGA render vertices
+            var validAttrs = new HashSet<uint>();
+            foreach (var bh in srcTile.Buildings)
+            {
+                for (int z = 0; z < bh.ZoneCount; z++)
+                {
+                    ref readonly var sl = ref srcTile.Slices[bh.FirstZoneSliceIndex + z];
+                    for (int vi = 0; vi < sl.RenderVertCount; vi++)
+                    {
+                        ref readonly var pv = ref srcTile.Vertices[sl.RenderVertOffset + vi];
+                        uint rgba = (uint)(pv.ZoneIndex | (pv.MaterialPaletteId << 8) | (pv.EdgeWearAo << 16) | (pv.BldgLocalSlot << 24));
+                        validAttrs.Add(rgba);
+                    }
+                }
+            }
+
+            // Verify every vertex in pinned root page preserves exact [ZoneIndex, MaterialPaletteId, EdgeWearAo, BldgLocalSlot]
+            var vertsBuf = new ClodDecodedVertex[64];
+            var trisBuf = new byte[124 * 3];
+            ReadOnlySpan<byte> pinBytes = fullTile.GetPinnedPageBytes(0);
+            ref readonly var rootC = ref fullTile.GetCluster(0);
+            fullTile.DecodeCluster(pinBytes, in rootC, vertsBuf, trisBuf);
+            for (int vi = 0; vi < rootC.VertexCount; vi++)
+            {
+                Assert.True(validAttrs.Contains(vertsBuf[vi].AttrRgba),
+                    $"RCGA cluster vertex AttrRgba 0x{vertsBuf[vi].AttrRgba:X8} not found in source RCGA tile.");
+            }
+
+            // Test --skip-bids omits buildings cleanly
+            string skipCsv = string.Join(",", srcTile.Buildings.Take(5).Select(b => b.BuildingId));
+            string skippedPath = Path.Combine(tmpDir, "city_7_7_skipped.clod");
+            RunClodBake(exe, $"--rcga \"{rcgaSrc}\" --skip-bids {skipCsv} -o \"{skippedPath}\" --quiet");
+            var skippedTile = ClusterLodAsset.Open(skippedPath);
+            Assert.True(skippedTile.ClusterCount < fullTile.ClusterCount,
+                $"Expected --skip-bids to reduce cluster count ({skippedTile.ClusterCount} < {fullTile.ClusterCount}).");
+        }
+    }
+}

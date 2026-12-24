@@ -32,3 +32,8 @@ font assets under their respective licenses:
    and client/SionWaterRenderer.cs)
    Copyright (c) 2026 Rehan and Sierra Water contributors (https://git.patch.gg/rehan/sierra-water.git)
    License: MIT License
+
+6. meshoptimizer / clusterlod.h (v1.3, MESHOPTIMIZER_VERSION 1030 — offline cluster-DAG LOD builder)
+   Copyright (c) 2016-2026 Arseny Kapoulkine (https://github.com/zeux/meshoptimizer)
+   License: MIT License
+   Full license text: embedded at the end of third_party/meshoptimizer/clusterlod.h

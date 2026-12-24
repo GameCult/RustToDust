@@ -1,0 +1,1601 @@
+// Offline .clod v1 Cluster-DAG Builder (clod_bake)
+//
+// Builds deterministic, page-compressed .clod v1 cluster-LOD assets from:
+//   --rclf <path>   Sion Valere/Tourbillon hero cliff mesh (.rclf v1)
+//   --glb  <path>   Standard glTF 2.0 binary landmark (.glb)
+//   --rcga <path>   Sion procedural city tile (.rcga v1), optional --skip-bids <csv>
+//
+// Output: Little-Endian .clod v1 binary (64B header, 32B PageTable, 48B ClusterTable, 64KiB ZLib pages).
+
+#include "meshoptimizer.h"
+#define CLUSTERLOD_IMPLEMENTATION
+#include "clusterlod.h"
+#include "zlib.h"
+
+#include <algorithm>
+#include <array>
+#include <cassert>
+#include <cctype>
+#include <cfloat>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <fstream>
+#include <limits>
+#include <map>
+#include <set>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+#include <unordered_set>
+#include <vector>
+
+namespace
+{
+
+constexpr uint32_t kClodMagic = 0x444F4C43u; // "CLOD"
+constexpr uint32_t kClodVersion = 1u;
+constexpr uint32_t kClodFlagZlibPages = 1u << 0;
+constexpr uint32_t kClodFlagSourceWindingCcw = 1u << 2;
+
+constexpr uint16_t kPageFlagPinnedRoot = 0x0001u;
+constexpr uint16_t kPageFlagCompressed = 0x0002u;
+
+constexpr uint32_t kPageMaxBytes = 65536u;
+constexpr uint16_t kMaxClusterVerts = 64u;
+constexpr uint16_t kMaxClusterTris = 124u;
+
+#pragma pack(push, 1)
+struct ClodHeader
+{
+    uint32_t magic;
+    uint32_t version;
+    uint32_t flags;
+    uint32_t clusterCount;
+    uint32_t pageCount;
+    uint32_t pinnedPageCount;
+    uint32_t pageMaxBytes;
+    uint16_t maxClusterVerts;
+    uint16_t maxClusterTris;
+    float boundsMin[3];
+    float boundsMax[3];
+    uint32_t rootClusterCount;
+    uint8_t maxLodLevel;
+    uint8_t reserved0;
+    uint16_t materialCount;
+};
+static_assert(sizeof(ClodHeader) == 64, "ClodHeader must be 64 bytes");
+
+struct ClodPageEntry
+{
+    uint64_t fileOffset;
+    uint32_t compressedBytes;
+    uint32_t uncompressedBytes;
+    uint32_t firstClusterIndex;
+    uint16_t clusterCount;
+    uint16_t flags;
+    uint32_t uncompressedCrc32;
+    uint32_t maxLodInPage;
+};
+static_assert(sizeof(ClodPageEntry) == 32, "ClodPageEntry must be 32 bytes");
+
+struct ClodClusterEntry
+{
+    float sphereCenter[3];
+    float sphereRadius;
+    float error;
+    float parentError;
+    float parentSphereCenter[3];
+    float parentSphereRadius;
+    uint16_t pageId;
+    uint16_t pageDataOffset;
+    uint8_t vertexCount;
+    uint8_t triangleCount;
+    uint8_t lodLevel;
+    uint8_t materialId;
+};
+static_assert(sizeof(ClodClusterEntry) == 48, "ClodClusterEntry must be 48 bytes");
+
+struct ClodVertex16
+{
+    uint16_t posQ[3];
+    int8_t octN[2];
+    uint16_t uvH[2];
+    uint8_t attr[4];
+};
+static_assert(sizeof(ClodVertex16) == 16, "ClodVertex16 must be 16 bytes");
+#pragma pack(pop)
+
+struct InputVertex
+{
+    float pos[3];
+    float normal[3];
+    float uv[2];
+    uint8_t attr[4];
+};
+
+struct MaterialMesh
+{
+    uint8_t materialId = 0;
+    std::vector<InputVertex> vertices;
+    std::vector<uint32_t> indices;
+};
+
+struct BuiltCluster
+{
+    ClodClusterEntry entry;
+    std::vector<ClodVertex16> verts;
+    std::vector<uint8_t> tris;
+    uint32_t buildOrder = 0;
+};
+
+static uint16_t readU16LE(const uint8_t* p)
+{
+    uint16_t v;
+    std::memcpy(&v, p, sizeof(v));
+    return v;
+}
+
+static int16_t readI16LE(const uint8_t* p)
+{
+    int16_t v;
+    std::memcpy(&v, p, sizeof(v));
+    return v;
+}
+
+static uint32_t readU32LE(const uint8_t* p)
+{
+    uint32_t v;
+    std::memcpy(&v, p, sizeof(v));
+    return v;
+}
+
+static int32_t readI32LE(const uint8_t* p)
+{
+    int32_t v;
+    std::memcpy(&v, p, sizeof(v));
+    return v;
+}
+
+static float readF32LE(const uint8_t* p)
+{
+    float v;
+    std::memcpy(&v, p, sizeof(v));
+    return v;
+}
+
+static std::vector<uint8_t> readFileBytes(const std::string& path)
+{
+    std::ifstream f(path, std::ios::binary | std::ios::ate);
+    if (!f)
+        throw std::runtime_error("Failed to open input file: " + path);
+    std::streamsize sz = f.tellg();
+    if (sz < 0)
+        throw std::runtime_error("Failed to stat input file: " + path);
+    f.seekg(0, std::ios::beg);
+    std::vector<uint8_t> buf(static_cast<size_t>(sz));
+    if (sz > 0 && !f.read(reinterpret_cast<char*>(buf.data()), sz))
+        throw std::runtime_error("Failed to read input file: " + path);
+    return buf;
+}
+
+static std::vector<uint8_t> zlibDecompressExact(const uint8_t* src, size_t srcLen, size_t expectedOutLen)
+{
+    std::vector<uint8_t> out(expectedOutLen);
+    uLongf destLen = static_cast<uLongf>(expectedOutLen);
+    int rc = uncompress(out.data(), &destLen, src, static_cast<uLong>(srcLen));
+    if (rc != Z_OK || destLen != expectedOutLen)
+    {
+        throw std::runtime_error("ZLib decompression failed (rc=" + std::to_string(rc) +
+                                 ", got=" + std::to_string(destLen) +
+                                 ", expected=" + std::to_string(expectedOutLen) + ")");
+    }
+    return out;
+}
+
+static void decodeOctNormal(int8_t qx, int8_t qy, float out[3])
+{
+    float ox = std::clamp(static_cast<float>(qx) / 127.0f, -1.0f, 1.0f);
+    float oy = std::clamp(static_cast<float>(qy) / 127.0f, -1.0f, 1.0f);
+    float nz = 1.0f - std::fabs(ox) - std::fabs(oy);
+    if (nz < 0.0f)
+    {
+        float oldOx = ox;
+        ox = (1.0f - std::fabs(oy)) * (oldOx >= 0.0f ? 1.0f : -1.0f);
+        oy = (1.0f - std::fabs(oldOx)) * (oy >= 0.0f ? 1.0f : -1.0f);
+    }
+    float len = std::sqrt(ox * ox + oy * oy + nz * nz);
+    if (len > 1e-6f)
+    {
+        out[0] = ox / len;
+        out[1] = oy / len;
+        out[2] = nz / len;
+    }
+    else
+    {
+        out[0] = 0.0f;
+        out[1] = 1.0f;
+        out[2] = 0.0f;
+    }
+}
+
+static void encodeOctNormal(const float n[3], int8_t out[2])
+{
+    float nx = n[0], ny = n[1], nz = n[2];
+    float len = std::sqrt(nx * nx + ny * ny + nz * nz);
+    if (!(len > 1e-8f) || !std::isfinite(len))
+    {
+        nx = 0.0f;
+        ny = 1.0f;
+        nz = 0.0f;
+    }
+    else
+    {
+        nx /= len;
+        ny /= len;
+        nz /= len;
+    }
+    float l1 = std::fabs(nx) + std::fabs(ny) + std::fabs(nz);
+    float ox = nx / l1;
+    float oy = ny / l1;
+    if (nz < 0.0f)
+    {
+        float oldOx = ox;
+        ox = (1.0f - std::fabs(oy)) * (oldOx >= 0.0f ? 1.0f : -1.0f);
+        oy = (1.0f - std::fabs(oldOx)) * (oy >= 0.0f ? 1.0f : -1.0f);
+    }
+    int ix = static_cast<int>(std::lround(ox * 127.0f));
+    int iy = static_cast<int>(std::lround(oy * 127.0f));
+    out[0] = static_cast<int8_t>(std::clamp(ix, -127, 127));
+    out[1] = static_cast<int8_t>(std::clamp(iy, -127, 127));
+}
+
+static uint16_t quantizeAxisU16(float v, float bmin, float bmax)
+{
+    float span = bmax - bmin;
+    if (!(span > 1e-12f))
+        return 0;
+    float t = std::clamp((v - bmin) / span, 0.0f, 1.0f);
+    long q = std::lround(t * 65535.0f);
+    return static_cast<uint16_t>(std::clamp(q, 0L, 65535L));
+}
+
+// ============================================================================
+// Loader 1: .rclf (Sion hero cliffs)
+// ============================================================================
+static void loadRclf(const std::string& path, std::vector<MaterialMesh>& outMaterials, uint32_t& outFlags)
+{
+    auto raw = readFileBytes(path);
+    if (raw.size() < 64)
+        throw std::runtime_error("RCLF file too small");
+    if (std::memcmp(raw.data(), "RCLF", 4) != 0)
+        throw std::runtime_error("Invalid RCLF magic");
+    uint32_t version = readU32LE(raw.data() + 4);
+    if (version != 1)
+        throw std::runtime_error("Unsupported RCLF version: " + std::to_string(version));
+    uint32_t vertexCount = readU32LE(raw.data() + 8);
+    uint32_t indexCount = readU32LE(raw.data() + 12);
+    uint32_t rawPayloadBytes = readU32LE(raw.data() + 48);
+    uint32_t compressedBytes = readU32LE(raw.data() + 52);
+
+    if (vertexCount == 0 || indexCount == 0 || (indexCount % 3) != 0)
+        throw std::runtime_error("Invalid RCLF counts");
+    uint64_t expectedRaw = static_cast<uint64_t>(vertexCount) * 36ULL + static_cast<uint64_t>(indexCount) * 4ULL;
+    if (expectedRaw != rawPayloadBytes)
+        throw std::runtime_error("RCLF rawPayloadBytes mismatch");
+    if (64ULL + compressedBytes > raw.size())
+        throw std::runtime_error("RCLF truncated compressed stream");
+
+    auto payload = zlibDecompressExact(raw.data() + 64, compressedBytes, rawPayloadBytes);
+
+    MaterialMesh mat;
+    mat.materialId = 0;
+    mat.vertices.resize(vertexCount);
+    const uint8_t* vp = payload.data();
+    for (uint32_t i = 0; i < vertexCount; ++i)
+    {
+        InputVertex& v = mat.vertices[i];
+        v.pos[0] = readF32LE(vp + 0);
+        v.pos[1] = readF32LE(vp + 4);
+        v.pos[2] = readF32LE(vp + 8);
+        v.normal[0] = readF32LE(vp + 12);
+        v.normal[1] = readF32LE(vp + 16);
+        v.normal[2] = readF32LE(vp + 20);
+        v.uv[0] = readF32LE(vp + 24);
+        v.uv[1] = readF32LE(vp + 28);
+        std::memcpy(v.attr, vp + 32, 4);
+        vp += 36;
+    }
+
+    mat.indices.reserve(indexCount);
+    const uint8_t* ip = payload.data() + static_cast<size_t>(vertexCount) * 36;
+    for (uint32_t i = 0; i < indexCount; i += 3)
+    {
+        uint32_t a = readU32LE(ip + 0);
+        uint32_t b = readU32LE(ip + 4);
+        uint32_t c = readU32LE(ip + 8);
+        ip += 12;
+        if (a >= vertexCount || b >= vertexCount || c >= vertexCount)
+            throw std::runtime_error("RCLF index out of range");
+        if (a == b || b == c || c == a)
+            continue;
+        mat.indices.push_back(a);
+        mat.indices.push_back(b);
+        mat.indices.push_back(c);
+    }
+
+    outMaterials.push_back(std::move(mat));
+    outFlags |= kClodFlagSourceWindingCcw;
+}
+
+// ============================================================================
+// Loader 2: .rcga (Sion procedural city tile)
+// ============================================================================
+static void loadRcga(const std::string& path, const std::unordered_set<uint16_t>& skipBids,
+                     std::vector<MaterialMesh>& outMaterials, uint32_t& outFlags)
+{
+    auto raw = readFileBytes(path);
+    if (raw.size() < 24)
+        throw std::runtime_error("RCGA file too small");
+    if (std::memcmp(raw.data(), "RCGA", 4) != 0)
+        throw std::runtime_error("Invalid RCGA magic");
+    uint32_t version = readU32LE(raw.data() + 4);
+    if (version != 1)
+        throw std::runtime_error("Unsupported RCGA version: " + std::to_string(version));
+    int32_t tx = readI32LE(raw.data() + 8);
+    int32_t tz = readI32LE(raw.data() + 12);
+    if (tx < 0 || tx >= 16 || tz < 0 || tz >= 16)
+        throw std::runtime_error("RCGA tile coords out of bounds");
+    uint32_t bldgCount = readU32LE(raw.data() + 16);
+    uint32_t uncompBytes = readU32LE(raw.data() + 20);
+    if (bldgCount > 65535u || uncompBytes > 256u * 1024u * 1024u)
+        throw std::runtime_error("RCGA header counts invalid");
+
+    auto payload = zlibDecompressExact(raw.data() + 24, raw.size() - 24, uncompBytes);
+    const uint8_t* p = payload.data();
+    size_t off = 0;
+
+    struct BldgHdr
+    {
+        uint16_t bid;
+        uint8_t zCnt;
+        uint8_t localSlot;
+        float origin[3];
+        float scale[3];
+        uint32_t firstSlice;
+    };
+    struct SliceHdr
+    {
+        uint32_t rvCnt, riCnt, cvCnt, ciCnt;
+    };
+
+    if (static_cast<size_t>(bldgCount) * 36 > payload.size())
+        throw std::runtime_error("RCGA truncated before building headers");
+
+    std::vector<BldgHdr> bldgs(bldgCount);
+    uint32_t totalSlices = 0;
+    for (uint32_t i = 0; i < bldgCount; ++i)
+    {
+        BldgHdr& bh = bldgs[i];
+        bh.bid = readU16LE(p + off + 0);
+        bh.zCnt = p[off + 2];
+        bh.localSlot = p[off + 3];
+        bh.origin[0] = readF32LE(p + off + 4);
+        bh.origin[1] = readF32LE(p + off + 8);
+        bh.origin[2] = readF32LE(p + off + 12);
+        bh.scale[0] = readF32LE(p + off + 16);
+        bh.scale[1] = readF32LE(p + off + 20);
+        bh.scale[2] = readF32LE(p + off + 24);
+        bh.firstSlice = readU32LE(p + off + 28);
+        if (bh.zCnt > 64 || bh.firstSlice != totalSlices)
+            throw std::runtime_error("RCGA invalid building slice header");
+        totalSlices += bh.zCnt;
+        off += 36;
+    }
+
+    if (off + static_cast<size_t>(totalSlices) * 16 > payload.size())
+        throw std::runtime_error("RCGA truncated before slice headers");
+
+    std::vector<SliceHdr> slices(totalSlices);
+    for (uint32_t s = 0; s < totalSlices; ++s)
+    {
+        slices[s].rvCnt = readU32LE(p + off + 0);
+        slices[s].riCnt = readU32LE(p + off + 4);
+        slices[s].cvCnt = readU32LE(p + off + 8);
+        slices[s].ciCnt = readU32LE(p + off + 12);
+        if ((slices[s].riCnt % 3) != 0 || (slices[s].ciCnt % 3) != 0)
+            throw std::runtime_error("RCGA slice index count not multiple of 3");
+        off += 16;
+    }
+
+    MaterialMesh mat;
+    mat.materialId = 0;
+    constexpr float kUvScale = 1.0f / 1024.0f;
+
+    for (uint32_t b = 0; b < bldgCount; ++b)
+    {
+        const BldgHdr& bh = bldgs[b];
+        bool skip = skipBids.find(bh.bid) != skipBids.end();
+
+        for (uint32_t z = 0; z < bh.zCnt; ++z)
+        {
+            const SliceHdr& sl = slices[bh.firstSlice + z];
+            size_t rVertBytes = static_cast<size_t>(sl.rvCnt) * 16;
+            size_t rIdxBytes = static_cast<size_t>(sl.riCnt) * 2;
+            size_t cVertBytes = static_cast<size_t>(sl.cvCnt) * 16;
+            size_t cIdxBytes = static_cast<size_t>(sl.ciCnt) * 2;
+            if (off + rVertBytes + rIdxBytes + cVertBytes + cIdxBytes > payload.size())
+                throw std::runtime_error("RCGA truncated geometry stream");
+
+            if (!skip && sl.rvCnt > 0 && sl.riCnt > 0)
+            {
+                uint32_t baseVert = static_cast<uint32_t>(mat.vertices.size());
+                mat.vertices.resize(baseVert + sl.rvCnt);
+                const uint8_t* vp = p + off;
+                for (uint32_t vi = 0; vi < sl.rvCnt; ++vi)
+                {
+                    int16_t qx = readI16LE(vp + 0);
+                    int16_t qy = readI16LE(vp + 2);
+                    int16_t qz = readI16LE(vp + 4);
+                    int8_t nx = static_cast<int8_t>(vp[6]);
+                    int8_t ny = static_cast<int8_t>(vp[7]);
+                    uint16_t qu = readU16LE(vp + 8);
+                    uint16_t qv = readU16LE(vp + 10);
+
+                    InputVertex& v = mat.vertices[baseVert + vi];
+                    v.pos[0] = bh.origin[0] + static_cast<float>(qx) * bh.scale[0];
+                    v.pos[1] = bh.origin[1] + static_cast<float>(qy) * bh.scale[1];
+                    v.pos[2] = bh.origin[2] + static_cast<float>(qz) * bh.scale[2];
+                    decodeOctNormal(nx, ny, v.normal);
+                    v.uv[0] = static_cast<float>(qu) * kUvScale;
+                    v.uv[1] = static_cast<float>(qv) * kUvScale;
+                    // Preserve [ZoneIndex, MaterialPaletteId, EdgeWearAo, BldgLocalSlot] verbatim
+                    v.attr[0] = vp[12];
+                    v.attr[1] = vp[13];
+                    v.attr[2] = vp[14];
+                    v.attr[3] = vp[15];
+                    vp += 16;
+                }
+
+                const uint8_t* ip = p + off + rVertBytes;
+                for (uint32_t ii = 0; ii < sl.riCnt; ii += 3)
+                {
+                    uint16_t a = readU16LE(ip + 0);
+                    uint16_t bIdx = readU16LE(ip + 2);
+                    uint16_t c = readU16LE(ip + 4);
+                    ip += 6;
+                    if (a >= sl.rvCnt || bIdx >= sl.rvCnt || c >= sl.rvCnt)
+                        throw std::runtime_error("RCGA render index out of range");
+                    if (a == bIdx || bIdx == c || c == a)
+                        continue;
+                    mat.indices.push_back(baseVert + a);
+                    mat.indices.push_back(baseVert + bIdx);
+                    mat.indices.push_back(baseVert + c);
+                }
+            }
+
+            off += rVertBytes + rIdxBytes + cVertBytes + cIdxBytes;
+        }
+    }
+
+    if (!mat.indices.empty())
+        outMaterials.push_back(std::move(mat));
+    outFlags |= kClodFlagSourceWindingCcw;
+}
+
+// ============================================================================
+// Minimal JSON Parser + Loader 3: .glb (glTF 2.0 binary)
+// ============================================================================
+struct JsonVal
+{
+    enum class Kind { Null, Bool, Num, Str, Arr, Obj };
+    Kind kind = Kind::Null;
+    bool b = false;
+    double num = 0.0;
+    std::string str;
+    std::vector<JsonVal> arr;
+    std::map<std::string, JsonVal> obj;
+
+    const JsonVal* get(const std::string& k) const
+    {
+        if (kind != Kind::Obj) return nullptr;
+        auto it = obj.find(k);
+        return it == obj.end() ? nullptr : &it->second;
+    }
+    int asInt(int def = 0) const { return kind == Kind::Num ? static_cast<int>(num) : def; }
+    float asFloat(float def = 0.0f) const { return kind == Kind::Num ? static_cast<float>(num) : def; }
+};
+
+class JsonParser
+{
+public:
+    JsonParser(const char* data, size_t len) : s_(data), len_(len), pos_(0) {}
+
+    JsonVal parse()
+    {
+        skipWs();
+        return parseVal();
+    }
+
+private:
+    const char* s_;
+    size_t len_;
+    size_t pos_;
+
+    void skipWs()
+    {
+        while (pos_ < len_ && (s_[pos_] == ' ' || s_[pos_] == '\t' || s_[pos_] == '\r' || s_[pos_] == '\n'))
+            ++pos_;
+    }
+
+    char peek() const { return pos_ < len_ ? s_[pos_] : '\0'; }
+    char take() { return pos_ < len_ ? s_[pos_++] : '\0'; }
+
+    JsonVal parseVal()
+    {
+        skipWs();
+        char c = peek();
+        if (c == '{') return parseObj();
+        if (c == '[') return parseArr();
+        if (c == '"') { JsonVal v; v.kind = JsonVal::Kind::Str; v.str = parseStr(); return v; }
+        if (c == 't') { pos_ += 4; JsonVal v; v.kind = JsonVal::Kind::Bool; v.b = true; return v; }
+        if (c == 'f') { pos_ += 5; JsonVal v; v.kind = JsonVal::Kind::Bool; v.b = false; return v; }
+        if (c == 'n') { pos_ += 4; return JsonVal{}; }
+        if (c == '-' || std::isdigit(static_cast<unsigned char>(c))) return parseNum();
+        throw std::runtime_error("Invalid JSON token in GLB");
+    }
+
+    std::string parseStr()
+    {
+        if (take() != '"') throw std::runtime_error("Expected '\"' in GLB JSON");
+        std::string out;
+        while (pos_ < len_)
+        {
+            char c = take();
+            if (c == '"') return out;
+            if (c == '\\' && pos_ < len_)
+            {
+                char e = take();
+                switch (e)
+                {
+                case '"': case '\\': case '/': out.push_back(e); break;
+                case 'b': out.push_back('\b'); break;
+                case 'f': out.push_back('\f'); break;
+                case 'n': out.push_back('\n'); break;
+                case 'r': out.push_back('\r'); break;
+                case 't': out.push_back('\t'); break;
+                case 'u':
+                    if (pos_ + 4 <= len_) pos_ += 4;
+                    out.push_back('?');
+                    break;
+                default: out.push_back(e); break;
+                }
+            }
+            else
+            {
+                out.push_back(c);
+            }
+        }
+        throw std::runtime_error("Unterminated string in GLB JSON");
+    }
+
+    JsonVal parseNum()
+    {
+        size_t start = pos_;
+        if (peek() == '-') ++pos_;
+        while (pos_ < len_ && std::isdigit(static_cast<unsigned char>(s_[pos_]))) ++pos_;
+        if (pos_ < len_ && s_[pos_] == '.')
+        {
+            ++pos_;
+            while (pos_ < len_ && std::isdigit(static_cast<unsigned char>(s_[pos_]))) ++pos_;
+        }
+        if (pos_ < len_ && (s_[pos_] == 'e' || s_[pos_] == 'E'))
+        {
+            ++pos_;
+            if (pos_ < len_ && (s_[pos_] == '+' || s_[pos_] == '-')) ++pos_;
+            while (pos_ < len_ && std::isdigit(static_cast<unsigned char>(s_[pos_]))) ++pos_;
+        }
+        JsonVal v;
+        v.kind = JsonVal::Kind::Num;
+        v.num = std::strtod(std::string(s_ + start, pos_ - start).c_str(), nullptr);
+        return v;
+    }
+
+    JsonVal parseArr()
+    {
+        take(); // '['
+        JsonVal v;
+        v.kind = JsonVal::Kind::Arr;
+        skipWs();
+        if (peek() == ']') { take(); return v; }
+        while (pos_ < len_)
+        {
+            v.arr.push_back(parseVal());
+            skipWs();
+            char c = take();
+            if (c == ']') return v;
+            if (c != ',') throw std::runtime_error("Expected ',' or ']' in GLB JSON array");
+        }
+        throw std::runtime_error("Unterminated array in GLB JSON");
+    }
+
+    JsonVal parseObj()
+    {
+        take(); // '{'
+        JsonVal v;
+        v.kind = JsonVal::Kind::Obj;
+        skipWs();
+        if (peek() == '}') { take(); return v; }
+        while (pos_ < len_)
+        {
+            skipWs();
+            std::string key = parseStr();
+            skipWs();
+            if (take() != ':') throw std::runtime_error("Expected ':' in GLB JSON object");
+            v.obj[std::move(key)] = parseVal();
+            skipWs();
+            char c = take();
+            if (c == '}') return v;
+            if (c != ',') throw std::runtime_error("Expected ',' or '}' in GLB JSON object");
+        }
+        throw std::runtime_error("Unterminated object in GLB JSON");
+    }
+};
+
+// Column-major 4x4 matrix (matches glTF 2.0 spec)
+struct Mat4
+{
+    float m[16];
+    static Mat4 identity()
+    {
+        Mat4 r{};
+        r.m[0] = r.m[5] = r.m[10] = r.m[15] = 1.0f;
+        return r;
+    }
+};
+
+static Mat4 mulMat4(const Mat4& a, const Mat4& b)
+{
+    Mat4 r{};
+    for (int col = 0; col < 4; ++col)
+    {
+        for (int row = 0; row < 4; ++row)
+        {
+            float sum = 0.0f;
+            for (int k = 0; k < 4; ++k)
+                sum += a.m[k * 4 + row] * b.m[col * 4 + k];
+            r.m[col * 4 + row] = sum;
+        }
+    }
+    return r;
+}
+
+static Mat4 composeTRS(const float t[3], const float q[4], const float s[3])
+{
+    float qx = q[0], qy = q[1], qz = q[2], qw = q[3];
+    float qlen = std::sqrt(qx * qx + qy * qy + qz * qz + qw * qw);
+    if (qlen > 1e-8f) { qx /= qlen; qy /= qlen; qz /= qlen; qw /= qlen; }
+    else { qx = qy = qz = 0.0f; qw = 1.0f; }
+
+    float xx = qx * qx, yy = qy * qy, zz = qz * qz;
+    float xy = qx * qy, xz = qx * qz, yz = qy * qz;
+    float wx = qw * qx, wy = qw * qy, wz = qw * qz;
+
+    Mat4 r = Mat4::identity();
+    r.m[0] = (1.0f - 2.0f * (yy + zz)) * s[0];
+    r.m[1] = (2.0f * (xy + wz)) * s[0];
+    r.m[2] = (2.0f * (xz - wy)) * s[0];
+    r.m[4] = (2.0f * (xy - wz)) * s[1];
+    r.m[5] = (1.0f - 2.0f * (xx + zz)) * s[1];
+    r.m[6] = (2.0f * (yz + wx)) * s[1];
+    r.m[8] = (2.0f * (xz + wy)) * s[2];
+    r.m[9] = (2.0f * (yz - wx)) * s[2];
+    r.m[10] = (1.0f - 2.0f * (xx + yy)) * s[2];
+    r.m[12] = t[0];
+    r.m[13] = t[1];
+    r.m[14] = t[2];
+    return r;
+}
+
+static void transformPoint(const Mat4& m, const float in[3], float out[3])
+{
+    out[0] = m.m[0] * in[0] + m.m[4] * in[1] + m.m[8] * in[2] + m.m[12];
+    out[1] = m.m[1] * in[0] + m.m[5] * in[1] + m.m[9] * in[2] + m.m[13];
+    out[2] = m.m[2] * in[0] + m.m[6] * in[1] + m.m[10] * in[2] + m.m[14];
+}
+
+static float det3x3(const Mat4& m)
+{
+    float a = m.m[0], b = m.m[4], c = m.m[8];
+    float d = m.m[1], e = m.m[5], f = m.m[9];
+    float g = m.m[2], h = m.m[6], i = m.m[10];
+    return a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g);
+}
+
+static void transformNormal(const Mat4& m, const float in[3], float out[3])
+{
+    // Cofactor matrix of upper 3x3 (equals det * inverse-transpose)
+    float a = m.m[0], b = m.m[4], c = m.m[8];
+    float d = m.m[1], e = m.m[5], f = m.m[9];
+    float g = m.m[2], h = m.m[6], i = m.m[10];
+    float c00 = e * i - f * h, c01 = -(d * i - f * g), c02 = d * h - e * g;
+    float c10 = -(b * i - c * h), c11 = a * i - c * g, c12 = -(a * h - b * g);
+    float c20 = b * f - c * e, c21 = -(a * f - c * d), c22 = a * e - b * d;
+    float det = a * c00 + b * c01 + c * c02;
+    float sign = det < 0.0f ? -1.0f : 1.0f;
+    float nx = (c00 * in[0] + c01 * in[1] + c02 * in[2]) * sign;
+    float ny = (c10 * in[0] + c11 * in[1] + c12 * in[2]) * sign;
+    float nz = (c20 * in[0] + c21 * in[1] + c22 * in[2]) * sign;
+    float len = std::sqrt(nx * nx + ny * ny + nz * nz);
+    if (len > 1e-8f)
+    {
+        out[0] = nx / len;
+        out[1] = ny / len;
+        out[2] = nz / len;
+    }
+    else
+    {
+        out[0] = 0.0f;
+        out[1] = 1.0f;
+        out[2] = 0.0f;
+    }
+}
+
+static int gltfComponentBytes(int compType)
+{
+    switch (compType)
+    {
+    case 5120: case 5121: return 1;
+    case 5122: case 5123: return 2;
+    case 5125: case 5126: return 4;
+    default: throw std::runtime_error("Unsupported glTF componentType: " + std::to_string(compType));
+    }
+}
+
+static int gltfTypeComponents(const std::string& t)
+{
+    if (t == "SCALAR") return 1;
+    if (t == "VEC2") return 2;
+    if (t == "VEC3") return 3;
+    if (t == "VEC4") return 4;
+    throw std::runtime_error("Unsupported glTF accessor type: " + t);
+}
+
+static float readNormalizedComponent(const uint8_t* p, int compType)
+{
+    switch (compType)
+    {
+    case 5126: return readF32LE(p);
+    case 5121: return static_cast<float>(*p) / 255.0f;
+    case 5123: return static_cast<float>(readU16LE(p)) / 65535.0f;
+    default: throw std::runtime_error("Unsupported glTF normalized componentType: " + std::to_string(compType));
+    }
+}
+
+static void loadGlb(const std::string& path, std::vector<MaterialMesh>& outMaterials, uint32_t& outFlags)
+{
+    auto raw = readFileBytes(path);
+    if (raw.size() < 12)
+        throw std::runtime_error("GLB file too small");
+    if (readU32LE(raw.data()) != 0x46546C67u) // "glTF"
+        throw std::runtime_error("Invalid GLB magic");
+    if (readU32LE(raw.data() + 4) != 2u)
+        throw std::runtime_error("Unsupported GLB version");
+    uint32_t totalLen = readU32LE(raw.data() + 8);
+    if (totalLen < 12 || totalLen > raw.size())
+        throw std::runtime_error("Invalid GLB length");
+
+    const uint8_t* jsonPtr = nullptr;
+    size_t jsonLen = 0;
+    const uint8_t* binPtr = nullptr;
+    size_t binLen = 0;
+
+    size_t cursor = 12;
+    while (cursor + 8 <= totalLen)
+    {
+        uint32_t chunkLen = readU32LE(raw.data() + cursor);
+        uint32_t chunkType = readU32LE(raw.data() + cursor + 4);
+        cursor += 8;
+        if (cursor + chunkLen > totalLen)
+            throw std::runtime_error("GLB chunk exceeds total length");
+        if (chunkType == 0x4E4F534Au && !jsonPtr)
+        {
+            jsonPtr = raw.data() + cursor;
+            jsonLen = chunkLen;
+        }
+        else if (chunkType == 0x004E4942u && !binPtr)
+        {
+            binPtr = raw.data() + cursor;
+            binLen = chunkLen;
+        }
+        cursor += chunkLen;
+    }
+    if (!jsonPtr || jsonLen == 0)
+        throw std::runtime_error("GLB missing JSON chunk");
+
+    JsonParser parser(reinterpret_cast<const char*>(jsonPtr), jsonLen);
+    JsonVal root = parser.parse();
+
+    struct BufferView { size_t byteOffset = 0, byteLength = 0, byteStride = 0; };
+    struct Accessor { int bufferView = -1; size_t byteOffset = 0; int componentType = 0; size_t count = 0; std::string type; };
+    struct Prim { int pos = -1, nrm = -1, uv = -1, col0 = -1, idx = -1, mat = -1, mode = 4; };
+    struct Mesh { std::vector<Prim> prims; };
+    struct Node { int mesh = -1; std::vector<int> children; Mat4 local = Mat4::identity(); };
+
+    std::vector<BufferView> bvs;
+    if (auto* arr = root.get("bufferViews"); arr && arr->kind == JsonVal::Kind::Arr)
+    {
+        for (const auto& e : arr->arr)
+        {
+            BufferView bv;
+            if (auto* p = e.get("byteOffset")) bv.byteOffset = static_cast<size_t>(p->asInt(0));
+            if (auto* p = e.get("byteLength")) bv.byteLength = static_cast<size_t>(p->asInt(0));
+            if (auto* p = e.get("byteStride")) bv.byteStride = static_cast<size_t>(p->asInt(0));
+            bvs.push_back(bv);
+        }
+    }
+
+    std::vector<Accessor> accs;
+    if (auto* arr = root.get("accessors"); arr && arr->kind == JsonVal::Kind::Arr)
+    {
+        for (const auto& e : arr->arr)
+        {
+            Accessor a;
+            if (auto* p = e.get("bufferView")) a.bufferView = p->asInt(-1);
+            if (auto* p = e.get("byteOffset")) a.byteOffset = static_cast<size_t>(p->asInt(0));
+            if (auto* p = e.get("componentType")) a.componentType = p->asInt(0);
+            if (auto* p = e.get("count")) a.count = static_cast<size_t>(p->asInt(0));
+            if (auto* p = e.get("type"); p && p->kind == JsonVal::Kind::Str) a.type = p->str;
+            accs.push_back(a);
+        }
+    }
+
+    std::vector<Mesh> meshes;
+    if (auto* arr = root.get("meshes"); arr && arr->kind == JsonVal::Kind::Arr)
+    {
+        for (const auto& me : arr->arr)
+        {
+            Mesh m;
+            if (auto* parr = me.get("primitives"); parr && parr->kind == JsonVal::Kind::Arr)
+            {
+                for (const auto& pe : parr->arr)
+                {
+                    Prim pr;
+                    if (auto* p = pe.get("mode")) pr.mode = p->asInt(4);
+                    if (auto* p = pe.get("indices")) pr.idx = p->asInt(-1);
+                    if (auto* p = pe.get("material")) pr.mat = p->asInt(-1);
+                    if (auto* attr = pe.get("attributes"))
+                    {
+                        if (auto* p = attr->get("POSITION")) pr.pos = p->asInt(-1);
+                        if (auto* p = attr->get("NORMAL")) pr.nrm = p->asInt(-1);
+                        if (auto* p = attr->get("TEXCOORD_0")) pr.uv = p->asInt(-1);
+                        if (auto* p = attr->get("COLOR_0")) pr.col0 = p->asInt(-1);
+                    }
+                    m.prims.push_back(pr);
+                }
+            }
+            meshes.push_back(std::move(m));
+        }
+    }
+
+    std::vector<Node> nodes;
+    if (auto* arr = root.get("nodes"); arr && arr->kind == JsonVal::Kind::Arr)
+    {
+        for (const auto& ne : arr->arr)
+        {
+            Node nd;
+            if (auto* p = ne.get("mesh")) nd.mesh = p->asInt(-1);
+            if (auto* ch = ne.get("children"); ch && ch->kind == JsonVal::Kind::Arr)
+                for (const auto& c : ch->arr) nd.children.push_back(c.asInt(-1));
+            if (auto* mat = ne.get("matrix"); mat && mat->kind == JsonVal::Kind::Arr && mat->arr.size() == 16)
+            {
+                for (int k = 0; k < 16; ++k) nd.local.m[k] = mat->arr[k].asFloat(0.0f);
+            }
+            else
+            {
+                float t[3] = {0, 0, 0};
+                float q[4] = {0, 0, 0, 1};
+                float s[3] = {1, 1, 1};
+                if (auto* p = ne.get("translation"); p && p->kind == JsonVal::Kind::Arr && p->arr.size() == 3)
+                    for (int k = 0; k < 3; ++k) t[k] = p->arr[k].asFloat(0.0f);
+                if (auto* p = ne.get("rotation"); p && p->kind == JsonVal::Kind::Arr && p->arr.size() == 4)
+                    for (int k = 0; k < 4; ++k) q[k] = p->arr[k].asFloat(k == 3 ? 1.0f : 0.0f);
+                if (auto* p = ne.get("scale"); p && p->kind == JsonVal::Kind::Arr && p->arr.size() == 3)
+                    for (int k = 0; k < 3; ++k) s[k] = p->arr[k].asFloat(1.0f);
+                nd.local = composeTRS(t, q, s);
+            }
+            nodes.push_back(std::move(nd));
+        }
+    }
+
+    std::vector<int> rootNodes;
+    if (auto* scenes = root.get("scenes"); scenes && scenes->kind == JsonVal::Kind::Arr && !scenes->arr.empty())
+    {
+        int sIdx = 0;
+        if (auto* sc = root.get("scene")) sIdx = sc->asInt(0);
+        if (sIdx >= 0 && static_cast<size_t>(sIdx) < scenes->arr.size())
+        {
+            if (auto* narr = scenes->arr[sIdx].get("nodes"); narr && narr->kind == JsonVal::Kind::Arr)
+                for (const auto& n : narr->arr) rootNodes.push_back(n.asInt(-1));
+        }
+    }
+    else
+    {
+        for (int i = 0; i < static_cast<int>(nodes.size()); ++i) rootNodes.push_back(i);
+    }
+
+    auto getAccPtr = [&](int accIdx, size_t& outStride, size_t& outCount, int& outCompType, int& outNumComp) -> const uint8_t* {
+        if (accIdx < 0 || static_cast<size_t>(accIdx) >= accs.size())
+            throw std::runtime_error("GLB accessor index out of range");
+        const Accessor& a = accs[accIdx];
+        if (a.bufferView < 0 || static_cast<size_t>(a.bufferView) >= bvs.size())
+            throw std::runtime_error("GLB bufferView index out of range");
+        const BufferView& bv = bvs[a.bufferView];
+        int cb = gltfComponentBytes(a.componentType);
+        int nc = gltfTypeComponents(a.type);
+        size_t elemSize = static_cast<size_t>(cb * nc);
+        size_t stride = bv.byteStride > 0 ? bv.byteStride : elemSize;
+        size_t start = bv.byteOffset + a.byteOffset;
+        if (!binPtr || (a.count > 0 && start + (a.count - 1) * stride + elemSize > binLen))
+            throw std::runtime_error("GLB accessor out of BIN bounds");
+        outStride = stride;
+        outCount = a.count;
+        outCompType = a.componentType;
+        outNumComp = nc;
+        return binPtr + start;
+    };
+
+    std::map<uint8_t, MaterialMesh> byMat;
+
+    auto emitMesh = [&](const Mesh& mesh, const Mat4& world) {
+        bool flipWinding = det3x3(world) < 0.0f;
+        for (const Prim& pr : mesh.prims)
+        {
+            if (pr.mode != 4 || pr.pos < 0)
+                continue;
+            uint8_t matId = pr.mat >= 0 ? static_cast<uint8_t>(std::min(pr.mat, 255)) : 0;
+            MaterialMesh& dst = byMat[matId];
+            dst.materialId = matId;
+
+            size_t pStride, pCount;
+            int pComp, pNc;
+            const uint8_t* pBase = getAccPtr(pr.pos, pStride, pCount, pComp, pNc);
+            if (pComp != 5126 || pNc != 3)
+                throw std::runtime_error("GLB POSITION must be VEC3 float");
+
+            size_t nStride = 0, nCount = 0; int nComp = 0, nNc = 0;
+            const uint8_t* nBase = pr.nrm >= 0 ? getAccPtr(pr.nrm, nStride, nCount, nComp, nNc) : nullptr;
+
+            size_t uStride = 0, uCount = 0; int uComp = 0, uNc = 0;
+            const uint8_t* uBase = pr.uv >= 0 ? getAccPtr(pr.uv, uStride, uCount, uComp, uNc) : nullptr;
+
+            size_t cStride = 0, cCount = 0; int cComp = 0, cNc = 0;
+            const uint8_t* cBase = pr.col0 >= 0 ? getAccPtr(pr.col0, cStride, cCount, cComp, cNc) : nullptr;
+
+            uint32_t baseVert = static_cast<uint32_t>(dst.vertices.size());
+            dst.vertices.resize(baseVert + pCount);
+
+            for (size_t i = 0; i < pCount; ++i)
+            {
+                InputVertex& v = dst.vertices[baseVert + i];
+                const uint8_t* pp = pBase + i * pStride;
+                float lp[3] = {readF32LE(pp + 0), readF32LE(pp + 4), readF32LE(pp + 8)};
+                transformPoint(world, lp, v.pos);
+
+                if (nBase && i < nCount && nComp == 5126 && nNc == 3)
+                {
+                    const uint8_t* np = nBase + i * nStride;
+                    float ln[3] = {readF32LE(np + 0), readF32LE(np + 4), readF32LE(np + 8)};
+                    transformNormal(world, ln, v.normal);
+                }
+                else
+                {
+                    v.normal[0] = 0.0f; v.normal[1] = 1.0f; v.normal[2] = 0.0f;
+                }
+
+                if (uBase && i < uCount && uNc >= 2)
+                {
+                    const uint8_t* up = uBase + i * uStride;
+                    int cb = gltfComponentBytes(uComp);
+                    v.uv[0] = readNormalizedComponent(up, uComp);
+                    v.uv[1] = readNormalizedComponent(up + cb, uComp);
+                }
+                else
+                {
+                    v.uv[0] = 0.0f; v.uv[1] = 0.0f;
+                }
+
+                if (cBase && i < cCount && (cNc == 3 || cNc == 4))
+                {
+                    const uint8_t* cp = cBase + i * cStride;
+                    int cb = gltfComponentBytes(cComp);
+                    for (int k = 0; k < 4; ++k)
+                    {
+                        float cf = (k < cNc) ? readNormalizedComponent(cp + k * cb, cComp) : 1.0f;
+                        v.attr[k] = static_cast<uint8_t>(std::clamp(std::lround(cf * 255.0f), 0L, 255L));
+                    }
+                }
+                else
+                {
+                    v.attr[0] = 255; v.attr[1] = 255; v.attr[2] = 255; v.attr[3] = 255;
+                }
+            }
+
+            std::vector<uint32_t> primIdx;
+            if (pr.idx >= 0)
+            {
+                size_t iStride, iCount;
+                int iComp, iNc;
+                const uint8_t* iBase = getAccPtr(pr.idx, iStride, iCount, iComp, iNc);
+                primIdx.resize(iCount);
+                for (size_t i = 0; i < iCount; ++i)
+                {
+                    const uint8_t* ip = iBase + i * iStride;
+                    uint32_t idxVal = 0;
+                    if (iComp == 5121) idxVal = *ip;
+                    else if (iComp == 5123) idxVal = readU16LE(ip);
+                    else if (iComp == 5125) idxVal = readU32LE(ip);
+                    else throw std::runtime_error("Unsupported GLB index componentType");
+                    if (idxVal >= pCount)
+                        throw std::runtime_error("GLB index out of range");
+                    primIdx[i] = idxVal;
+                }
+            }
+            else
+            {
+                primIdx.resize(pCount);
+                for (size_t i = 0; i < pCount; ++i) primIdx[i] = static_cast<uint32_t>(i);
+            }
+
+            bool computeFlatNormals = !nBase;
+            for (size_t i = 0; i + 2 < primIdx.size(); i += 3)
+            {
+                uint32_t a = primIdx[i + 0];
+                uint32_t b = flipWinding ? primIdx[i + 2] : primIdx[i + 1];
+                uint32_t c = flipWinding ? primIdx[i + 1] : primIdx[i + 2];
+                if (a == b || b == c || c == a) continue;
+                if (computeFlatNormals)
+                {
+                    const float* va = dst.vertices[baseVert + a].pos;
+                    const float* vb = dst.vertices[baseVert + b].pos;
+                    const float* vc = dst.vertices[baseVert + c].pos;
+                    float e1[3] = {vb[0] - va[0], vb[1] - va[1], vb[2] - va[2]};
+                    float e2[3] = {vc[0] - va[0], vc[1] - va[1], vc[2] - va[2]};
+                    float fn[3] = {
+                        e1[1] * e2[2] - e1[2] * e2[1],
+                        e1[2] * e2[0] - e1[0] * e2[2],
+                        e1[0] * e2[1] - e1[1] * e2[0]
+                    };
+                    float l = std::sqrt(fn[0] * fn[0] + fn[1] * fn[1] + fn[2] * fn[2]);
+                    if (l > 1e-8f)
+                    {
+                        fn[0] /= l; fn[1] /= l; fn[2] /= l;
+                        std::memcpy(dst.vertices[baseVert + a].normal, fn, 12);
+                        std::memcpy(dst.vertices[baseVert + b].normal, fn, 12);
+                        std::memcpy(dst.vertices[baseVert + c].normal, fn, 12);
+                    }
+                }
+                dst.indices.push_back(baseVert + a);
+                dst.indices.push_back(baseVert + b);
+                dst.indices.push_back(baseVert + c);
+            }
+        }
+    };
+
+    std::set<int> visited;
+    auto walk = [&](auto&& self, int nodeIdx, const Mat4& parentWorld, int depth) -> void {
+        if (nodeIdx < 0 || static_cast<size_t>(nodeIdx) >= nodes.size() || depth > 64)
+            return;
+        if (!visited.insert(nodeIdx).second)
+            return;
+        const Node& nd = nodes[nodeIdx];
+        Mat4 world = mulMat4(parentWorld, nd.local);
+        if (nd.mesh >= 0 && static_cast<size_t>(nd.mesh) < meshes.size())
+            emitMesh(meshes[nd.mesh], world);
+        for (int ch : nd.children)
+            self(self, ch, world, depth + 1);
+    };
+
+    for (int rn : rootNodes)
+        walk(walk, rn, Mat4::identity(), 0);
+
+    for (auto& kv : byMat)
+    {
+        if (!kv.second.indices.empty())
+            outMaterials.push_back(std::move(kv.second));
+    }
+    outFlags |= kClodFlagSourceWindingCcw;
+}
+
+// ============================================================================
+// Cluster-DAG Builder + Paging + .clod v1 Writer
+// ============================================================================
+static void dedupMaterialMesh(MaterialMesh& mat)
+{
+    if (mat.indices.empty() || mat.vertices.empty())
+        return;
+    std::vector<unsigned int> remap(mat.vertices.size());
+    size_t uniqueVerts = meshopt_generateVertexRemap(
+        remap.data(), mat.indices.data(), mat.indices.size(),
+        mat.vertices.data(), mat.vertices.size(), sizeof(InputVertex));
+
+    std::vector<InputVertex> newVerts(uniqueVerts);
+    std::vector<uint32_t> newIndices(mat.indices.size());
+    meshopt_remapVertexBuffer(newVerts.data(), mat.vertices.data(), mat.vertices.size(), sizeof(InputVertex), remap.data());
+    meshopt_remapIndexBuffer(newIndices.data(), mat.indices.data(), mat.indices.size(), remap.data());
+
+    mat.vertices = std::move(newVerts);
+    mat.indices = std::move(newIndices);
+}
+
+static bool floatLessDet(float a, float b)
+{
+    if (a != b) return a < b;
+    return false;
+}
+
+static void writeClodV1(
+    const std::string& outPath,
+    std::vector<MaterialMesh>& materials,
+    uint32_t baseFlags,
+    size_t partitionSize,
+    bool quiet)
+{
+    if (materials.empty())
+        throw std::runtime_error("Input mesh contains zero triangles");
+
+    // 1. Deduplicate vertices per material and compute global AABB
+    float boundsMin[3] = {FLT_MAX, FLT_MAX, FLT_MAX};
+    float boundsMax[3] = {-FLT_MAX, -FLT_MAX, -FLT_MAX};
+    size_t totalInputVerts = 0;
+    size_t totalInputTris = 0;
+
+    for (auto& mat : materials)
+    {
+        dedupMaterialMesh(mat);
+        totalInputVerts += mat.vertices.size();
+        totalInputTris += mat.indices.size() / 3;
+        for (const auto& v : mat.vertices)
+        {
+            for (int k = 0; k < 3; ++k)
+            {
+                boundsMin[k] = std::min(boundsMin[k], v.pos[k]);
+                boundsMax[k] = std::max(boundsMax[k], v.pos[k]);
+            }
+        }
+    }
+
+    if (totalInputTris == 0)
+        throw std::runtime_error("Input mesh contains zero non-degenerate triangles");
+
+    // 2. Run clodBuild per material group
+    clodConfig cfg = clodDefaultConfig(kMaxClusterTris);
+    cfg.max_vertices = kMaxClusterVerts;
+    cfg.max_triangles = kMaxClusterTris;
+    cfg.min_triangles = kMaxClusterTris / 3;
+    cfg.partition_size = partitionSize;
+    cfg.partition_spatial = true;
+    cfg.partition_sort = true;
+    cfg.optimize_bounds = false; // preserve exact group-merged bounds for bitwise parent/child parity
+    cfg.optimize_clusters = true;
+    cfg.optimize_clusters_level = 1;
+    cfg.simplify_fallback_sloppy = true;
+
+    std::vector<BuiltCluster> allClusters;
+    uint32_t buildOrderCounter = 0;
+    uint8_t maxLodLevel = 0;
+
+    for (const auto& mat : materials)
+    {
+        if (mat.indices.empty()) continue;
+
+        const float attrWeights[3] = {0.5f, 0.5f, 0.5f};
+
+        clodMesh mesh = {};
+        mesh.indices = mat.indices.data();
+        mesh.index_count = mat.indices.size();
+        mesh.vertex_count = mat.vertices.size();
+        mesh.vertex_positions = &mat.vertices[0].pos[0];
+        mesh.vertex_positions_stride = sizeof(InputVertex);
+        mesh.vertex_attributes = &mat.vertices[0].normal[0];
+        mesh.vertex_attributes_stride = sizeof(InputVertex);
+        mesh.attribute_weights = attrWeights;
+        mesh.attribute_count = 3;
+        mesh.attribute_protect_mask = 0;
+
+        std::vector<clodGroup> groups;
+        unsigned int localVerts[kMaxClusterVerts];
+        unsigned char localTris[kMaxClusterTris * 3];
+
+        clodBuild(cfg, mesh, [&](clodGroup group, const clodCluster* clusters, size_t clusterCount) -> int {
+            int groupId = static_cast<int>(groups.size());
+
+            // Normalize terminal group error (FLT_MAX -> +inf)
+            bool isRootGroup = (group.simplified.error >= FLT_MAX * 0.5f) || !std::isfinite(group.simplified.error);
+            if (isRootGroup)
+                group.simplified.error = std::numeric_limits<float>::infinity();
+
+            groups.push_back(group);
+
+            uint8_t lod = static_cast<uint8_t>(std::min(group.depth, 255));
+            if (lod > maxLodLevel) maxLodLevel = lod;
+
+            for (size_t i = 0; i < clusterCount; ++i)
+            {
+                const clodCluster& cc = clusters[i];
+                size_t triCount = cc.index_count / 3;
+                if (triCount == 0 || triCount > kMaxClusterTris)
+                    throw std::runtime_error("Cluster triangle count out of bounds: " + std::to_string(triCount));
+
+                size_t uniqueVerts = clodLocalIndices(localVerts, localTris, cc.indices, cc.index_count);
+                if (uniqueVerts == 0 || uniqueVerts > kMaxClusterVerts)
+                    throw std::runtime_error("Cluster vertex count out of bounds: " + std::to_string(uniqueVerts));
+
+                BuiltCluster bc;
+                bc.buildOrder = buildOrderCounter++;
+                std::memset(&bc.entry, 0, sizeof(bc.entry));
+
+                if (cc.refined < 0)
+                {
+                    // LOD 0 leaf cluster: exact bounds, error = 0.0f
+                    bc.entry.sphereCenter[0] = cc.bounds.center[0];
+                    bc.entry.sphereCenter[1] = cc.bounds.center[1];
+                    bc.entry.sphereCenter[2] = cc.bounds.center[2];
+                    bc.entry.sphereRadius = cc.bounds.radius;
+                    bc.entry.error = 0.0f;
+                }
+                else
+                {
+                    // LOD > 0 cluster: bitwise identical to refined group's (Sphere, Error)
+                    const clodBounds& refB = groups[static_cast<size_t>(cc.refined)].simplified;
+                    bc.entry.sphereCenter[0] = refB.center[0];
+                    bc.entry.sphereCenter[1] = refB.center[1];
+                    bc.entry.sphereCenter[2] = refB.center[2];
+                    bc.entry.sphereRadius = refB.radius;
+                    bc.entry.error = refB.error;
+                }
+
+                bc.entry.parentSphereCenter[0] = group.simplified.center[0];
+                bc.entry.parentSphereCenter[1] = group.simplified.center[1];
+                bc.entry.parentSphereCenter[2] = group.simplified.center[2];
+                bc.entry.parentSphereRadius = group.simplified.radius;
+                bc.entry.parentError = group.simplified.error;
+
+                if (!std::isinf(bc.entry.parentError) && bc.entry.parentError < bc.entry.error)
+                    bc.entry.parentError = bc.entry.error;
+
+                bc.entry.vertexCount = static_cast<uint8_t>(uniqueVerts);
+                bc.entry.triangleCount = static_cast<uint8_t>(triCount);
+                bc.entry.lodLevel = lod;
+                bc.entry.materialId = mat.materialId;
+
+                bc.verts.resize(uniqueVerts);
+                for (size_t vi = 0; vi < uniqueVerts; ++vi)
+                {
+                    const InputVertex& iv = mat.vertices[localVerts[vi]];
+                    ClodVertex16& ov = bc.verts[vi];
+                    ov.posQ[0] = quantizeAxisU16(iv.pos[0], boundsMin[0], boundsMax[0]);
+                    ov.posQ[1] = quantizeAxisU16(iv.pos[1], boundsMin[1], boundsMax[1]);
+                    ov.posQ[2] = quantizeAxisU16(iv.pos[2], boundsMin[2], boundsMax[2]);
+                    encodeOctNormal(iv.normal, ov.octN);
+                    ov.uvH[0] = meshopt_quantizeHalf(iv.uv[0]);
+                    ov.uvH[1] = meshopt_quantizeHalf(iv.uv[1]);
+                    std::memcpy(ov.attr, iv.attr, 4);
+                }
+
+                bc.tris.assign(localTris, localTris + triCount * 3);
+                allClusters.push_back(std::move(bc));
+            }
+
+            return groupId;
+        });
+    }
+
+    if (allClusters.empty())
+        throw std::runtime_error("clodBuild produced zero clusters");
+
+    // 3. Partition into root clusters (ParentError == +inf) and non-root clusters, sort deterministically
+    std::vector<size_t> rootIdx;
+    std::vector<size_t> nonRootIdx;
+    for (size_t i = 0; i < allClusters.size(); ++i)
+    {
+        if (std::isinf(allClusters[i].entry.parentError) && allClusters[i].entry.parentError > 0.0f)
+            rootIdx.push_back(i);
+        else
+            nonRootIdx.push_back(i);
+    }
+
+    if (rootIdx.empty())
+        throw std::runtime_error("clodBuild produced zero root clusters");
+
+    auto detCmp = [&](size_t ia, size_t ib) -> bool {
+        const BuiltCluster& a = allClusters[ia];
+        const BuiltCluster& b = allClusters[ib];
+        if (a.entry.lodLevel != b.entry.lodLevel) return a.entry.lodLevel > b.entry.lodLevel;
+        if (a.entry.materialId != b.entry.materialId) return a.entry.materialId < b.entry.materialId;
+        bool aInf = std::isinf(a.entry.parentError);
+        bool bInf = std::isinf(b.entry.parentError);
+        if (aInf != bInf) return aInf;
+        if (!aInf && a.entry.parentError != b.entry.parentError) return a.entry.parentError > b.entry.parentError;
+        if (a.entry.sphereCenter[0] != b.entry.sphereCenter[0]) return floatLessDet(a.entry.sphereCenter[0], b.entry.sphereCenter[0]);
+        if (a.entry.sphereCenter[1] != b.entry.sphereCenter[1]) return floatLessDet(a.entry.sphereCenter[1], b.entry.sphereCenter[1]);
+        if (a.entry.sphereCenter[2] != b.entry.sphereCenter[2]) return floatLessDet(a.entry.sphereCenter[2], b.entry.sphereCenter[2]);
+        if (a.entry.vertexCount != b.entry.vertexCount) return a.entry.vertexCount < b.entry.vertexCount;
+        if (a.entry.triangleCount != b.entry.triangleCount) return a.entry.triangleCount < b.entry.triangleCount;
+        return a.buildOrder < b.buildOrder;
+    };
+
+    std::sort(rootIdx.begin(), rootIdx.end(), detCmp);
+    std::sort(nonRootIdx.begin(), nonRootIdx.end(), detCmp);
+
+    // 4. Pack clusters into <= 65,536B pages (roots first in pinned pages [0..pinnedPageCount-1])
+    struct BuiltPage
+    {
+        ClodPageEntry entry;
+        std::vector<uint8_t> rawBytes;
+        std::vector<uint8_t> diskBytes;
+    };
+
+    std::vector<BuiltPage> pages;
+    std::vector<ClodClusterEntry> orderedClusters;
+    orderedClusters.reserve(allClusters.size());
+
+    auto packBucket = [&](const std::vector<size_t>& bucket, bool isPinned) {
+        if (bucket.empty()) return;
+
+        BuiltPage cur{};
+        cur.entry.firstClusterIndex = static_cast<uint32_t>(orderedClusters.size());
+        cur.entry.flags = isPinned ? kPageFlagPinnedRoot : 0u;
+        cur.rawBytes.reserve(kPageMaxBytes);
+
+        auto flushPage = [&]() {
+            if (cur.entry.clusterCount == 0) return;
+            cur.entry.uncompressedBytes = static_cast<uint32_t>(cur.rawBytes.size());
+            cur.entry.uncompressedCrc32 = static_cast<uint32_t>(
+                crc32(crc32(0L, Z_NULL, 0), cur.rawBytes.data(), static_cast<uInt>(cur.rawBytes.size())));
+
+            uLongf bound = compressBound(static_cast<uLong>(cur.rawBytes.size()));
+            std::vector<uint8_t> comp(bound);
+            int rc = compress2(comp.data(), &bound, cur.rawBytes.data(),
+                               static_cast<uLong>(cur.rawBytes.size()), Z_BEST_COMPRESSION);
+            if (rc == Z_OK && bound < cur.rawBytes.size())
+            {
+                comp.resize(bound);
+                cur.diskBytes = std::move(comp);
+                cur.entry.compressedBytes = static_cast<uint32_t>(cur.diskBytes.size());
+                cur.entry.flags |= kPageFlagCompressed;
+            }
+            else
+            {
+                cur.diskBytes = cur.rawBytes;
+                cur.entry.compressedBytes = cur.entry.uncompressedBytes;
+            }
+            pages.push_back(std::move(cur));
+            cur = BuiltPage{};
+            cur.entry.firstClusterIndex = static_cast<uint32_t>(orderedClusters.size());
+            cur.entry.flags = isPinned ? kPageFlagPinnedRoot : 0u;
+            cur.rawBytes.reserve(kPageMaxBytes);
+        };
+
+        for (size_t idx : bucket)
+        {
+            const BuiltCluster& bc = allClusters[idx];
+            size_t vertBytes = bc.verts.size() * sizeof(ClodVertex16);
+            size_t triBytes = bc.tris.size();
+            size_t paddedBytes = (vertBytes + triBytes + 3u) & ~size_t(3u);
+
+            if (cur.rawBytes.size() + paddedBytes > kPageMaxBytes || cur.entry.clusterCount == 65535u)
+            {
+                flushPage();
+            }
+
+            if (pages.size() >= 65535u)
+                throw std::runtime_error("Exceeded maximum u16 PageId (65535 pages)");
+
+            ClodClusterEntry ce = bc.entry;
+            ce.pageId = static_cast<uint16_t>(pages.size());
+            ce.pageDataOffset = static_cast<uint16_t>(cur.rawBytes.size());
+
+            size_t oldSz = cur.rawBytes.size();
+            cur.rawBytes.resize(oldSz + paddedBytes, 0);
+            std::memcpy(cur.rawBytes.data() + oldSz, bc.verts.data(), vertBytes);
+            std::memcpy(cur.rawBytes.data() + oldSz + vertBytes, bc.tris.data(), triBytes);
+
+            if (ce.lodLevel > cur.entry.maxLodInPage)
+                cur.entry.maxLodInPage = ce.lodLevel;
+            cur.entry.clusterCount++;
+            orderedClusters.push_back(ce);
+        }
+
+        flushPage();
+    };
+
+    packBucket(rootIdx, true);
+    uint32_t pinnedPageCount = static_cast<uint32_t>(pages.size());
+    packBucket(nonRootIdx, false);
+
+    // 5. Assign sequential file offsets
+    uint64_t dataOffset = sizeof(ClodHeader)
+        + static_cast<uint64_t>(pages.size()) * sizeof(ClodPageEntry)
+        + static_cast<uint64_t>(orderedClusters.size()) * sizeof(ClodClusterEntry);
+
+    uint32_t headerFlags = baseFlags;
+    uint64_t totalPinnedBytes = 0;
+    uint64_t totalDiskPageBytes = 0;
+    for (size_t pi = 0; pi < pages.size(); ++pi)
+    {
+        pages[pi].entry.fileOffset = dataOffset;
+        dataOffset += pages[pi].diskBytes.size();
+        totalDiskPageBytes += pages[pi].diskBytes.size();
+        if (pi < pinnedPageCount)
+            totalPinnedBytes += pages[pi].entry.uncompressedBytes;
+        if (pages[pi].entry.flags & kPageFlagCompressed)
+            headerFlags |= kClodFlagZlibPages;
+    }
+
+    ClodHeader hdr{};
+    hdr.magic = kClodMagic;
+    hdr.version = kClodVersion;
+    hdr.flags = headerFlags;
+    hdr.clusterCount = static_cast<uint32_t>(orderedClusters.size());
+    hdr.pageCount = static_cast<uint32_t>(pages.size());
+    hdr.pinnedPageCount = pinnedPageCount;
+    hdr.pageMaxBytes = kPageMaxBytes;
+    hdr.maxClusterVerts = kMaxClusterVerts;
+    hdr.maxClusterTris = kMaxClusterTris;
+    std::memcpy(hdr.boundsMin, boundsMin, sizeof(boundsMin));
+    std::memcpy(hdr.boundsMax, boundsMax, sizeof(boundsMax));
+    hdr.rootClusterCount = static_cast<uint32_t>(rootIdx.size());
+    hdr.maxLodLevel = maxLodLevel;
+    hdr.reserved0 = 0;
+    hdr.materialCount = static_cast<uint16_t>(materials.size());
+
+    // 6. Write binary file
+    std::ofstream out(outPath, std::ios::binary | std::ios::trunc);
+    if (!out)
+        throw std::runtime_error("Failed to open output file for writing: " + outPath);
+
+    out.write(reinterpret_cast<const char*>(&hdr), sizeof(hdr));
+    for (const auto& pg : pages)
+        out.write(reinterpret_cast<const char*>(&pg.entry), sizeof(pg.entry));
+    out.write(reinterpret_cast<const char*>(orderedClusters.data()),
+              static_cast<std::streamsize>(orderedClusters.size() * sizeof(ClodClusterEntry)));
+    for (const auto& pg : pages)
+        out.write(reinterpret_cast<const char*>(pg.diskBytes.data()),
+                  static_cast<std::streamsize>(pg.diskBytes.size()));
+
+    if (!out)
+        throw std::runtime_error("Write error while writing: " + outPath);
+
+    if (!quiet)
+    {
+        std::printf(
+            "clod_bake OK -> %s\n"
+            "  input:    %zu verts, %zu tris, %zu materials\n"
+            "  clusters: %u total (%u roots), maxLod=%u\n"
+            "  pages:    %u total (%u pinned, %llu B uncompressed pinned), %llu B total file\n",
+            outPath.c_str(),
+            totalInputVerts, totalInputTris, materials.size(),
+            hdr.clusterCount, hdr.rootClusterCount, static_cast<unsigned>(hdr.maxLodLevel),
+            hdr.pageCount, hdr.pinnedPageCount,
+            static_cast<unsigned long long>(totalPinnedBytes),
+            static_cast<unsigned long long>(dataOffset));
+    }
+}
+
+static std::unordered_set<uint16_t> parseSkipBids(const std::string& csv)
+{
+    std::unordered_set<uint16_t> out;
+    std::stringstream ss(csv);
+    std::string tok;
+    while (std::getline(ss, tok, ','))
+    {
+        if (tok.empty()) continue;
+        unsigned long v = std::stoul(tok);
+        if (v <= 65535ul)
+            out.insert(static_cast<uint16_t>(v));
+    }
+    return out;
+}
+
+static void printUsage()
+{
+    std::fprintf(stderr,
+        "Usage: clod_bake (--rclf <file> | --glb <file> | --rcga <file>) -o <out.clod> [options]\n"
+        "Options:\n"
+        "  --skip-bids <csv>       Comma-separated RCGA building IDs to omit (RCGA mode only)\n"
+        "  --partition-size <N>    Target cluster partition size (default: 16, range 4..32)\n"
+        "  --quiet                 Suppress summary output\n");
+}
+
+} // namespace
+
+int main(int argc, char** argv)
+{
+    try
+    {
+        std::string mode;
+        std::string inPath;
+        std::string outPath;
+        std::string skipBidsCsv;
+        size_t partitionSize = 16;
+        bool quiet = false;
+
+        for (int i = 1; i < argc; ++i)
+        {
+            std::string arg = argv[i];
+            auto nextArg = [&](const char* name) -> std::string {
+                if (i + 1 >= argc)
+                    throw std::runtime_error(std::string("Missing value for ") + name);
+                return argv[++i];
+            };
+
+            if (arg == "--rclf" || arg == "--glb" || arg == "--rcga")
+            {
+                if (!mode.empty())
+                    throw std::runtime_error("Multiple input modes specified");
+                mode = arg;
+                inPath = nextArg(arg.c_str());
+            }
+            else if (arg == "-o" || arg == "--out")
+            {
+                outPath = nextArg(arg.c_str());
+            }
+            else if (arg == "--skip-bids")
+            {
+                skipBidsCsv = nextArg("--skip-bids");
+            }
+            else if (arg == "--partition-size")
+            {
+                unsigned long p = std::stoul(nextArg("--partition-size"));
+                partitionSize = std::clamp<size_t>(p, 4, 32);
+            }
+            else if (arg == "--quiet")
+            {
+                quiet = true;
+            }
+            else if (arg == "-h" || arg == "--help")
+            {
+                printUsage();
+                return 0;
+            }
+            else
+            {
+                throw std::runtime_error("Unknown argument: " + arg);
+            }
+        }
+
+        if (mode.empty() || inPath.empty() || outPath.empty())
+        {
+            printUsage();
+            return 2;
+        }
+
+        std::vector<MaterialMesh> materials;
+        uint32_t flags = 0;
+
+        if (mode == "--rclf")
+        {
+            loadRclf(inPath, materials, flags);
+        }
+        else if (mode == "--glb")
+        {
+            loadGlb(inPath, materials, flags);
+        }
+        else if (mode == "--rcga")
+        {
+            auto skipBids = parseSkipBids(skipBidsCsv);
+            loadRcga(inPath, skipBids, materials, flags);
+        }
+
+        writeClodV1(outPath, materials, flags, partitionSize, quiet);
+        return 0;
+    }
+    catch (const std::exception& ex)
+    {
+        std::fprintf(stderr, "clod_bake ERROR: %s\n", ex.what());
+        return 1;
+    }
+}
