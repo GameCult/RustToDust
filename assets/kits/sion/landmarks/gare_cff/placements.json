@@ -6,12 +6,13 @@
   "reference": "swisstopo swissALTI3D 2024 0.5m DTM + swissBUILDINGS3D 3.0 (city_6_10.rcga bid=1376, 2327, 2328) + gare_de_sion_tracks_platforms.jpg",
   "station_axis_deg": -13.375,
   "replaces_cga_bids": [
-    1853,
-    2039,
-    2057,
-    3989,
-    3990,
-    3996
+    2041,
+    2190,
+    2230,
+    2278,
+    4295,
+    4296,
+    4302
   ],
   "replaces_manifest_ids": [
     "sion_1200",

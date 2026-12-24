@@ -5,13 +5,10 @@
   "coordinate_space": "sion_gltf_yup_meters",
   "reference": "swisstopo swissALTI3D 0.5m DTM + swissBUILDINGS3D RCGB v2 + Rue des Chateaux / Tour des Sorciers / Valere-Tourbillon ramparts",
   "replaces_cga_bids": [
-    2606,
-    2664,
-    2720,
-    2768,
-    2775,
-    2779,
-    2818
+    3005,
+    3013,
+    3021,
+    3025
   ],
   "replaces_notes": "Replaces genuine medieval fortification curtain walls, bastions, hillside retaining terraces, and fortified episcopal terrace hall (bid=1860, 1749, 1280 misclassified/dressed as residential/blank; plus mz=5 hero rampart segments bid=88, 642, 733, 1066, 1297, 1360, 1408, 1713). Leaves Tour des Sorciers (bid=17), Chapelle Tous-les-Saints (bid=1132), and Rue des Chateaux houses (bid=1267, 1444, 1885, 906) untouched.",
   "total_bytes": 3283156,

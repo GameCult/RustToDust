@@ -3,13 +3,9 @@
   "landmark": "Chateau de Tourbillon (Sion, Valais, Switzerland)",
   "reference": "swisstopo swissalti3d 2024 0.5m DTM + swissbuildings3d_3_0 (bid=1370, bid=1236) + Sion-Tourbillon-1a.jpg",
   "replaces_cga_bids": [
-    3163,
-    3171,
-    3191,
-    3220,
-    3228,
-    3230,
-    3243
+    3415,
+    3444,
+    3483
   ],
   "replaces_manifest_ids": [
     "sion_1250",

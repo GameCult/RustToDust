@@ -112,6 +112,10 @@ TLM_OBJEKTART_INT_TO_STR: dict[int, str] = {
     22: "Flugdach",
 }
 
+# Building-only whitelist: explicitly excludes 16 ("Unterirdisches Gebaeude"),
+# 17 ("Mauer gross"), and any unmapped integer Objektart codes.
+TLM_BUILDING_OBJEKTART_WHITELIST: frozenset[int] = frozenset({0, 2, 4, 6, 8, 9, 10, 11, 12, 13, 15, 22})
+
 SKIRT_DEPTH_M = 4.0
 MAX_LOD1_TRIS = 275_000
 MAX_TILES_GLB_BYTES = 28_000_000
@@ -2812,8 +2816,15 @@ def _load_tlm_building_footprints(
         g_rtd = affine_transform(shapely.force_2d(g), [1.0, 0.0, 0.0, -1.0, -cE, cN])
         geoms = list(g_rtd.geoms) if hasattr(g_rtd, "geoms") else [g_rtd]
         u = str(flds[0][i] or "").strip()
-        obj_int = int(flds[1][i]) if flds[1][i] is not None else 0
-        obj_str = TLM_OBJEKTART_INT_TO_STR.get(obj_int, "Gebaeude Einzelhaus")
+        if flds[1][i] is None:
+            continue
+        obj_int = int(flds[1][i])
+        is_hero = 1 if u.upper() in cga_builder.HERO_LANDMARK_UUIDS else 0
+        if (not is_hero) and obj_int not in TLM_BUILDING_OBJEKTART_WHITELIST:
+            continue
+        if obj_int not in TLM_OBJEKTART_INT_TO_STR:
+            continue
+        obj_str = TLM_OBJEKTART_INT_TO_STR[obj_int]
         nm = str(flds[2][i] or "").strip()
         for sub in geoms:
             if not isinstance(sub, Polygon) or sub.is_empty:
@@ -2829,58 +2840,396 @@ def _load_tlm_building_footprints(
                 "obj_int": obj_int,
                 "objektart": obj_str,
                 "name": nm,
+                "is_hero": is_hero,
                 "poly": cleaned,
                 "area": float(cleaned.area),
                 "cx": float(c.x),
                 "cz": float(c.y),
             })
 
-    # Deduplicate overlapping footprints: largest area wins
-    raw_items.sort(key=lambda it: (-it["area"], round(it["cx"], 2), round(it["cz"], 2), it["uuid"]))
+    kept = _partition_tlm_footprints_zero_overlap(raw_items)
+    print(f"  Loaded {len(raw_items)} raw TLM footprints -> {len(kept)} zero-overlap footprints")
+    return kept
+
+
+def _partition_tlm_footprints_zero_overlap(raw_items: list[dict]) -> list[dict]:
+    """Enforce building-only whitelist and zero-overlap 2D partition over TLM footprints."""
+    from shapely.strtree import STRtree
+
+    filtered = [
+        dict(it)
+        for it in raw_items
+        if (
+            int(it.get("obj_int", -1)) in TLM_BUILDING_OBJEKTART_WHITELIST
+            or (
+                str(it.get("uuid", "")).upper() in cga_builder.HERO_LANDMARK_UUIDS
+                and int(it.get("obj_int", -1)) in TLM_OBJEKTART_INT_TO_STR
+            )
+        )
+    ]
+    for it in filtered:
+        if "is_hero" not in it:
+            it["is_hero"] = 1 if str(it.get("uuid", "")).upper() in cga_builder.HERO_LANDMARK_UUIDS else 0
+        if "area" not in it:
+            it["area"] = float(it["poly"].area)
+        if "cx" not in it or "cz" not in it:
+            c = it["poly"].centroid
+            it["cx"] = float(c.x)
+            it["cz"] = float(c.y)
+
+    # Deterministic priority: Hero landmarks first, then largest area, then spatial/UUID tie-break
+    filtered.sort(key=lambda it: (-it["is_hero"], -it["area"], round(it["cx"], 2), round(it["cz"], 2), it["uuid"]))
     kept: list[dict] = []
     kept_polys: list[Polygon] = []
     kept_bounds: list[tuple[float, float, float, float]] = []
-    # Incremental spatial hash at 32m cells for O(1) overlap checks
     grid_idx: dict[tuple[int, int], list[int]] = defaultdict(list)
 
-    for it in raw_items:
-        p = it["poly"]
+    for it in filtered:
+        p: Polygon = it["poly"]
+        orig_area = float(it["area"])
         b = p.bounds
         gx0, gx1 = int(math.floor(b[0] / 32.0)), int(math.floor(b[2] / 32.0))
         gz0, gz1 = int(math.floor(b[1] / 32.0)), int(math.floor(b[3] / 32.0))
         seen_cands: set[int] = set()
-        overlaps = False
         for gx in range(gx0, gx1 + 1):
             for gz in range(gz0, gz1 + 1):
                 for ki in grid_idx.get((gx, gz), ()):
                     if ki in seen_cands:
                         continue
-                    seen_cands.add(ki)
                     kb = kept_bounds[ki]
                     if kb[2] < b[0] or kb[0] > b[2] or kb[3] < b[1] or kb[1] > b[3]:
                         continue
-                    kp = kept_polys[ki]
-                    inter_a = float(p.intersection(kp).area)
-                    if inter_a > max(1.0, 0.50 * min(it["area"], kept[ki]["area"])):
-                        overlaps = True
-                        break
-                if overlaps:
-                    break
-            if overlaps:
-                break
-        if overlaps:
-            continue
+                    seen_cands.add(ki)
+
+        blockers = [kept_polys[ki] for ki in seen_cands if p.intersects(kept_polys[ki])]
+        if blockers:
+            u_blk = unary_union(blockers)
+            if float(p.intersection(u_blk).area) > 0.01:
+                rem = p.difference(u_blk)
+                rem_geoms = list(rem.geoms) if hasattr(rem, "geoms") else [rem]
+                cands: list[Polygon] = []
+                for g in rem_geoms:
+                    if not isinstance(g, Polygon) or g.is_empty:
+                        continue
+                    cg = cga_builder._clean_polygon_2d(g, min_area=4.0)
+                    if cg is None:
+                        continue
+                    if (2.0 * cg.area / max(1e-6, cg.length)) < 0.65:
+                        continue
+                    cands.append(cg)
+                if not cands:
+                    continue
+                p = max(cands, key=lambda g: g.area)
+                if p.area < 12.0 and p.area < 0.45 * orig_area:
+                    continue
+                # Post-clean re-difference guard: ensure _clean_polygon_2d never re-expanded into u_blk
+                if float(p.intersection(u_blk).area) > 0.05:
+                    rem2 = p.difference(u_blk)
+                    rem2_geoms = list(rem2.geoms) if hasattr(rem2, "geoms") else [rem2]
+                    cands2 = [g for g in rem2_geoms if isinstance(g, Polygon) and not g.is_empty and g.is_valid and g.area >= 4.0]
+                    if not cands2:
+                        continue
+                    p = max(cands2, key=lambda g: g.area)
+                    if p.area < 12.0 and p.area < 0.45 * orig_area:
+                        continue
+                c_new = p.centroid
+                it["poly"] = p
+                it["area"] = float(p.area)
+                it["cx"] = float(c_new.x)
+                it["cz"] = float(c_new.y)
+                b = p.bounds
+
         ki_new = len(kept)
         kept.append(it)
         kept_polys.append(p)
         kept_bounds.append(b)
-        for gx in range(gx0, gx1 + 1):
-            for gz in range(gz0, gz1 + 1):
+        gx0_n, gx1_n = int(math.floor(b[0] / 32.0)), int(math.floor(b[2] / 32.0))
+        gz0_n, gz1_n = int(math.floor(b[1] / 32.0)), int(math.floor(b[3] / 32.0))
+        for gx in range(gx0_n, gx1_n + 1):
+            for gz in range(gz0_n, gz1_n + 1):
                 grid_idx[(gx, gz)].append(ki_new)
 
+    # City-wide post-partition invariant assert: zero overlapping building polygons (> 0.25 m^2)
+    if len(kept_polys) >= 2:
+        tree = STRtree(kept_polys)
+        pairs = tree.query(kept_polys, predicate="intersects")
+        max_ov = 0.0
+        for ia, ib in zip(pairs[0].tolist(), pairs[1].tolist()):
+            if ia < ib:
+                ov = float(kept_polys[ia].intersection(kept_polys[ib]).area)
+                if ov > max_ov:
+                    max_ov = ov
+        assert max_ov <= 0.25, f"TLM zero-overlap partition violated: max_ov={max_ov:.4f} m^2"
+
     kept.sort(key=lambda it: (round(it["cx"], 2), round(it["cz"], 2), it["uuid"]))
-    print(f"  Loaded {len(raw_items)} raw TLM footprints -> {len(kept)} deduplicated footprints")
     return kept
+
+
+def _split_staggered_hillside_footprint(
+    rec: dict,
+    pts: np.ndarray,
+    terrain_min_y: float,
+    terrain_max_y: float,
+) -> list[tuple[dict, np.ndarray]]:
+    """Split a consolidated non-hero hillside TLM footprint into disjoint sub-buildings
+    when its LiDAR roof cloud contains >= 2 distinct vertical terrace clusters (>= 4.0m step).
+    """
+    from shapely.geometry import LineString
+    from shapely.ops import polygonize
+
+    u_up = str(rec.get("uuid", "")).upper()
+    if u_up in cga_builder.HERO_LANDMARK_UUIDS:
+        return [(rec, pts)]
+    if (terrain_max_y - terrain_min_y) < 4.0 or len(pts) < 24:
+        return [(rec, pts)]
+    if float(np.percentile(pts[:, 1], 90) - np.percentile(pts[:, 1], 10)) < 5.5:
+        return [(rec, pts)]
+
+    fp: Polygon = rec["poly"]
+    m_in = shapely.contains_xy(fp, pts[:, 0], pts[:, 2])
+    pts_in = pts[m_in]
+    if len(pts_in) < 24:
+        return [(rec, pts)]
+
+    # 1.0m occupied LiDAR roof cells
+    ix = np.floor(pts_in[:, 0]).astype(np.int64)
+    iz = np.floor(pts_in[:, 2]).astype(np.int64)
+    keys = (ix << 32) | (iz & 0xFFFFFFFF)
+    order = np.lexsort((pts_in[:, 1], keys))
+    ks = keys[order]
+    ps = pts_in[order]
+    chg = np.empty(len(ks), dtype=bool)
+    chg[0] = True
+    chg[1:] = ks[1:] != ks[:-1]
+    starts = np.nonzero(chg)[0]
+    ends = np.append(starts[1:], len(ks))
+    counts = ends - starts
+    cell_x = np.add.reduceat(ps[:, 0], starts) / counts
+    cell_z = np.add.reduceat(ps[:, 2], starts) / counts
+    cell_y = ps[starts + (counts >> 1), 1]
+
+    if len(cell_y) < 40:
+        return [(rec, pts)]
+
+    # 1D height clustering of 1.0m cells: find contiguous 1.0m height-bin modes (>= 3 cells/bin)
+    # separated by empty/sparse valleys, then merge any adjacent modes closer than 4.0m in median Y.
+    y_min_b = int(math.floor(float(cell_y.min())))
+    y_max_b = int(math.floor(float(cell_y.max())))
+    n_bins = y_max_b - y_min_b + 1
+    bin_idx = np.floor(cell_y).astype(np.int64) - y_min_b
+    bin_cnt = np.bincount(bin_idx, minlength=n_bins)
+
+    # First check direct sorted gap >= 4.0m; if none, use dense-bin mode separation (>= 3 cells/bin)
+    y_ord = np.argsort(cell_y)
+    y_sorted = cell_y[y_ord]
+    direct_gaps = np.nonzero(np.diff(y_sorted) >= 4.0)[0]
+    clusters_idx: list[np.ndarray] = []
+    if len(direct_gaps) > 0:
+        cuts = [0] + (direct_gaps + 1).tolist() + [len(y_sorted)]
+        for a_i, b_i in zip(cuts[:-1], cuts[1:]):
+            clusters_idx.append(y_ord[a_i:b_i])
+    else:
+        dense = bin_cnt >= 3
+        modes: list[tuple[int, int]] = []
+        bi = 0
+        while bi < n_bins:
+            if dense[bi]:
+                bj = bi
+                while bj + 1 < n_bins and dense[bj + 1]:
+                    bj += 1
+                modes.append((bi, bj))
+                bi = bj + 1
+            else:
+                bi += 1
+        if len(modes) >= 2:
+            mode_meds = [
+                float(np.median(cell_y[(bin_idx >= m0) & (bin_idx <= m1)]))
+                for m0, m1 in modes
+            ]
+            # Merge adjacent modes whose medians are < 4.0m apart
+            merged_modes: list[list[float]] = [[mode_meds[0]]]
+            for mm in mode_meds[1:]:
+                if mm - merged_modes[-1][-1] < 4.0:
+                    merged_modes[-1].append(mm)
+                else:
+                    merged_modes.append([mm])
+            if len(merged_modes) >= 2:
+                centers = np.array([float(np.mean(g)) for g in merged_modes], dtype=np.float64)
+                nearest = np.argmin(np.abs(cell_y[:, None] - centers[None, :]), axis=1)
+                for ci in range(len(centers)):
+                    idx_c = np.nonzero(nearest == ci)[0]
+                    if len(idx_c) > 0:
+                        clusters_idx.append(idx_c)
+
+    # Keep clusters with >= 20 m^2 (>= 20 1.0m cells) of support
+    clusters_idx = [c for c in clusters_idx if len(c) >= 20]
+    if len(clusters_idx) < 2:
+        return [(rec, pts)]
+
+    # Verify adjacent surviving clusters still have >= 4.0m median vertical separation
+    clusters_idx.sort(key=lambda c: float(np.median(cell_y[c])))
+    merged_cl: list[np.ndarray] = [clusters_idx[0]]
+    for c_next in clusters_idx[1:]:
+        if float(np.median(cell_y[c_next])) - float(np.median(cell_y[merged_cl[-1]])) < 4.0:
+            merged_cl[-1] = np.concatenate([merged_cl[-1], c_next])
+        else:
+            merged_cl.append(c_next)
+    if len(merged_cl) < 2:
+        return [(rec, pts)]
+
+    # Collect exterior edge normals of fp for architectural snapping
+    ext_coords = list(fp.exterior.coords)
+    edge_normals: list[np.ndarray] = []
+    for ei in range(len(ext_coords) - 1):
+        dx = float(ext_coords[ei + 1][0] - ext_coords[ei][0])
+        dz = float(ext_coords[ei + 1][1] - ext_coords[ei][1])
+        elen = math.hypot(dx, dz)
+        if elen >= 1.0:
+            edge_normals.append(np.array([-dz / elen, dx / elen], dtype=np.float64))
+
+    bx0, bz0, bx1, bz1 = fp.bounds
+    px0, pz0, px1, pz1 = bx0 - 2.0, bz0 - 2.0, bx1 + 2.0, bz1 + 2.0
+    cos_22 = math.cos(math.radians(22.0))
+
+    def _clip_sep_line(nx_l: float, nz_l: float, d_l: float) -> LineString | None:
+        pts_b: list[tuple[float, float]] = []
+        if abs(nz_l) > 1e-9:
+            for xv in (px0, px1):
+                zv = -(nx_l * xv + d_l) / nz_l
+                if pz0 - 1e-6 <= zv <= pz1 + 1e-6:
+                    pts_b.append((xv, max(pz0, min(pz1, zv))))
+        if abs(nx_l) > 1e-9:
+            for zv in (pz0, pz1):
+                xv = -(nz_l * zv + d_l) / nx_l
+                if px0 - 1e-6 <= xv <= px1 + 1e-6:
+                    pts_b.append((max(px0, min(px1, xv)), zv))
+        uniq: list[tuple[float, float]] = []
+        for p_b in pts_b:
+            if all(math.hypot(p_b[0] - q[0], p_b[1] - q[1]) > 1e-4 for q in uniq):
+                uniq.append(p_b)
+        if len(uniq) >= 2:
+            return LineString([uniq[0], uniq[-1]])
+        return None
+
+    # Build footprint-aligned separator lines between adjacent height clusters
+    centroids = [np.array([float(np.mean(cell_x[c])), float(np.mean(cell_z[c]))], dtype=np.float64) for c in merged_cl]
+    sep_lines: list[LineString] = []
+    for ci in range(len(merged_cl) - 1):
+        dv = centroids[ci + 1] - centroids[ci]
+        dlen = float(np.linalg.norm(dv))
+        if dlen < 1.0:
+            continue
+        d_vec = dv / dlen
+        # Snap d_vec to nearest fp exterior edge normal if within 22 deg
+        best_dot = cos_22
+        best_n = d_vec
+        for en in edge_normals:
+            dp = float(np.dot(d_vec, en))
+            if abs(dp) >= best_dot:
+                best_dot = abs(dp)
+                best_n = en if dp >= 0.0 else -en
+        d_vec = best_n
+
+        # Optimal 1D split threshold along d_vec minimizing misclassified cells between cluster ci and ci+1
+        proj_a = cell_x[merged_cl[ci]] * d_vec[0] + cell_z[merged_cl[ci]] * d_vec[1]
+        proj_b = cell_x[merged_cl[ci + 1]] * d_vec[0] + cell_z[merged_cl[ci + 1]] * d_vec[1]
+        all_p = np.concatenate([proj_a, proj_b])
+        all_lbl = np.concatenate([np.zeros(len(proj_a), dtype=np.int32), np.ones(len(proj_b), dtype=np.int32)])
+        p_ord = np.argsort(all_p)
+        sp_vals = all_p[p_ord]
+        sp_lbl = all_lbl[p_ord]
+        # Prefix count of class 1 (misclassified on left) + suffix count of class 0 (misclassified on right)
+        err_left_1 = np.cumsum(sp_lbl == 1)
+        tot_0 = int(np.count_nonzero(sp_lbl == 0))
+        err_right_0 = tot_0 - np.cumsum(sp_lbl == 0)
+        tot_err = err_left_1[:-1] + err_right_0[:-1]
+        best_k = int(np.argmin(tot_err))
+        t_split = 0.5 * float(sp_vals[best_k] + sp_vals[best_k + 1])
+
+        ls = _clip_sep_line(float(d_vec[0]), float(d_vec[1]), -t_split)
+        if ls is not None and ls.intersects(fp):
+            sep_lines.append(ls)
+
+    if not sep_lines:
+        return [(rec, pts)]
+
+    noded = unary_union([fp.boundary] + sep_lines)
+    faces = [
+        f for f in polygonize(noded)
+        if isinstance(f, Polygon) and not f.is_empty and f.area >= 0.5 and fp.contains(f.representative_point())
+    ]
+    if len(faces) < 2:
+        return [(rec, pts)]
+
+    # Assign each face to the height cluster with max cell support inside it (fallback nearest centroid)
+    cluster_faces: dict[int, list[Polygon]] = defaultdict(list)
+    for f in faces:
+        best_ci = -1
+        best_cnt = 0
+        for ci, c_idx in enumerate(merged_cl):
+            cnt = int(np.count_nonzero(shapely.contains_xy(f, cell_x[c_idx], cell_z[c_idx])))
+            if cnt > best_cnt:
+                best_cnt = cnt
+                best_ci = ci
+        if best_ci < 0:
+            rp = f.representative_point()
+            rp_v = np.array([float(rp.x), float(rp.y)], dtype=np.float64)
+            best_ci = int(np.argmin([float(np.linalg.norm(rp_v - c)) for c in centroids]))
+        cluster_faces[best_ci].append(f)
+
+    # Union faces per cluster, clean, and enforce strict 0.0 m^2 disjointness
+    sub_polys: list[Polygon] = []
+    used_u = None
+    for ci in sorted(cluster_faces.keys()):
+        u_f = unary_union(cluster_faces[ci]).simplify(0.10, preserve_topology=True)
+        if used_u is not None:
+            u_f = u_f.difference(used_u)
+        geoms_u = list(u_f.geoms) if hasattr(u_f, "geoms") else [u_f]
+        cands_u = [
+            cg for g in geoms_u
+            if isinstance(g, Polygon) and not g.is_empty
+            for cg in [cga_builder._clean_polygon_2d(g, min_area=12.0)]
+            if cg is not None
+        ]
+        if not cands_u:
+            continue
+        sp = max(cands_u, key=lambda g: g.area)
+        if used_u is not None and float(sp.intersection(used_u).area) > 0.01:
+            rem_s = sp.difference(used_u)
+            rg = [g for g in (rem_s.geoms if hasattr(rem_s, "geoms") else [rem_s]) if isinstance(g, Polygon) and g.is_valid and g.area >= 12.0]
+            if not rg:
+                continue
+            sp = max(rg, key=lambda g: g.area)
+        sub_polys.append(sp)
+        used_u = sp if used_u is None else unary_union([used_u, sp])
+
+    if len(sub_polys) < 2:
+        return [(rec, pts)]
+
+    sub_polys.sort(key=lambda g: (round(float(g.centroid.x), 2), round(float(g.centroid.y), 2)))
+
+    out_records: list[tuple[dict, np.ndarray]] = []
+    for si, sp in enumerate(sub_polys):
+        others = [sub_polys[oj] for oj in range(len(sub_polys)) if oj != si]
+        other_u = unary_union(others)
+        # Keep 0.65m eave overhang on exterior edges, but strictly exclude neighboring split sub-footprints
+        # so upper-house roof points cannot bleed across the shared seam into the lower house.
+        sub_eave = sp.buffer(0.65, join_style="bevel").difference(other_u)
+        sub_pts = pts[shapely.contains_xy(sub_eave, pts[:, 0], pts[:, 2])]
+        if len(sub_pts) < 12:
+            continue
+        c_sp = sp.centroid
+        sub_rec = dict(rec)
+        sub_rec["uuid"] = f"{rec['uuid']}#S{si}"
+        sub_rec["poly"] = sp
+        sub_rec["area"] = float(sp.area)
+        sub_rec["cx"] = float(c_sp.x)
+        sub_rec["cz"] = float(c_sp.y)
+        out_records.append((sub_rec, sub_pts))
+
+    if len(out_records) < 2:
+        return [(rec, pts)]
+    return out_records
 
 
 def _load_tlm_cut13e1_features(
@@ -3600,12 +3949,13 @@ def bake_cga_city(
     surviving_records: list[tuple[dict, np.ndarray]] = []
     dropped_ghosts = 0
     rescued_c1_glass = 0
+    split_hillside_src = 0
+    split_hillside_out = 0
 
     for rec in tlm_footprints:
         fp: Polygon = rec["poly"]
         u_up = rec["uuid"].upper()
-        obj_int = int(rec["obj_int"])
-        use_c1 = (obj_int == 17) or (u_up in cga_builder.HERO_LANDMARK_UUIDS)
+        use_c1 = (u_up in cga_builder.HERO_LANDMARK_UUIDS)
 
         terrain_min_y, terrain_max_y = cga_builder._sample_terrain_over_polygons([fp], sample_fn)
         terrain_med_y = 0.5 * (terrain_min_y + terrain_max_y)
@@ -3672,12 +4022,16 @@ def bake_cga_city(
                     dropped_ghosts += 1
                     continue
 
-        surviving_records.append((rec, pts))
+        split_items = _split_staggered_hillside_footprint(rec, pts, terrain_min_y, terrain_max_y)
+        if len(split_items) > 1:
+            split_hillside_src += 1
+            split_hillside_out += len(split_items)
+        surviving_records.extend(split_items)
 
     surviving_records.sort(key=lambda item: (round(item[0]["cx"], 2), round(item[0]["cz"], 2), item[0]["uuid"]))
     print(
         f"[Sion CGA] Anti-ghost gate: kept={len(surviving_records)}, dropped={dropped_ghosts}, "
-        f"c1_glass_rescued={rescued_c1_glass}",
+        f"c1_glass_rescued={rescued_c1_glass}, hillside_splits={split_hillside_src}->{split_hillside_out}",
         flush=True,
     )
 

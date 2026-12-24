@@ -24,7 +24,9 @@ import numpy as np
 import pygltflib
 import shapely
 from shapely.geometry import LinearRing, LineString, MultiPolygon, Polygon, box
-from shapely.ops import unary_union
+from shapely.geometry.polygon import orient
+from shapely.ops import polygonize, unary_union
+from shapely.strtree import STRtree
 
 
 # ---------------------------------------------------------------------------
@@ -1350,9 +1352,10 @@ def _bevel_acute_needles(
             if len_in < 0.35 or len_out < 0.35:
                 new_pts.append((vx, vy))
                 continue
-            # Convexity check on CCW ring: (v - prev) x (next - v) > 0
+            # Convexity check on CCW ring: reject only genuinely concave/reflex corners (cross < -1e-6);
+            # near-zero cross with ang_deg < min_angle_deg is a 0-deg hairpin spike that MUST be beveled!
             cross = (vx - px) * (ny - vy) - (vy - py) * (nx - vx)
-            if cross <= 1e-6:
+            if cross < -1e-6:
                 new_pts.append((vx, vy))
                 continue
             cos_a = max(-1.0, min(1.0, (e_in_x * e_out_x + e_in_y * e_out_y) / (len_in * len_out)))
@@ -1385,6 +1388,13 @@ def _bevel_acute_needles(
             if fb_c is not None and fb_c.area >= 0.65 * cur.area:
                 cur = fb_c
             break
+    # Catch razor spikes disguised by a <0.35m blunt micro-edge at the tip
+    if _count_acute_wall_needles(cur) > 0 or _count_acute_wall_needles(cur.simplify(0.10, preserve_topology=True)) > 0:
+        cur_s = _clean_polygon_2d(cur.simplify(0.10, preserve_topology=True), min_area=1.0) or cur
+        fb = cur_s.buffer(-0.22, join_style="bevel").buffer(0.22, join_style="bevel").intersection(cur_s)
+        fb_c = _clean_polygon_2d(fb, min_area=1.0) if isinstance(fb, (Polygon, MultiPolygon)) else None
+        if fb_c is not None and fb_c.area >= 0.55 * cur.area and _count_acute_wall_needles(fb_c) == 0:
+            cur = fb_c
     return cur
 
 
@@ -2885,15 +2895,17 @@ def _solve_lidar_roof_planes(
         if not merged_into:
             merged_planes.append((po, pn, pcomp))
 
-    # Keep top 12 architectural planes by cell support so small chimneys/vents
-    # cannot shatter the Potts MRF across the whole roof into dozens of confetti chips.
-    if len(merged_planes) > 12:
-        merged_planes.sort(key=lambda item: len(item[2]), reverse=True)
-        merged_planes = merged_planes[:12]
-
+    # Prune tiny noise/chimney planes before planar-arrangement solving
+    min_plane_cells = (
+        max(4, int(round(4.0 / (cell_m * cell_m))))
+        if float(fp_clip.area) >= 35.0
+        else min_seed_cells
+    )
     merged_planes.sort(key=lambda item: len(item[2]), reverse=True)
-    if len(merged_planes) > max_planes:
-        merged_planes = merged_planes[:max_planes]
+    kept_planes = [pl for pl in merged_planes if len(pl[2]) >= min_plane_cells]
+    if not kept_planes:
+        kept_planes = merged_planes[:1]
+    merged_planes = kept_planes[:min(12, max_planes)]
 
     def _poly_xz_to_plane_uv(
         poly_xz: Polygon, p_o: np.ndarray, p_n: np.ndarray, y_lo: float, y_hi: float, fallback_y: float
@@ -2929,8 +2941,217 @@ def _solve_lidar_roof_planes(
     y_clamp_lo = c6_min_y - 0.40
     y_clamp_hi = c6_max_y + 0.40
 
-    # Step 3a: Flat fast-path (single horizontal plane -> clip strictly to plinth_fp / fp_clip, 0m overhang)
-    if len(merged_planes) == 1 and merged_planes[0][1][1] >= 0.998:
+    K = len(merged_planes)
+    clip_poly_raw = fp_clip if (clip_to_footprint or (K == 1 and merged_planes[0][1][1] >= 0.998)) else target_clip
+    clip_poly = _clean_polygon_2d(clip_poly_raw, min_area=0.40)
+    if clip_poly is None:
+        return []
+
+    # Step 3a: Single-plane fast-path -> clip directly to clip_poly
+    if K == 1:
+        po, pn, _ = merged_planes[0]
+        res_p = _poly_xz_to_plane_uv(clip_poly, po, pn, y_clamp_lo, y_clamp_hi, float(po[1]))
+        return [res_p] if res_p is not None else []
+
+    # Step 3b: Analytic 2D Planar-Arrangement Roof Solver (zero grid-staircase ridges/hips)
+    # Explicit plane height equations: y_k(x, z) = a_k * x + b_k * z + c_k
+    plane_a = np.empty(K, dtype=np.float64)
+    plane_b = np.empty(K, dtype=np.float64)
+    plane_c = np.empty(K, dtype=np.float64)
+    for k, (po, pn, _) in enumerate(merged_planes):
+        ak = -float(pn[0]) / float(pn[1])
+        bk = -float(pn[2]) / float(pn[1])
+        ck = float(po[1]) - ak * float(po[0]) - bk * float(po[2])
+        plane_a[k] = ak
+        plane_b[k] = bk
+        plane_c[k] = ck
+
+    bx0, bz0, bx1, bz1 = clip_poly.bounds
+    px0, pz0, px1, pz1 = bx0 - 1.0, bz0 - 1.0, bx1 + 1.0, bz1 + 1.0
+
+    def _clip_line_to_pad_bbox(nx_l: float, nz_l: float, d_l: float) -> LineString | None:
+        nrm = math.hypot(nx_l, nz_l)
+        if nrm < 1e-12:
+            return None
+        nx_u, nz_u, d_u = nx_l / nrm, nz_l / nrm, d_l / nrm
+        pts_b: list[tuple[float, float]] = []
+        if abs(nz_u) > 1e-9:
+            for xv in (px0, px1):
+                zv = -(nx_u * xv + d_u) / nz_u
+                if pz0 - 1e-6 <= zv <= pz1 + 1e-6:
+                    pts_b.append((xv, max(pz0, min(pz1, zv))))
+        if abs(nx_u) > 1e-9:
+            for zv in (pz0, pz1):
+                xv = -(nz_u * zv + d_u) / nx_u
+                if px0 - 1e-6 <= xv <= px1 + 1e-6:
+                    pts_b.append((max(px0, min(px1, xv)), zv))
+        uniq: list[tuple[float, float]] = []
+        for pb in pts_b:
+            if all(math.hypot(pb[0] - q[0], pb[1] - q[1]) > 1e-4 for q in uniq):
+                uniq.append(pb)
+        if len(uniq) >= 2:
+            return LineString([uniq[0], uniq[-1]])
+        return None
+
+    MAX_ARRANGEMENT_LINES = 48
+
+    # 1. Analytic plane-plane intersections (<= 32 lines, prioritized by min(len(comp_i), len(comp_j)))
+    pair_list: list[tuple[int, int, int]] = []
+    for i in range(K):
+        ci_len = len(merged_planes[i][2])
+        for j in range(i + 1, K):
+            pair_list.append((min(ci_len, len(merged_planes[j][2])), i, j))
+    pair_list.sort(key=lambda item: (-item[0], item[1], item[2]))
+
+    inter_lines: list[LineString] = []
+    parallel_or_missed_pairs: list[tuple[int, int]] = []
+    for _, i, j in pair_list:
+        da = float(plane_a[i] - plane_a[j])
+        db = float(plane_b[i] - plane_b[j])
+        dc = float(plane_c[i] - plane_c[j])
+        if math.hypot(da, db) < 1e-3:
+            parallel_or_missed_pairs.append((i, j))
+            continue
+        ls = _clip_line_to_pad_bbox(da, db, dc)
+        if ls is None or not ls.intersects(clip_poly):
+            parallel_or_missed_pairs.append((i, j))
+            continue
+        if len(inter_lines) < 32:
+            inter_lines.append(ls)
+
+    # 2. Reflex-vertex edge extensions (<= 10 lines)
+    reflex_lines: list[LineString] = []
+    reflex_canon: list[tuple[float, float, float]] = []
+    fp_ccw = orient(fp_clip, sign=1.0)
+    ext_ring = list(fp_ccw.exterior.coords)[:-1]
+    n_ext = len(ext_ring)
+    cos_5 = math.cos(math.radians(5.0))
+    if n_ext >= 4:
+        for vi in range(n_ext):
+            p_prev = ext_ring[(vi - 1) % n_ext]
+            p_cur = ext_ring[vi]
+            p_next = ext_ring[(vi + 1) % n_ext]
+            e1x, e1z = float(p_cur[0] - p_prev[0]), float(p_cur[1] - p_prev[1])
+            e2x, e2z = float(p_next[0] - p_cur[0]), float(p_next[1] - p_cur[1])
+            cross_v = e1x * e2z - e1z * e2x
+            if cross_v < -1e-6:
+                for (ax, az), (bx, bz) in ((p_prev, p_cur), (p_cur, p_next)):
+                    dx, dz = float(bx - ax), float(bz - az)
+                    elen = math.hypot(dx, dz)
+                    if elen < 1.5:
+                        continue
+                    nx_u, nz_u = -dz / elen, dx / elen
+                    d_u = -(nx_u * float(ax) + nz_u * float(az))
+                    if nx_u < 0.0 or (abs(nx_u) < 1e-12 and nz_u < 0.0):
+                        nx_u, nz_u, d_u = -nx_u, -nz_u, -d_u
+                    if any(abs(nx_u * cn[0] + nz_u * cn[1]) >= cos_5 and abs(d_u - cn[2]) <= 0.20 for cn in reflex_canon):
+                        continue
+                    ls = _clip_line_to_pad_bbox(nx_u, nz_u, d_u)
+                    if ls is not None and ls.intersects(clip_poly):
+                        reflex_canon.append((nx_u, nz_u, d_u))
+                        reflex_lines.append(ls)
+                        if len(reflex_lines) >= 10:
+                            break
+            if len(reflex_lines) >= 10:
+                break
+
+    # 3. Parallel-plane vertical step separators (<= 12 lines total; capped with MAX_ARRANGEMENT_LINES=48)
+    step_lines: list[LineString] = []
+    if parallel_or_missed_pairs:
+        seed_bboxes: list[tuple[float, float, float, float]] = []
+        seed_centroids: list[np.ndarray] = []
+        seed_xzs: list[np.ndarray] = []
+        for k in range(K):
+            comp_k = merged_planes[k][2]
+            xz_k = c_arr[comp_k][:, (0, 2)]
+            seed_xzs.append(xz_k)
+            seed_bboxes.append((
+                float(xz_k[:, 0].min()), float(xz_k[:, 1].min()),
+                float(xz_k[:, 0].max()), float(xz_k[:, 1].max()),
+            ))
+            seed_centroids.append(np.array([float(xz_k[:, 0].mean()), float(xz_k[:, 1].mean())], dtype=np.float64))
+
+        fp_edge_normals: list[np.ndarray] = []
+        longest_edge_dir = np.array([1.0, 0.0], dtype=np.float64)
+        longest_edge_len = 0.0
+        for vi in range(n_ext):
+            pa_e = ext_ring[vi]
+            pb_e = ext_ring[(vi + 1) % n_ext]
+            dx, dz = float(pb_e[0] - pa_e[0]), float(pb_e[1] - pa_e[1])
+            elen = math.hypot(dx, dz)
+            if elen >= 1.0:
+                fp_edge_normals.append(np.array([-dz / elen, dx / elen], dtype=np.float64))
+                if elen > longest_edge_len:
+                    longest_edge_len = elen
+                    longest_edge_dir = np.array([dx / elen, dz / elen], dtype=np.float64)
+        obb_u = longest_edge_dir
+        obb_v = np.array([-obb_u[1], obb_u[0]], dtype=np.float64)
+
+        cos_18 = math.cos(math.radians(18.0))
+        max_step_lines = max(6, MAX_ARRANGEMENT_LINES - len(inter_lines) - len(reflex_lines))
+        for i, j in parallel_or_missed_pairs:
+            if len(step_lines) >= max_step_lines:
+                break
+            bi = seed_bboxes[i]
+            bj = seed_bboxes[j]
+            if bi[2] + 3.0 < bj[0] or bj[2] + 3.0 < bi[0] or bi[3] + 3.0 < bj[1] or bj[3] + 3.0 < bi[1]:
+                continue
+            # Check if the smaller plane is nested/concentric inside the larger plane (e.g. penthouse on flat roof)
+            small_k = i if len(merged_planes[i][2]) <= len(merged_planes[j][2]) else j
+            bs = seed_bboxes[small_k]
+            s_area = max(1e-6, (bs[2] - bs[0]) * (bs[3] - bs[1]))
+            ix0 = max(bi[0], bj[0])
+            iz0 = max(bi[1], bj[1])
+            ix1 = min(bi[2], bj[2])
+            iz1 = min(bi[3], bj[3])
+            ov_area = max(0.0, ix1 - ix0) * max(0.0, iz1 - iz0)
+            dv = seed_centroids[j] - seed_centroids[i]
+            dlen = float(np.linalg.norm(dv))
+            if dlen < 1.5 or ov_area >= 0.45 * s_area:
+                # Emit the 4 footprint-aligned OBB boundary lines of the nested plane's seed cells
+                xz_s = seed_xzs[small_k]
+                u_proj = xz_s[:, 0] * obb_u[0] + xz_s[:, 1] * obb_u[1]
+                v_proj = xz_s[:, 0] * obb_v[0] + xz_s[:, 1] * obb_v[1]
+                pad_c = 0.5 * cell_m
+                cand_defs = [
+                    (float(obb_u[0]), float(obb_u[1]), -(float(u_proj.min()) - pad_c)),
+                    (float(obb_u[0]), float(obb_u[1]), -(float(u_proj.max()) + pad_c)),
+                    (float(obb_v[0]), float(obb_v[1]), -(float(v_proj.min()) - pad_c)),
+                    (float(obb_v[0]), float(obb_v[1]), -(float(v_proj.max()) + pad_c)),
+                ]
+                for nx_l, nz_l, d_l in cand_defs:
+                    if len(step_lines) >= max_step_lines:
+                        break
+                    ls = _clip_line_to_pad_bbox(nx_l, nz_l, d_l)
+                    if ls is not None and ls.intersects(clip_poly):
+                        step_lines.append(ls)
+                continue
+            d_vec = dv / dlen
+            best_dp = cos_18
+            best_n = d_vec
+            for en in fp_edge_normals:
+                dp = float(np.dot(d_vec, en))
+                if abs(dp) >= best_dp:
+                    best_dp = abs(dp)
+                    best_n = en if dp >= 0.0 else -en
+            d_vec = best_n
+            mid_xz = 0.5 * (seed_centroids[i] + seed_centroids[j])
+            d_l = -(float(d_vec[0]) * float(mid_xz[0]) + float(d_vec[1]) * float(mid_xz[1]))
+            ls = _clip_line_to_pad_bbox(float(d_vec[0]), float(d_vec[1]), d_l)
+            if ls is not None and ls.intersects(clip_poly):
+                step_lines.append(ls)
+
+    cut_lines = (inter_lines + reflex_lines + step_lines)[:MAX_ARRANGEMENT_LINES]
+
+    # Watertight 2D planar arrangement
+    noded = unary_union([clip_poly.boundary] + cut_lines)
+    faces = [
+        f for f in polygonize(noded)
+        if isinstance(f, Polygon) and not f.is_empty and f.area >= 0.05 and clip_poly.contains(f.representative_point())
+    ]
+
+    # Safety guard: degenerate or combinatorial blowup -> single dominant plane clipped to fp_clip
+    if not faces or len(faces) > 800:
         po, pn, _ = merged_planes[0]
         fp_c = _clean_polygon_2d(fp_clip, min_area=0.40)
         if fp_c is None:
@@ -2938,113 +3159,101 @@ def _solve_lidar_roof_planes(
         res_p = _poly_xz_to_plane_uv(fp_c, po, pn, y_clamp_lo, y_clamp_hi, float(po[1]))
         return [res_p] if res_p is not None else []
 
-    # Step 3b: General path — Spatially local Potts/MRF cell assignment + 4-neighbor interior flood-fill
-    gx_min = int(math.floor(tx0 / cell_m))
-    gz_min = int(math.floor(tz0 / cell_m))
-    gx_max = int(math.floor(tx1 / cell_m))
-    gz_max = int(math.floor(tz1 / cell_m))
-    nx = max(1, gx_max - gx_min + 1)
-    nz = max(1, gz_max - gz_min + 1)
+    n_faces = len(faces)
+    face_tree = STRtree(faces)
 
-    xs_c = (gx_min + np.arange(nx, dtype=np.float64) + 0.5) * cell_m
-    zs_c = (gz_min + np.arange(nz, dtype=np.float64) + 0.5) * cell_m
-    gxx, gzz = np.meshgrid(xs_c, zs_c)  # shape (nz, nx)
-    inside_grid = shapely.contains_xy(target_clip, gxx.ravel(), gzz.ravel()).reshape(nz, nx)
-    if not np.any(inside_grid):
-        return []
+    # Face data cost using Step-1 occupied cell centers (u_mean_x, u_mean_z, u_med_y)
+    occ_pts = shapely.points(u_mean_x, u_mean_z)
+    pt_face_pairs = face_tree.query(occ_pts, predicate="intersects")
+    occ_p_idx = pt_face_pairs[0]
+    occ_f_idx = pt_face_pairs[1]
 
-    occ_grid = np.zeros((nz, nx), dtype=bool)
-    y_grid = np.zeros((nz, nx), dtype=np.float64)
-    occ_ix = (gx0 + all_occ_cx) - gx_min
-    occ_iz = (gz0 + all_occ_cz) - gz_min
-    occ_ok = (occ_ix >= 0) & (occ_ix < nx) & (occ_iz >= 0) & (occ_iz < nz)
-    if np.any(occ_ok):
-        oix = occ_ix[occ_ok]
-        oiz = occ_iz[occ_ok]
-        in_ok = inside_grid[oiz, oix]
-        occ_grid[oiz[in_ok], oix[in_ok]] = True
-        y_grid[oiz[in_ok], oix[in_ok]] = all_occ_y[occ_ok][in_ok]
-
-    if not np.any(occ_grid):
-        return []
-
-    K = len(merged_planes)
-    data_cost = np.empty((K, nz, nx), dtype=np.float64)
-    for k, (po, pn, _) in enumerate(merged_planes):
-        yk = po[1] - (pn[0] * (gxx - po[0]) + pn[2] * (gzz - po[2])) / pn[1]
-        data_cost[k] = np.abs(y_grid - yk)
-
-    lbl = np.full((nz, nx), -1, dtype=np.int32)
-    lbl[occ_grid] = np.argmin(data_cost[:, occ_grid], axis=0).astype(np.int32)
-
-    # 3 passes of 4-neighbor Potts smoothing (beta = 0.12m) on occupied cells
-    beta = 0.12
-    for _ in range(3):
-        energy = data_cost.copy()
+    face_data_cost = np.zeros((n_faces, K), dtype=np.float64)
+    face_occ_cnt = np.zeros(n_faces, dtype=np.int32)
+    face_occ_ys: list[list[float]] = [[] for _ in range(n_faces)]
+    if len(occ_p_idx) > 0:
+        px_hit = u_mean_x[occ_p_idx]
+        pz_hit = u_mean_z[occ_p_idx]
+        py_hit = u_med_y[occ_p_idx]
+        np.add.at(face_occ_cnt, occ_f_idx, 1)
         for k in range(K):
-            mk = (lbl == k)
-            same = np.zeros((nz, nx), dtype=np.int32)
-            same[1:, :] += mk[:-1, :]
-            same[:-1, :] += mk[1:, :]
-            same[:, 1:] += mk[:, :-1]
-            same[:, :-1] += mk[:, 1:]
-            energy[k] -= beta * same
-        lbl[occ_grid] = np.argmin(energy[:, occ_grid], axis=0).astype(np.int32)
+            yk_hit = plane_a[k] * px_hit + plane_b[k] * pz_hit + plane_c[k]
+            err_k = np.minimum(np.abs(py_hit - yk_hit), 2.0)
+            np.add.at(face_data_cost[:, k], occ_f_idx, err_k)
+        for pi_i, fi_i in zip(occ_p_idx.tolist(), occ_f_idx.tolist()):
+            face_occ_ys[fi_i].append(float(u_med_y[pi_i]))
 
-    # Flood-fill unoccupied interior holes from nearest occupied cell inside target_clip
-    # (strictly respecting interior courtyard holes where inside_grid == False)
-    unfilled = inside_grid & (lbl < 0)
-    if np.any(unfilled):
-        from scipy.ndimage import distance_transform_edt
-        _, edt_idx = distance_transform_edt(~occ_grid, return_indices=True)
-        lbl[unfilled] = lbl[edt_idx[0][unfilled], edt_idx[1][unfilled]]
-        still_neg = inside_grid & (lbl < 0)
-        if np.any(still_neg):
-            lbl[still_neg] = 0
+    # Face adjacency via STRtree with shared boundary length > 0.05m
+    adj: list[list[tuple[int, float]]] = [[] for _ in range(n_faces)]
+    adj_pairs = face_tree.query(faces, predicate="intersects")
+    for ia, ib in zip(adj_pairs[0].tolist(), adj_pairs[1].tolist()):
+        if ia < ib:
+            slen = float(faces[ia].boundary.intersection(faces[ib].boundary).length)
+            if slen > 0.05:
+                adj[ia].append((ib, slen))
+                adj[ib].append((ia, slen))
 
-    # Polygonize each plane's assigned 0.5m cells via row-run strip unary_union
+    # Init occupied faces to argmin data_cost; propagate unoccupied faces by max shared_len votes
+    lbl = np.full(n_faces, -1, dtype=np.int32)
+    occ_f_mask = face_occ_cnt > 0
+    if np.any(occ_f_mask):
+        lbl[occ_f_mask] = np.argmin(face_data_cost[occ_f_mask], axis=1).astype(np.int32)
+
+    for _ in range(n_faces):
+        changed = False
+        for fi in range(n_faces):
+            if lbl[fi] >= 0:
+                continue
+            votes = np.zeros(K, dtype=np.float64)
+            has_v = False
+            for fj, slen in adj[fi]:
+                lj = int(lbl[fj])
+                if lj >= 0:
+                    votes[lj] += slen
+                    has_v = True
+            if has_v:
+                lbl[fi] = int(np.argmax(votes))
+                changed = True
+        if not changed:
+            break
+    lbl[lbl < 0] = 0
+
+    # 6 passes of deterministic ICM ordered by face area descending
+    face_order = sorted(range(n_faces), key=lambda fi: (-float(faces[fi].area), fi))
+    beta_edge = 0.20
+    for _ in range(6):
+        for fi in face_order:
+            best_k = int(lbl[fi])
+            best_e = float("inf")
+            nbrs = adj[fi]
+            dc_row = face_data_cost[fi]
+            for k in range(K):
+                pen = 0.0
+                for fj, slen in nbrs:
+                    if int(lbl[fj]) != k:
+                        pen += slen
+                e_k = float(dc_row[k]) + beta_edge * pen
+                if e_k < best_e:
+                    best_e = e_k
+                    best_k = k
+            lbl[fi] = best_k
+
+    # Exact facet union per plane (no 0.55m simplification distortion)
     out_planes: list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, Polygon]] = []
     for k, (po, pn, _) in enumerate(merged_planes):
-        mk = (lbl == k)
-        if not np.any(mk):
+        k_fis = [fi for fi in range(n_faces) if int(lbl[fi]) == k]
+        if not k_fis:
             continue
-        strips: list[Polygon] = []
-        for iz in range(nz):
-            row = mk[iz]
-            if not np.any(row):
-                continue
-            z0_s = (gz_min + iz) * cell_m
-            z1_s = z0_s + cell_m
-            # Run-length encode contiguous True runs along X
-            padded = np.concatenate(([False], row, [False]))
-            diff = np.diff(padded.astype(np.int8))
-            r_starts = np.nonzero(diff == 1)[0]
-            r_ends = np.nonzero(diff == -1)[0]
-            for ix0, ix1 in zip(r_starts.tolist(), r_ends.tolist()):
-                strips.append(box((gx_min + ix0) * cell_m, z0_s, (gx_min + ix1) * cell_m, z1_s))
-        if not strips:
-            continue
-        u_geom = unary_union(strips)
-        # Strip <2.0 m^2 0.5m-grid speckle pinholes; real courtyard holes are
-        # re-imposed crisply by intersection(clip_for_k) below.
-        if isinstance(u_geom, Polygon) and u_geom.interiors:
-            u_geom = Polygon(u_geom.exterior, [r for r in u_geom.interiors if Polygon(r).area >= 2.0])
-        elif hasattr(u_geom, "geoms"):
-            u_geom = unary_union([
-                Polygon(g.exterior, [r for r in g.interiors if Polygon(r).area >= 2.0])
-                for g in u_geom.geoms if isinstance(g, Polygon)
-            ])
-        clip_for_k = fp_clip if (clip_to_footprint or (K == 1 and pn[1] >= 0.998)) else target_clip
-        # Clip to crisp TLM eave polygon first, then simplify 0.5m-grid ridge/hip
-        # staircases (>0.5*sqrt(2)/2 = 0.354m) without splitting corner slivers.
-        u_clipped = u_geom.intersection(clip_for_k).simplify(0.55, preserve_topology=True)
-        c_geoms = list(u_clipped.geoms) if hasattr(u_clipped, "geoms") else [u_clipped]
-        fb_y = float(np.median(y_grid[mk & occ_grid])) if np.any(mk & occ_grid) else float(po[1])
-        min_chip_area = 1.50 if (K > 1 and float(fp_clip.area) >= 30.0) else 0.40
+        k_ys: list[float] = []
+        for fi in k_fis:
+            k_ys.extend(face_occ_ys[fi])
+        fb_y = float(np.median(k_ys)) if k_ys else float(po[1])
+        u_k = unary_union([faces[fi] for fi in k_fis]).simplify(0.05, preserve_topology=True)
+        c_geoms = list(u_k.geoms) if hasattr(u_k, "geoms") else [u_k]
         for cg in c_geoms:
             if not isinstance(cg, Polygon) or cg.is_empty:
                 continue
-            cc = _clean_polygon_2d(cg, min_area=min_chip_area)
+            cc = _clean_polygon_2d(cg, min_area=0.40)
             if cc is None:
                 continue
             res_p = _poly_xz_to_plane_uv(cc, po, pn, y_clamp_lo, y_clamp_hi, fb_y)
@@ -4892,12 +5101,16 @@ def build_cga_building(
                 pt_s = ext_line.interpolate(si * elen / n_samp)
                 ext_xs_list.append(float(pt_s.x))
                 ext_zs_list.append(float(pt_s.y))
+    terrain_p50_y = 0.5 * (terrain_min_y + terrain_max_y)
+    terrain_p75_y = terrain_max_y
     if ext_xs_list:
         ext_xs = np.asarray(ext_xs_list, dtype=np.float64)
         ext_zs = np.asarray(ext_zs_list, dtype=np.float64)
         ext_vals = np.asarray(sample_terrain_fn(ext_xs, ext_zs), dtype=np.float64)
         terrain_min_y = min(terrain_min_y, float(np.min(ext_vals)))
         terrain_max_y = max(terrain_max_y, float(np.max(ext_vals)))
+        terrain_p50_y = float(np.median(ext_vals))
+        terrain_p75_y = float(np.percentile(ext_vals, 75))
 
     raw_min_y = min(raw_min_y, terrain_min_y)
     # Plinth anchors strictly below -4.0m of the lowest terrain under the final Plinth polygon
@@ -4998,6 +5211,14 @@ def build_cga_building(
                 perim_rstr_mins.append(pg_min)
         if perim_rstr_mins:
             plinth_top_y = min(eave_y - eave_margin, min(perim_all_mins) + 0.05)
+        slope_delta = terrain_max_y - terrain_min_y
+        if slope_delta >= 4.0:
+            if perim_rstr_mins:
+                habitable_base_y = max(float(np.median(perim_rstr_mins)), terrain_max_y - 4.5)
+            else:
+                habitable_base_y = max(terrain_p50_y, terrain_max_y - 4.5)
+            habitable_base_y = min(habitable_base_y, eave_y - 2.8)
+            plinth_top_y = max(plinth_top_y, habitable_base_y)
         if name == "Guérite Brûlefer":
             plinth_top_y = max(plinth_top_y, terrain_max_y + 0.25, 174.15)
             eave_y = max(eave_y, plinth_top_y + 2.2)
@@ -5019,7 +5240,7 @@ def build_cga_building(
         y_ret_bot = plinth_bot_y + 0.05
         y_ret_top = target_top_y + 0.04
         if not (is_hero_preserve or is_tourbillon_keep or is_stade_stand or micro_zone == MICRO_FORTRESS):
-            y_ret_top = min(y_ret_top, plinth_bot_y + 17.5)
+            y_ret_top = min(y_ret_top, max(base_plinth_top_y + 4.5, plinth_bot_y + 24.0))
         # Ensure >= 5cm Y separation from base plinth & any nearby retaining prism (prevents int16 non-manifold edges)
         for _ in range(32):
             clash_bot = abs(y_ret_bot - plinth_bot_y) < 0.045 or abs(y_ret_bot - base_plinth_top_y) < 0.045
@@ -5143,7 +5364,10 @@ def build_cga_building(
             l2_tol = l2_simp if (not is_mauer and eff_w_l2 >= 2.2) else min(l2_simp, max(0.20, 0.35 * eff_w_l2))
             l2_fp = pfp.simplify(l2_tol, preserve_topology=True)
             l2_fp = _clean_polygon_2d(l2_fp if isinstance(l2_fp, Polygon) else pfp, min_area=1.0) or pfp
-            l2_fp = _bevel_acute_needles(l2_fp, min_angle_deg=20.0, min_tip_width=0.65)
+            l2_fp = _bevel_acute_needles(l2_fp, min_angle_deg=22.0, min_tip_width=0.75)
+            if _count_acute_wall_needles(l2_fp) > 0:
+                l2_fp_fb = _bevel_acute_needles(pfp, min_angle_deg=22.0, min_tip_width=0.75)
+                l2_fp = l2_fp_fb if _count_acute_wall_needles(l2_fp_fb) == 0 else pfp
             l2_wing_fps.append(l2_fp)
             if w_idx_l2 == 0:
                 primary_l2_fp = l2_fp
@@ -5557,6 +5781,15 @@ def build_cga_building(
                     slab_polys_uv.append(fp_to_uv(vg))
         slab_thick = 0.28
 
+        def _is_internal_roof_cheek_edge(sa_2d: np.ndarray, sb_2d: np.ndarray, fp_outer: Polygon, tol: float = 0.55) -> bool:
+            mid_pt = shapely.geometry.Point(0.5 * float(sa_2d[0] + sb_2d[0]), 0.5 * float(sa_2d[1] + sb_2d[1]))
+            if float(fp_outer.exterior.distance(mid_pt)) <= tol:
+                return False
+            for hole in fp_outer.interiors:
+                if float(hole.distance(mid_pt)) <= tol:
+                    return False
+            return True
+
         def _edge_roof_soffit_y(sa_2d: np.ndarray, sb_2d: np.ndarray, y_top_cur: float) -> float | None:
             if not roof_plane_info:
                 return None
@@ -5638,6 +5871,7 @@ def build_cga_building(
             tot_wall_h: float,
             is_multi_orig: bool,
             allow_win_fn,
+            is_roof_cheek: bool = False,
         ) -> tuple[
             tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray],
             tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray],
@@ -5700,12 +5934,16 @@ def build_cga_building(
                     ss0 = run[0]
                     sa_s, sb_s = ss0["sa"], ss0["sb"]
                     slen = float(np.linalg.norm(sb_s - sa_s))
-                    omit_r = is_kit_covered_wall_bay(
-                        micro_zone, u_up, slen, run_yt - run_yb,
-                        is_exterior=True, is_hero=is_mauer, mat_class=pal["wall_class"],
-                        name=name, arch_style=arch_style,
-                    )
-                    want_w = allow_win_fn(slen, omit_r)
+                    if is_roof_cheek:
+                        omit_r = False
+                        want_w = False
+                    else:
+                        omit_r = is_kit_covered_wall_bay(
+                            micro_zone, u_up, slen, run_yt - run_yb,
+                            is_exterior=True, is_hero=is_mauer, mat_class=pal["wall_class"],
+                            name=name, arch_style=arch_style,
+                        )
+                        want_w = allow_win_fn(slen, omit_r)
                     w_meta: list[tuple[int, int, int, float, float, float, float]] = []
                     rp_s, cp_s, hw_s = _build_wall_bay_geometry(
                         sa_s, sb_s, slen, run_yb_mesh, run_yt_mesh, w_thick, pal, micro_zone,
@@ -5717,16 +5955,21 @@ def build_cga_building(
                         c_list.append(cp_s)
                     any_hw = any_hw or hw_s
                     if slen >= 0.45 and (run_yt - run_yb) >= 0.4:
-                        w_ovr = w_meta[0] if w_meta else None
-                        p_cols = compute_procedural_window_cols(
-                            slen, run_yt - run_yb, micro_zone, arch_style, pal["wall_class"], pal["wall"], hw_s,
-                            total_wall_h=tot_wall_h,
-                        )
-                        s_fl = CONSTRUCTIVE_FLAG_IS_EXTERIOR
-                        if w_ovr is not None:
-                            s_fl |= CONSTRUCTIVE_FLAG_HAS_CUSTOM_WIN
-                        if run_ge:
-                            s_fl |= CONSTRUCTIVE_FLAG_GROUND_ENTRY
+                        if is_roof_cheek:
+                            w_ovr = None
+                            p_cols = 0
+                            s_fl = 0
+                        else:
+                            w_ovr = w_meta[0] if w_meta else None
+                            p_cols = compute_procedural_window_cols(
+                                slen, run_yt - run_yb, micro_zone, arch_style, pal["wall_class"], pal["wall"], hw_s,
+                                total_wall_h=tot_wall_h,
+                            )
+                            s_fl = CONSTRUCTIVE_FLAG_IS_EXTERIOR
+                            if w_ovr is not None:
+                                s_fl |= CONSTRUCTIVE_FLAG_HAS_CUSTOM_WIN
+                            if run_ge:
+                                s_fl |= CONSTRUCTIVE_FLAG_GROUND_ENTRY
                         zone_segs.append(ConstructiveSegmentRecord(
                             zone_index=-1, seg_index=0,
                             out_ax=float(sb_s[0]), out_az=float(sb_s[1]),
@@ -5749,15 +5992,24 @@ def build_cga_building(
                         micro_zone, arch_style, pal["wall_class"], pal["wall"], is_multi_edge=True,
                         total_wall_h=tot_wall_h, source_chain=run_pts,
                     )
-                    rp_r = _build_multi_edge_render_parts(
-                        run_pts, segs_r, cp_r, run_yb_mesh, run_yt_mesh, w_thick,
-                        pal, micro_zone, u_up, is_mauer, name=name, arch_style=arch_style,
-                    )
-                    for sm in segs_r:
-                        sm.y_bot = run_yb
-                        sm.y_top = run_yt
-                        if run_ge:
-                            sm.structural_flags |= CONSTRUCTIVE_FLAG_GROUND_ENTRY
+                    if is_roof_cheek:
+                        rp_r = cp_r
+                        for sm in segs_r:
+                            sm.y_bot = run_yb
+                            sm.y_top = run_yt
+                            sm.proc_win_cols = 0
+                            sm.structural_flags = 0
+                            sm.win_override = None
+                    else:
+                        rp_r = _build_multi_edge_render_parts(
+                            run_pts, segs_r, cp_r, run_yb_mesh, run_yt_mesh, w_thick,
+                            pal, micro_zone, u_up, is_mauer, name=name, arch_style=arch_style,
+                        )
+                        for sm in segs_r:
+                            sm.y_bot = run_yb
+                            sm.y_top = run_yt
+                            if run_ge:
+                                sm.structural_flags |= CONSTRUCTIVE_FLAG_GROUND_ENTRY
                     if len(rp_r[0]) > 0:
                         r_list.append(rp_r)
                     if len(cp_r[0]) > 0:
@@ -5892,13 +6144,42 @@ def build_cga_building(
                     tfp_chains = _partition_ring_into_wall_chains(tfp_chain_poly, bays_per_tfp, base_bay_len, subdivide_long=False)
                     if len(tfp_chains) < 3:
                         continue
-                    if len(zones) + len(tfp_chains) > MAX_ZONES_PER_BUILDING - n_roofs - extra_reserve - 1:
+                    max_avail_tfp = MAX_ZONES_PER_BUILDING - n_roofs - extra_reserve - 1 - len(zones)
+                    if len(tfp_chains) > max_avail_tfp:
                         stories_capped_early = True
                         continue
+                    # Split mixed exterior/internal chains into homogeneous contiguous sub-chains within zone budget
+                    split_tagged_tfp: list[tuple[list[tuple[float, float]], bool]] = []
+                    for ch_pts in tfp_chains:
+                        sub_runs: list[tuple[list[tuple[float, float]], bool]] = []
+                        for ei in range(len(ch_pts) - 1):
+                            pa_e = np.array(ch_pts[ei], dtype=np.float64)
+                            pb_e = np.array(ch_pts[ei + 1], dtype=np.float64)
+                            is_int_e = _is_internal_roof_cheek_edge(pa_e, pb_e, plinth_fp)
+                            if sub_runs and sub_runs[-1][1] == is_int_e:
+                                sub_runs[-1][0].append(ch_pts[ei + 1])
+                            else:
+                                sub_runs.append(([ch_pts[ei], ch_pts[ei + 1]], is_int_e))
+                        split_tagged_tfp.extend(sub_runs)
+                    if len(split_tagged_tfp) <= max_avail_tfp:
+                        tagged_tfp_chains = split_tagged_tfp
+                    else:
+                        tagged_tfp_chains = []
+                        for ch_pts in tfp_chains:
+                            tot_l = 0.0
+                            int_l = 0.0
+                            for ei in range(len(ch_pts) - 1):
+                                pa_e = np.array(ch_pts[ei], dtype=np.float64)
+                                pb_e = np.array(ch_pts[ei + 1], dtype=np.float64)
+                                el = float(np.linalg.norm(pb_e - pa_e))
+                                tot_l += el
+                                if _is_internal_roof_cheek_edge(pa_e, pb_e, plinth_fp):
+                                    int_l += el
+                            tagged_tfp_chains.append((ch_pts, int_l > 0.50 * max(1e-6, tot_l)))
                     staged_tfp_zones: list[tuple] = []
                     consumed_carried_refs: list[dict] = []
                     tfp_failed_open = False
-                    for ch_pts in tfp_chains:
+                    for ch_pts, is_cheek_chain in tagged_tfp_chains:
                         if use_slope_grounding:
                             surv_tfp: list[dict] = []
                             for ei in range(len(ch_pts) - 1):
@@ -5957,12 +6238,13 @@ def build_cga_building(
                             rp_t, cp_t, hw_t, segs_t = _assemble_stepped_zone(
                                 surv_tfp, tfp_chain_poly, wall_thick, wall_h, len(ch_pts) > 2,
                                 allow_win_fn=lambda slen, omit_r: False,
+                                is_roof_cheek=is_cheek_chain,
                             )
                             if len(cp_t[0]) == 0:
                                 tfp_failed_open = True
                                 break
                             bmid_t = np.mean([0.5 * (ss["sa"] + ss["sb"]) for ss in surv_tfp], axis=0)
-                            staged_tfp_zones.append((rp_t, cp_t, hw_t, segs_t, bmid_t, None))
+                            staged_tfp_zones.append((rp_t, cp_t, hw_t, segs_t, bmid_t, None, is_cheek_chain))
                         else:
                             if len(ch_pts) == 2:
                                 sa_t = np.array(ch_pts[0], dtype=np.float64)
@@ -5971,7 +6253,7 @@ def build_cga_building(
                                 if blen_t < 0.20:
                                     tfp_failed_open = True
                                     break
-                                omit_t = is_kit_covered_wall_bay(
+                                omit_t = False if is_cheek_chain else is_kit_covered_wall_bay(
                                     micro_zone, u_up, blen_t, bay_y_top - y0,
                                     is_exterior=True, is_hero=is_mauer, mat_class=pal["wall_class"],
                                     name=name, arch_style=arch_style,
@@ -5982,7 +6264,7 @@ def build_cga_building(
                                 )
                                 bmid_t = 0.5 * (sa_t + sb_t)
                                 single_rec = (sa_t, sb_t, blen_t)
-                                staged_tfp_zones.append((rp_t, cp_t, hw_t, [], bmid_t, single_rec))
+                                staged_tfp_zones.append((rp_t, cp_t, hw_t, [], bmid_t, single_rec, is_cheek_chain))
                             else:
                                 kept_t: list[Polygon] = []
                                 cp_t = _build_multi_edge_wall_bay_geometry(
@@ -5996,13 +6278,20 @@ def build_cga_building(
                                     micro_zone, arch_style, pal["wall_class"], pal["wall"], is_multi_edge=True,
                                     total_wall_h=wall_h, source_chain=ch_pts,
                                 )
-                                rp_t = _build_multi_edge_render_parts(
-                                    ch_pts, segs_t, cp_t, y0, bay_y_top, wall_thick,
-                                    pal, micro_zone, u_up, is_mauer, name=name, arch_style=arch_style,
-                                )
+                                if is_cheek_chain:
+                                    rp_t = cp_t
+                                    for sm in segs_t:
+                                        sm.proc_win_cols = 0
+                                        sm.structural_flags = 0
+                                        sm.win_override = None
+                                else:
+                                    rp_t = _build_multi_edge_render_parts(
+                                        ch_pts, segs_t, cp_t, y0, bay_y_top, wall_thick,
+                                        pal, micro_zone, u_up, is_mauer, name=name, arch_style=arch_style,
+                                    )
                                 mp_t = LineString(ch_pts).interpolate(0.5, normalized=True)
                                 bmid_t = np.array([mp_t.x, mp_t.y], dtype=np.float64)
-                                staged_tfp_zones.append((rp_t, cp_t, False, segs_t, bmid_t, None))
+                                staged_tfp_zones.append((rp_t, cp_t, False, segs_t, bmid_t, None, is_cheek_chain))
                     if tfp_failed_open or len(staged_tfp_zones) < 3:
                         continue
                     emitted_clipped_tfp = True
@@ -6011,18 +6300,23 @@ def build_cga_building(
                         for c_ref in consumed_carried_refs:
                             c_ref["carried_y_bot"] = None
                             c_ref["emitted_above_ground"] = True
-                    for rp_t, cp_t, hw_t, segs_t, bmid_t, single_rec in staged_tfp_zones:
-                        zf_t = ZONE_FLAG_EXTERIOR | (ZONE_FLAG_HAS_WINDOWS if hw_t else 0)
+                    for rp_t, cp_t, hw_t, segs_t, bmid_t, single_rec, is_cheek_chain in staged_tfp_zones:
+                        zf_t = 0 if is_cheek_chain else (ZONE_FLAG_EXTERIOR | (ZONE_FLAG_HAS_WINDOWS if hw_t else 0))
                         bz_idx = add_zone(ZONE_WALL_BAY, pal["wall_class"], zf_t, tfp_sup, rp_t, cp_t)
                         cur_bay_indices.append(bz_idx)
                         cur_bay_mids.append(bmid_t)
                         if single_rec is not None:
                             sa_t, sb_t, blen_t = single_rec
                             if blen_t >= 0.45 and (bay_y_top - y0) >= 0.4:
-                                p_cols_t = compute_procedural_window_cols(
-                                    blen_t, bay_y_top - y0, micro_zone, arch_style, pal["wall_class"], pal["wall"], hw_t,
-                                    total_wall_h=wall_h,
-                                )
+                                if is_cheek_chain:
+                                    p_cols_t = 0
+                                    s_fl_t = 0
+                                else:
+                                    p_cols_t = compute_procedural_window_cols(
+                                        blen_t, bay_y_top - y0, micro_zone, arch_style, pal["wall_class"], pal["wall"], hw_t,
+                                        total_wall_h=wall_h,
+                                    )
+                                    s_fl_t = CONSTRUCTIVE_FLAG_IS_EXTERIOR
                                 constructive_segments.append(ConstructiveSegmentRecord(
                                     zone_index=bz_idx, seg_index=0,
                                     out_ax=float(sb_t[0]), out_az=float(sb_t[1]),
@@ -6030,7 +6324,7 @@ def build_cga_building(
                                     u_min_inner_delta=0.0, u_max_inner_delta=0.0,
                                     wall_thick_m=float(wall_thick),
                                     y_bot=float(y0), y_top=float(bay_y_top),
-                                    proc_win_cols=p_cols_t, structural_flags=CONSTRUCTIVE_FLAG_IS_EXTERIOR,
+                                    proc_win_cols=p_cols_t, structural_flags=s_fl_t,
                                 ))
                         else:
                             for sm in segs_t:
@@ -6572,11 +6866,35 @@ def build_cga_building(
                     sb_chains = _partition_ring_into_wall_chains(sb_fp_s, 8, 28.0, subdivide_long=False)
                     if len(sb_chains) < 3 or len(zones) + len(sb_chains) > MAX_ZONES_PER_BUILDING - 1:
                         continue
+                    sb_ext_coords = list(sb_fp_s.exterior.coords)
+                    any_ext_edge = any(
+                        not _is_internal_roof_cheek_edge(
+                            np.array(sb_ext_coords[ei], dtype=np.float64),
+                            np.array(sb_ext_coords[ei + 1], dtype=np.float64),
+                            plinth_fp,
+                        )
+                        for ei in range(len(sb_ext_coords) - 1)
+                        if math.hypot(sb_ext_coords[ei + 1][0] - sb_ext_coords[ei][0], sb_ext_coords[ei + 1][1] - sb_ext_coords[ei][1]) >= 0.25
+                    )
+                    is_roof_cheek_box = (float(sb_fp_s.area) < 28.0) or ((sb_yt - sb_yb_use) < 2.6) or (not any_ext_edge)
                     staged_sb_zones: list[tuple] = []
                     sb_failed_open = False
                     for ch in sb_chains:
                         kept_sb: list[Polygon] = []
                         segs_sb: list[ConstructiveSegmentRecord] = []
+                        if is_roof_cheek_box:
+                            chain_is_cheek = True
+                        else:
+                            ch_tot_l = 0.0
+                            ch_int_l = 0.0
+                            for ei in range(len(ch) - 1):
+                                pa_c = np.array(ch[ei], dtype=np.float64)
+                                pb_c = np.array(ch[ei + 1], dtype=np.float64)
+                                el_c = float(np.linalg.norm(pb_c - pa_c))
+                                ch_tot_l += el_c
+                                if _is_internal_roof_cheek_edge(pa_c, pb_c, plinth_fp):
+                                    ch_int_l += el_c
+                            chain_is_cheek = ch_int_l > 0.50 * max(1e-6, ch_tot_l)
                         if len(ch) == 2:
                             sa_s = np.array(ch[0], dtype=np.float64)
                             sb_s = np.array(ch[1], dtype=np.float64)
@@ -6584,7 +6902,7 @@ def build_cga_building(
                             if blen_s < 0.20:
                                 sb_failed_open = True
                                 break
-                            omit_sb = is_kit_covered_wall_bay(
+                            omit_sb = False if chain_is_cheek else is_kit_covered_wall_bay(
                                 micro_zone, u_up, blen_s, sb_yt - sb_yb_use,
                                 is_exterior=True, is_hero=is_mauer, mat_class=pal["wall_class"],
                                 name=name, arch_style=arch_style,
@@ -6593,7 +6911,7 @@ def build_cga_building(
                                 sa_s, sb_s, blen_s, sb_yb_use, sb_yt, wall_thick, pal, micro_zone,
                                 allow_details=False, omit_render=omit_sb,
                             )
-                            staged_sb_zones.append((rp_s, cp_s, hw_s, [], (sa_s, sb_s, blen_s)))
+                            staged_sb_zones.append((rp_s, cp_s, hw_s, [], (sa_s, sb_s, blen_s), chain_is_cheek))
                         else:
                             cp_s = _build_multi_edge_wall_bay_geometry(ch, sb_fp_s, sb_yb_use, sb_yt, wall_thick, pal, out_kept_polys=kept_sb)
                             if len(cp_s[0]) == 0:
@@ -6604,24 +6922,37 @@ def build_cga_building(
                                 micro_zone, arch_style, pal["wall_class"], pal["wall"], is_multi_edge=True,
                                 total_wall_h=sb_yt - sb_yb_use, source_chain=ch,
                             )
-                            rp_s = _build_multi_edge_render_parts(
-                                ch, segs_sb, cp_s, sb_yb_use, sb_yt, wall_thick,
-                                pal, micro_zone, u_up, is_mauer, name=name, arch_style=arch_style,
-                            )
-                            staged_sb_zones.append((rp_s, cp_s, False, segs_sb, None))
+                            if chain_is_cheek:
+                                rp_s = cp_s
+                                for sm in segs_sb:
+                                    sm.proc_win_cols = 0
+                                    sm.structural_flags = 0
+                                    sm.win_override = None
+                            else:
+                                rp_s = _build_multi_edge_render_parts(
+                                    ch, segs_sb, cp_s, sb_yb_use, sb_yt, wall_thick,
+                                    pal, micro_zone, u_up, is_mauer, name=name, arch_style=arch_style,
+                                )
+                            staged_sb_zones.append((rp_s, cp_s, False, segs_sb, None, chain_is_cheek))
                     if sb_failed_open or len(staged_sb_zones) < 3:
                         continue
                     sb_wall_ids: list[int] = []
-                    for rp_s, cp_s, hw_s, segs_sb, single_sb in staged_sb_zones:
-                        wid_s = add_zone(ZONE_WALL_BAY, pal["wall_class"], ZONE_FLAG_EXTERIOR, sb_sup_base, rp_s, cp_s)
+                    for rp_s, cp_s, hw_s, segs_sb, single_sb, chain_is_cheek in staged_sb_zones:
+                        zf_s = 0 if chain_is_cheek else ZONE_FLAG_EXTERIOR
+                        wid_s = add_zone(ZONE_WALL_BAY, pal["wall_class"], zf_s, sb_sup_base, rp_s, cp_s)
                         sb_wall_ids.append(wid_s)
                         if single_sb is not None:
                             sa_s, sb_s, blen_s = single_sb
                             if blen_s >= 0.45:
-                                p_cols_s = compute_procedural_window_cols(
-                                    blen_s, sb_yt - sb_yb_use, micro_zone, arch_style, pal["wall_class"], pal["wall"], hw_s,
-                                    total_wall_h=sb_yt - sb_yb_use,
-                                )
+                                if chain_is_cheek:
+                                    p_cols_s = 0
+                                    s_fl_s = 0
+                                else:
+                                    p_cols_s = compute_procedural_window_cols(
+                                        blen_s, sb_yt - sb_yb_use, micro_zone, arch_style, pal["wall_class"], pal["wall"], hw_s,
+                                        total_wall_h=sb_yt - sb_yb_use,
+                                    )
+                                    s_fl_s = CONSTRUCTIVE_FLAG_IS_EXTERIOR
                                 constructive_segments.append(ConstructiveSegmentRecord(
                                     zone_index=wid_s, seg_index=0,
                                     out_ax=float(sb_s[0]), out_az=float(sb_s[1]),
@@ -6629,7 +6960,7 @@ def build_cga_building(
                                     u_min_inner_delta=0.0, u_max_inner_delta=0.0,
                                     wall_thick_m=float(wall_thick),
                                     y_bot=float(sb_yb_use), y_top=float(sb_yt),
-                                    proc_win_cols=p_cols_s, structural_flags=CONSTRUCTIVE_FLAG_IS_EXTERIOR,
+                                    proc_win_cols=p_cols_s, structural_flags=s_fl_s,
                                 ))
                         else:
                             for sm in segs_sb:

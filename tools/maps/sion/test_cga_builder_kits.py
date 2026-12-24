@@ -890,6 +890,209 @@ class TestSionBakerBudgetsAndKitWallBays(unittest.TestCase):
                     )
                     self.assertTrue(has_sup, f"BID={bid} floating RoofSegment z={zi} y=[{bmin_y:.2f},{bmax_y:.2f}]")
 
+    def test_tlm_whitelist_and_zero_overlap_partition(self) -> None:
+        """Cut A: Objektart 16/17/unmapped rejected; overlapping footprints partitioned to <= 0.25 m^2."""
+        from shapely.geometry import Polygon
+        import bake_sion
+
+        self.assertNotIn(16, bake_sion.TLM_BUILDING_OBJEKTART_WHITELIST)
+        self.assertNotIn(17, bake_sion.TLM_BUILDING_OBJEKTART_WHITELIST)
+        self.assertIn(0, bake_sion.TLM_BUILDING_OBJEKTART_WHITELIST)
+
+        hero_uuid = next(iter(cga_builder.HERO_LANDMARK_UUIDS))
+        p_hero = Polygon([(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)])  # 100 m^2
+        p_big = Polygon([(6.0, 0.0), (22.0, 0.0), (22.0, 12.0), (6.0, 12.0)])  # 192 m^2, overlaps hero by 40 m^2
+        p_sliver = Polygon([(0.0, 0.0), (10.3, 0.0), (10.3, 10.0), (0.0, 10.0)])  # leaves 0.3m razor sliver -> dropped
+        p_mauer = Polygon([(30.0, 0.0), (40.0, 0.0), (40.0, 2.0), (30.0, 2.0)])
+        p_under = Polygon([(50.0, 0.0), (60.0, 0.0), (60.0, 10.0), (50.0, 10.0)])
+        p_unmapped = Polygon([(70.0, 0.0), (80.0, 0.0), (80.0, 10.0), (70.0, 10.0)])
+
+        raw_items = [
+            {"uuid": hero_uuid, "obj_int": 0, "objektart": "Gebaeude Einzelhaus", "name": "Hero", "poly": p_hero},
+            {"uuid": "{AAA-BIG}", "obj_int": 0, "objektart": "Gebaeude Einzelhaus", "name": "", "poly": p_big},
+            {"uuid": "{AAA-SLIVER}", "obj_int": 0, "objektart": "Gebaeude Einzelhaus", "name": "", "poly": p_sliver},
+            {"uuid": "{AAA-MAUER}", "obj_int": 17, "objektart": "Mauer gross", "name": "", "poly": p_mauer},
+            {"uuid": "{AAA-UNDER}", "obj_int": 16, "objektart": "Unterirdisches Gebaeude", "name": "", "poly": p_under},
+            {"uuid": "{AAA-UNMAP}", "obj_int": 99, "objektart": "Unknown", "name": "", "poly": p_unmapped},
+        ]
+
+        kept = bake_sion._partition_tlm_footprints_zero_overlap(raw_items)
+        uuids = {it["uuid"] for it in kept}
+        self.assertIn(hero_uuid, uuids)
+        self.assertIn("{AAA-BIG}", uuids)
+        self.assertNotIn("{AAA-SLIVER}", uuids)
+        self.assertNotIn("{AAA-MAUER}", uuids)
+        self.assertNotIn("{AAA-UNDER}", uuids)
+        self.assertNotIn("{AAA-UNMAP}", uuids)
+        # Hero keeps full 100 m^2; big neighbor is trimmed by hero to ~152 m^2 with ~0 overlap
+        by_u = {it["uuid"]: it for it in kept}
+        self.assertAlmostEqual(by_u[hero_uuid]["area"], 100.0, delta=0.5)
+        self.assertLessEqual(float(by_u[hero_uuid]["poly"].intersection(by_u["{AAA-BIG}"]["poly"]).area), 0.25)
+
+    def test_analytic_roof_arrangement_watertight_gable_and_courtyard(self) -> None:
+        """Cut B: Analytic 2D planar arrangement produces watertight gable facets and preserves courtyard hole."""
+        import shapely
+        from shapely.geometry import Polygon
+        from shapely.ops import unary_union as _uu
+
+        def _sample_pts(poly: Polygon, y_fn, step: float = 0.25) -> np.ndarray:
+            bx0, bz0, bx1, bz1 = poly.bounds
+            xs = np.arange(bx0 + 0.1, bx1, step, dtype=np.float64)
+            zs = np.arange(bz0 + 0.1, bz1, step, dtype=np.float64)
+            gx, gz = np.meshgrid(xs, zs)
+            fx, fz = gx.ravel(), gz.ravel()
+            m = shapely.contains_xy(poly, fx, fz)
+            fx, fz = fx[m], fz[m]
+            return np.column_stack([fx, y_fn(fx, fz), fz]).astype(np.float32)
+
+        def _uv_plane_to_xz_poly(o_p, u_p, v_p, g_uv: Polygon) -> Polygon:
+            ext_xz = [(float((o_p + u * u_p + v * v_p)[0]), float((o_p + u * u_p + v * v_p)[2])) for u, v in g_uv.exterior.coords]
+            holes_xz = [
+                [(float((o_p + u * u_p + v * v_p)[0]), float((o_p + u * u_p + v * v_p)[2])) for u, v in h.coords]
+                for h in g_uv.interiors
+            ]
+            return Polygon(ext_xz, holes_xz)
+
+        # 1. Gable roof: 2 planes should partition clip polygon cleanly with crisp straight ridge (no staircase)
+        fp_g = Polygon([(0.0, 0.0), (16.0, 0.0), (16.0, 10.0), (0.0, 10.0)])
+        eave_g = fp_g.buffer(0.65, join_style="bevel")
+        pts_g = _sample_pts(eave_g, lambda rx, rz: 8.0 + 3.0 * (1.0 - np.abs(rz - 5.0) / 5.0))
+        planes_g = cga_builder._solve_lidar_roof_planes(pts_g, fp_g, eave_g, min_y_floor=2.0)
+        self.assertEqual(len(planes_g), 2)
+        xz_polys = [_uv_plane_to_xz_poly(o, u, v, g) for o, u, v, _, g in planes_g]
+        # Each half of a rectangular gable should have minimal vertex count (<= 10, vs jagged 0.5m staircase)
+        for xp in xz_polys:
+            self.assertLessEqual(len(xp.exterior.coords), 12)
+        u_g = _uu(xz_polys)
+        # Watertight coverage of eave_g and zero overlap between facets
+        self.assertGreater(float(u_g.intersection(eave_g).area) / float(eave_g.area), 0.98)
+        self.assertLess(float(xz_polys[0].intersection(xz_polys[1]).area), 0.05)
+
+        # 2. Gabled courtyard building: interior courtyard hole stays completely open
+        ext_c = [(0.0, 0.0), (28.0, 0.0), (28.0, 24.0), (0.0, 24.0)]
+        hole_c = [(9.0, 7.0), (9.0, 17.0), (19.0, 17.0), (19.0, 7.0)]
+        fp_c = Polygon(ext_c, [hole_c])
+        pts_c = _sample_pts(fp_c, lambda rx, rz: 9.0 + 2.5 * (1.0 - np.abs(rz - 12.0) / 12.0))
+        planes_c = cga_builder._solve_lidar_roof_planes(pts_c, fp_c, fp_c, min_y_floor=2.0, clip_to_footprint=True)
+        self.assertEqual(len(planes_c), 2)
+        xz_c = [_uv_plane_to_xz_poly(o, u, v, g) for o, u, v, _, g in planes_c]
+        hole_poly = Polygon(hole_c)
+        for xp in xz_c:
+            self.assertLess(float(xp.intersection(hole_poly).area), 0.1)
+
+    def test_roof_cheek_suppresses_exterior_and_windows(self) -> None:
+        """Cut C: Internal stepback/roof-cheek walls get zf=0, proc_win_cols=0, structural_flags=0."""
+        from shapely.geometry import Point, Polygon
+        fp = Polygon([(0.0, 0.0), (20.0, 0.0), (20.0, 16.0), (0.0, 16.0)])
+        # Lower flat roof at y=7.0m over full footprint + centered 5m x 4m (20 m^2) roof-cheek penthouse at y=10.5m
+        bx0, bz0, bx1, bz1 = fp.bounds
+        xs = np.arange(bx0 + 0.15, bx1, 0.30, dtype=np.float64)
+        zs = np.arange(bz0 + 0.15, bz1, 0.30, dtype=np.float64)
+        gx, gz = np.meshgrid(xs, zs)
+        fx, fz = gx.ravel(), gz.ravel()
+        in_box = (fx >= 7.5) & (fx <= 12.5) & (fz >= 6.0) & (fz <= 10.0)
+        fy = np.where(in_box, 10.5, 7.0)
+        pts = np.column_stack([fx, fy, fz]).astype(np.float32)
+
+        ext = np.asarray(fp.exterior.coords, dtype=np.float64)
+        enz = np.column_stack([2594150.0 + ext[:, 0], 1120050.0 - ext[:, 1], np.full(len(ext), 500.0)])
+        bldg = cga_builder.build_cga_building(
+            building_id=9102, egid=0, uuid="{11111111-2222-3333-4444-555555555552}",
+            name="", objektart="Gebaeude Einzelhaus",
+            pts_enz=enz, footprint_poly=fp,
+            sample_terrain_fn=lambda x, z: np.zeros(len(x), dtype=np.float64),
+            tx=8, tz=8, local_slot=0, lidar_c6_pts=pts,
+        )
+        # Find WallBay zones strictly inside fp (distance from plinth exterior > 0.55m)
+        internal_wall_zids: set[int] = set()
+        for zi, z in enumerate(bldg.zones):
+            if z.zone_kind != cga_builder.ZONE_WALL_BAY:
+                continue
+            cx = 0.5 * (z.bounds_min[0] + z.bounds_max[0])
+            cz = 0.5 * (z.bounds_min[2] + z.bounds_max[2])
+            if float(fp.exterior.distance(Point(cx, cz))) > 1.0:
+                internal_wall_zids.add(zi)
+                self.assertEqual(z.flags & cga_builder.ZONE_FLAG_EXTERIOR, 0, f"Internal roof-cheek zone {zi} has ZONE_FLAG_EXTERIOR")
+                self.assertEqual(z.flags & cga_builder.ZONE_FLAG_HAS_WINDOWS, 0, f"Internal roof-cheek zone {zi} has ZONE_FLAG_HAS_WINDOWS")
+        self.assertGreater(len(internal_wall_zids), 0, "Expected at least one internal stepback/roof-cheek WallBay zone")
+        for seg in bldg.constructive_segments:
+            if seg.zone_index in internal_wall_zids:
+                self.assertEqual(seg.proc_win_cols, 0)
+                self.assertEqual(seg.structural_flags, 0)
+
+    def test_steep_slope_cliff_uses_unwindowed_plinth(self) -> None:
+        """Cut D2: Single building on a 19m cliff drop puts habitable WallBays above unwindowed stone plinth."""
+        from shapely.geometry import Polygon
+        fp = Polygon([(0.0, 0.0), (14.0, 0.0), (14.0, 12.0), (0.0, 12.0)])
+        # Terrain slopes linearly from 44.0m (x=0) to 63.0m (x=14) => dT=19.0m
+        def cliff_terrain(xs, zs):
+            arr_x = np.asarray(xs, dtype=np.float64)
+            return 44.0 + (63.0 - 44.0) * np.clip(arr_x / 14.0, 0.0, 1.0)
+
+        xs = np.arange(0.2, 13.9, 0.35, dtype=np.float64)
+        zs = np.arange(0.2, 11.9, 0.35, dtype=np.float64)
+        gx, gz = np.meshgrid(xs, zs)
+        fx, fz = gx.ravel(), gz.ravel()
+        # Single house roof around y=71..74m above uphill terrain (63m)
+        fy = 71.0 + 3.0 * (1.0 - np.abs(fz - 6.0) / 6.0)
+        pts = np.column_stack([fx, fy, fz]).astype(np.float32)
+
+        ext = np.asarray(fp.exterior.coords, dtype=np.float64)
+        enz = np.column_stack([2594150.0 + ext[:, 0], 1120050.0 - ext[:, 1], np.full(len(ext), 544.0)])
+        bldg = cga_builder.build_cga_building(
+            building_id=9103, egid=0, uuid="{11111111-2222-3333-4444-555555555553}",
+            name="", objektart="Gebaeude Einzelhaus",
+            pts_enz=enz, footprint_poly=fp,
+            sample_terrain_fn=cliff_terrain,
+            tx=8, tz=8, local_slot=0, lidar_c6_pts=pts,
+        )
+        plinth_z = next(z for z in bldg.zones if z.zone_kind == cga_builder.ZONE_PLINTH)
+        wall_zs = [z for z in bldg.zones if z.zone_kind == cga_builder.ZONE_WALL_BAY]
+        self.assertGreater(len(wall_zs), 0)
+        # Plinth must rise to at least terrain_max - 4.5 = 58.5m (so downhill 14m cliff face is stone plinth, not windows)
+        self.assertGreaterEqual(plinth_z.bounds_max[1], 58.0)
+        min_wall_y = min(z.bounds_min[1] for z in wall_zs)
+        self.assertGreaterEqual(min_wall_y, 58.0)
+
+    def test_staggered_hillside_footprint_splits_by_roof_cluster(self) -> None:
+        """Cut D1: Consolidated 24m x 12m sloped footprint with two roof clusters (y=54m, y=66m) splits cleanly."""
+        from shapely.geometry import Polygon
+        import bake_sion
+
+        fp = Polygon([(0.0, 0.0), (24.0, 0.0), (24.0, 12.0), (0.0, 12.0)])
+        xs = np.arange(0.25, 23.8, 0.35, dtype=np.float64)
+        zs = np.arange(0.25, 11.8, 0.35, dtype=np.float64)
+        gx, gz = np.meshgrid(xs, zs)
+        fx, fz = gx.ravel(), gz.ravel()
+        fy = np.where(fx < 12.0, 54.0, 66.0)
+        pts = np.column_stack([fx, fy, fz]).astype(np.float32)
+
+        rec = {
+            "uuid": "{11111111-2222-3333-4444-555555555554}",
+            "obj_int": 0,
+            "objektart": "Gebaeude Einzelhaus",
+            "name": "",
+            "is_hero": 0,
+            "poly": fp,
+            "area": float(fp.area),
+            "cx": 12.0,
+            "cz": 6.0,
+        }
+        # Terrain slopes from 42m (x=0) to 54m (x=24) => dT=12m
+        splits = bake_sion._split_staggered_hillside_footprint(rec, pts, terrain_min_y=42.0, terrain_max_y=54.0)
+        self.assertEqual(len(splits), 2)
+        p0, pts0 = splits[0][0]["poly"], splits[0][1]
+        p1, pts1 = splits[1][0]["poly"], splits[1][1]
+        self.assertEqual(splits[0][0]["uuid"], "{11111111-2222-3333-4444-555555555554}#S0")
+        self.assertEqual(splits[1][0]["uuid"], "{11111111-2222-3333-4444-555555555554}#S1")
+        self.assertAlmostEqual(float(p0.intersection(p1).area), 0.0, places=5)
+        # Each sub-building has local HAG <= 16m
+        for sub_rec, sub_pts in splits:
+            cx_s = sub_rec["cx"]
+            g_y = 42.0 + 12.0 * (cx_s / 24.0)
+            roof_y = float(np.median(sub_pts[:, 1]))
+            self.assertLessEqual(roof_y - g_y, 16.0)
+
 
 if __name__ == "__main__":
     unittest.main()

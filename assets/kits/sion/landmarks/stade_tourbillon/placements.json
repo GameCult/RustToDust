@@ -5,14 +5,14 @@
   "reference": "FC Sion Stade de Tourbillon photos + RCGA pitch bid=2326 & stands [708, 371, 912, 924] + streets_sion.rstr",
   "coordinate_space": "sion_gltf_yup_meters",
   "replaces_cga_bids": [
-    3699,
-    3708,
-    3725,
-    3754,
-    3774,
-    3777,
-    3789,
-    3988
+    3988,
+    4000,
+    4018,
+    4050,
+    4071,
+    4073,
+    4087,
+    4294
   ],
   "replaces_notes": "Replaces stands bid=371 (Nord), bid=708 (Sud), bid=912 (Ouest), bid=924 (Est), and elevated 8.62m pitch slab bid=2326. Floodlight pylons [2322, 2323, 2324, 2325] remain untouched.",
   "total_bytes": 2085092,
