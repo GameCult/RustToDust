@@ -711,19 +711,27 @@ public sealed class MultiMaterialBreachTests
         Assert.Equal(solversBefore + 1, WallCellShockSolver.ShockSolverInvocationCount);
         Assert.InRange(city.ActiveDecomposedCellCount, 1, 18);
 
-        var segs451 = city.Catalog.GetFortressWallSegments(451, 11);
+        var auditedZones = new HashSet<(ushort Bid, byte Zone)>();
         foreach (var kv in city.DecomposedWallCells)
         {
-            ref readonly var s = ref segs451[kv.Key.SegIndex];
+            var segsKv = city.Catalog.GetFortressWallSegments(kv.Key.BuildingId, kv.Key.ZoneIndex);
+            if (kv.Key.SegIndex >= segsKv.Length) continue;
+            ref readonly var s = ref segsKv[kv.Key.SegIndex];
             bool ok = WallCellShockSolver.AuditCellHasNoFloatingPrimitives(
                 recipe, in s, kv.Key, kv.Value, city.DecomposedWallCells, session.State.Terrain, out string reason);
             Assert.True(ok, reason);
+            auditedZones.Add((kv.Key.BuildingId, kv.Key.ZoneIndex));
         }
-        for (int si = 0; si < segs451.Length; si++)
+        Assert.NotEmpty(auditedZones);
+        foreach (var (aBid, aZone) in auditedZones)
         {
-            bool intactOk = WallCellShockSolver.AuditSegmentHasNoFloatingIntactCellsOverVoid(
-                recipe, 451, 11, in segs451[si], city.DecomposedWallCells, session.State.Terrain, out string intactReason);
-            Assert.True(intactOk, intactReason);
+            var segsA = city.Catalog.GetFortressWallSegments(aBid, aZone);
+            for (int si = 0; si < segsA.Length; si++)
+            {
+                bool intactOk = WallCellShockSolver.AuditSegmentHasNoFloatingIntactCellsOverVoid(
+                    recipe, aBid, aZone, in segsA[si], city.DecomposedWallCells, session.State.Terrain, out string intactReason);
+                Assert.True(intactOk, intactReason);
+            }
         }
     }
 
@@ -850,9 +858,10 @@ public sealed class MultiMaterialBreachTests
         city.RepairAll();
 
         // 3. FortressStone (Valere, HasLimeMortar=true): adding NodeB emits >= 24 tris (NodeB + mortar bond box) and ray hits mortar
-        var valereBldg = city.Catalog.Buildings[451];
-        var valereSeg = city.Catalog.GetFortressWallSegments(451, 11)[0];
-        int valereDelta = MeasureSinglePairTriDelta(city, recipe, in valereBldg, 11, in valereSeg, out var valOut, out var valIn, out string valDiag);
+        Assert.True(TryFindSolidWallBayForMaterial(
+            session, CgaMaterialClass.FortressStone, requiredMicroZone: CgaMicroZone.Fortress, excludeOldTownAndFortress: false, minZoneHp: 1000f,
+            out var valereBldg, out byte valereZone, out var valereSeg, out _));
+        int valereDelta = MeasureSinglePairTriDelta(city, recipe, in valereBldg, valereZone, in valereSeg, out var valOut, out var valIn, out string valDiag);
         Assert.True(valereDelta >= 24, $"Expected FortressStone to emit NodeB + mortar bond box (>= 24 tris), got {valereDelta}: {valDiag}");
         Vector3 valDir = Vector3.Normalize(valIn - valOut);
         Assert.True(city.TryRaycastBuildings(valOut.X, valOut.Y, valOut.Z, valDir.X, valDir.Y, valDir.Z, Vector3.Distance(valOut, valIn), out _),

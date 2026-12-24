@@ -327,6 +327,10 @@ class CgaBuildingResult:
     lod2_solids: list[tuple[np.ndarray, int]]
     constructive_segments: list[ConstructiveSegmentRecord] = field(default_factory=list)
     constructive_slabs: list[ConstructiveFloorSlabRecord] = field(default_factory=list)
+    packed_roof_rgb555: int = 0
+    roof_pal: int = PAL_ROOF_INDUSTRIAL
+    wall_pal: int = PAL_CREPIS_SAND
+    roof_rgb_srgb: tuple[int, int, int] | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -1088,6 +1092,7 @@ def _choose_building_palette(
     objektart: str,
     uuid: str = "",
     area_approx: float = 200.0,
+    ortho_roof_pal: int | None = None,
 ) -> dict[str, int]:
     """Select deterministic material palette IDs & structural material classes for a building."""
     u_up = uuid.upper()
@@ -1099,6 +1104,11 @@ def _choose_building_palette(
         PAL_CREPIS_SAND,
     ]
     shutter_choices = [PAL_SHUTTER_GREEN, PAL_SHUTTER_RED, PAL_SHUTTER_BROWN]
+    valid_ortho_roof = (
+        int(ortho_roof_pal)
+        if ortho_roof_pal in (PAL_ROOF_TERRACOTTA, PAL_ROOF_LAUZES, PAL_ROOF_INDUSTRIAL)
+        else None
+    )
 
     if u_up == UUID_TOURBILLON_KEEP or u_up == UUID_TOURBILLON_DONJON or u_up in UUID_TOURBILLON_RAMPARTS:
         return {
@@ -1129,13 +1139,14 @@ def _choose_building_palette(
         }
     if micro_zone == MICRO_OLD_TOWN:
         is_hdv = u_up == UUID_HOTEL_DE_VILLE
+        default_roof = PAL_ROOF_LAUZES if (is_hdv or (b_hash // 5) % 4 == 0) else PAL_ROOF_TERRACOTTA
         return {
             "plinth": PAL_PLINTH_STONE,
             "wall": PAL_SANDSTONE_CIVIC if is_hdv else crepis_choices[b_hash % len(crepis_choices)],
             "interior": PAL_INTERIOR_PLASTER,
             "slab": PAL_CONCRETE_SLAB,
             "trim": PAL_SANDSTONE_CIVIC if is_hdv else PAL_STONE_TRIM,
-            "roof": PAL_ROOF_LAUZES if (is_hdv or (b_hash // 5) % 4 == 0) else PAL_ROOF_TERRACOTTA,
+            "roof": valid_ortho_roof if valid_ortho_roof is not None else default_roof,
             "shutter": shutter_choices[(b_hash // 7) % len(shutter_choices)],
             "wall_class": MAT_CLASS_MASONRY,
             "roof_class": MAT_CLASS_MASONRY,
@@ -1143,68 +1154,115 @@ def _choose_building_palette(
         }
     if micro_zone == MICRO_CLAVAU:
         is_guerite = area_approx <= 150.0
+        default_roof = PAL_ROOF_LAUZES if (is_guerite and (b_hash % 2 == 0)) else PAL_ROOF_TERRACOTTA
         return {
             "plinth": PAL_DRY_STONE_WALL if is_guerite else PAL_PLINTH_STONE,
             "wall": PAL_FORTRESS_STONE if is_guerite else crepis_choices[(b_hash + 1) % 3],
             "interior": PAL_INTERIOR_PLASTER,
             "slab": PAL_CONCRETE_SLAB,
             "trim": PAL_STONE_TRIM,
-            "roof": PAL_ROOF_LAUZES if (is_guerite and (b_hash % 2 == 0)) else PAL_ROOF_TERRACOTTA,
+            "roof": valid_ortho_roof if valid_ortho_roof is not None else default_roof,
             "shutter": shutter_choices[(b_hash // 3) % len(shutter_choices)],
             "wall_class": MAT_CLASS_FORTRESS_STONE if is_guerite else MAT_CLASS_MASONRY,
             "roof_class": MAT_CLASS_MASONRY,
             "plinth_class": MAT_CLASS_FORTRESS_STONE,
         }
     if micro_zone == MICRO_VISSIGEN:
+        # ~70% warm Valais apartment plasters + ~30% genuine concrete-panel blocks
+        is_concrete_panel = (b_hash % 10) < 3
+        if is_concrete_panel:
+            wall_pal = PAL_CONCRETE_AGGREGATE
+            wall_cls = MAT_CLASS_CONCRETE
+            trim_pal = PAL_CONCRETE_SLAB
+        else:
+            vissigen_plasters = [
+                PAL_CREPIS_CREAM,
+                PAL_CREPIS_SAND,
+                PAL_CREPIS_OCHRE,
+                PAL_CREPIS_SAGE,
+                PAL_CREPIS_VENETIAN_RED,
+                PAL_CREPIS_CREAM,
+                PAL_CREPIS_SAND,
+            ]
+            wall_pal = vissigen_plasters[(b_hash // 10) % len(vissigen_plasters)]
+            wall_cls = MAT_CLASS_MASONRY
+            trim_pal = PAL_STONE_TRIM
         return {
             "plinth": PAL_CONCRETE_SLAB,
-            "wall": PAL_CONCRETE_AGGREGATE,
+            "wall": wall_pal,
             "interior": PAL_INTERIOR_PLASTER,
             "slab": PAL_CONCRETE_SLAB,
-            "trim": PAL_CONCRETE_SLAB,
-            "roof": PAL_ROOF_INDUSTRIAL,
-            "shutter": PAL_SHUTTER_BROWN,
-            "wall_class": MAT_CLASS_CONCRETE,
-            "roof_class": MAT_CLASS_CONCRETE,
+            "trim": trim_pal,
+            "roof": valid_ortho_roof if valid_ortho_roof is not None else PAL_ROOF_INDUSTRIAL,
+            "shutter": shutter_choices[(b_hash // 7) % len(shutter_choices)],
+            "wall_class": wall_cls,
+            "roof_class": MAT_CLASS_CONCRETE if is_concrete_panel else MAT_CLASS_MASONRY,
             "plinth_class": MAT_CLASS_CONCRETE,
         }
     if micro_zone == MICRO_RONQUOZ:
         is_glass = objektart in ("Treibhaus",)
+        if is_glass:
+            wall_pal = PAL_WINDOW_DARK_GLASS
+            wall_cls = MAT_CLASS_TIMBER_OR_GLASS
+        else:
+            ronquoz_choices = [
+                (PAL_CORRUGATED_STEEL, MAT_CLASS_STEEL),
+                (PAL_GALVANIZED_STEEL, MAT_CLASS_STEEL),
+                (PAL_CONCRETE_AGGREGATE, MAT_CLASS_CONCRETE),
+                (PAL_CREPIS_SAND, MAT_CLASS_MASONRY),
+                (PAL_CREPIS_OCHRE, MAT_CLASS_MASONRY),
+            ]
+            wall_pal, wall_cls = ronquoz_choices[b_hash % len(ronquoz_choices)]
         return {
             "plinth": PAL_CONCRETE_SLAB,
-            "wall": PAL_CORRUGATED_STEEL if not is_glass else PAL_WINDOW_DARK_GLASS,
+            "wall": wall_pal,
             "interior": PAL_CONCRETE_SLAB,
             "slab": PAL_CONCRETE_SLAB,
             "trim": PAL_CONCRETE_SLAB,
-            "roof": PAL_ROOF_INDUSTRIAL,
+            "roof": valid_ortho_roof if valid_ortho_roof is not None else PAL_ROOF_INDUSTRIAL,
             "shutter": PAL_SHUTTER_BROWN,
-            "wall_class": MAT_CLASS_TIMBER_OR_GLASS if is_glass else MAT_CLASS_STEEL,
-            "roof_class": MAT_CLASS_STEEL,
+            "wall_class": wall_cls,
+            "roof_class": MAT_CLASS_STEEL if wall_cls == MAT_CLASS_STEEL else MAT_CLASS_CONCRETE,
             "plinth_class": MAT_CLASS_CONCRETE,
         }
     if micro_zone == MICRO_MODERN_COMMERCIAL:
+        # Gare / Av. de France / Place du Scex: weighted Swiss commercial mix (crepis/stone + concrete + glass)
+        comm_choices = [
+            (PAL_CREPIS_CREAM, MAT_CLASS_MASONRY),
+            (PAL_CREPIS_SAND, MAT_CLASS_MASONRY),
+            (PAL_CREPIS_OCHRE, MAT_CLASS_MASONRY),
+            (PAL_SANDSTONE_CIVIC, MAT_CLASS_MASONRY),
+            (PAL_STONE_TRIM, MAT_CLASS_MASONRY),
+            (PAL_CREPIS_CREAM, MAT_CLASS_MASONRY),
+            (PAL_CREPIS_SAND, MAT_CLASS_MASONRY),
+            (PAL_CONCRETE_AGGREGATE, MAT_CLASS_CONCRETE),
+            (PAL_CONCRETE_SLAB, MAT_CLASS_CONCRETE),
+            (PAL_WINDOW_DARK_GLASS, MAT_CLASS_TIMBER_OR_GLASS),
+        ]
+        wall_pal, wall_cls = comm_choices[b_hash % len(comm_choices)]
         return {
-            "plinth": PAL_CONCRETE_SLAB,
-            "wall": PAL_CONCRETE_SLAB,
+            "plinth": PAL_PLINTH_STONE if wall_cls == MAT_CLASS_MASONRY else PAL_CONCRETE_SLAB,
+            "wall": wall_pal,
             "interior": PAL_INTERIOR_PLASTER,
             "slab": PAL_CONCRETE_SLAB,
-            "trim": PAL_CONCRETE_SLAB,
-            "roof": PAL_ROOF_INDUSTRIAL,
-            "shutter": PAL_SHUTTER_BROWN,
-            "wall_class": MAT_CLASS_CONCRETE,
-            "roof_class": MAT_CLASS_CONCRETE,
-            "plinth_class": MAT_CLASS_CONCRETE,
+            "trim": PAL_STONE_TRIM if wall_cls == MAT_CLASS_MASONRY else PAL_CONCRETE_SLAB,
+            "roof": valid_ortho_roof if valid_ortho_roof is not None else PAL_ROOF_INDUSTRIAL,
+            "shutter": shutter_choices[(b_hash // 5) % len(shutter_choices)],
+            "wall_class": wall_cls,
+            "roof_class": MAT_CLASS_MASONRY if wall_cls == MAT_CLASS_MASONRY else MAT_CLASS_CONCRETE,
+            "plinth_class": MAT_CLASS_FORTRESS_STONE if wall_cls == MAT_CLASS_MASONRY else MAT_CLASS_CONCRETE,
         }
     if micro_zone == MICRO_CIVIC:
         is_sandstone = u_up in {UUID_CATHEDRALE, UUID_GARE_SBB, UUID_HOTEL_DE_VILLE, UUID_ST_THEODULE}
         is_stade = u_up in UUID_STADE_STANDS
+        default_roof = PAL_CORRUGATED_STEEL if is_stade else PAL_ROOF_LAUZES
         return {
             "plinth": PAL_CONCRETE_SLAB if is_stade else PAL_PLINTH_STONE,
             "wall": PAL_CONCRETE_AGGREGATE if is_stade else (PAL_SANDSTONE_CIVIC if is_sandstone else (PAL_CREPIS_CREAM if b_hash % 2 == 0 else PAL_CREPIS_SAND)),
             "interior": PAL_INTERIOR_PLASTER,
             "slab": PAL_CONCRETE_SLAB,
             "trim": PAL_SANDSTONE_CIVIC if is_sandstone else PAL_STONE_TRIM,
-            "roof": PAL_CORRUGATED_STEEL if is_stade else PAL_ROOF_LAUZES,
+            "roof": default_roof if is_stade else (valid_ortho_roof if valid_ortho_roof is not None else default_roof),
             "shutter": PAL_SHUTTER_GREEN,
             "wall_class": MAT_CLASS_CONCRETE if is_stade else MAT_CLASS_MASONRY,
             "roof_class": MAT_CLASS_STEEL if is_stade else MAT_CLASS_MASONRY,
@@ -1219,13 +1277,14 @@ def _choose_building_palette(
         PAL_CREPIS_VENETIAN_RED,
         PAL_CREPIS_SAND,
     ]
+    default_roof = PAL_ROOF_TERRACOTTA if (b_hash % 3) != 0 else PAL_ROOF_LAUZES
     return {
         "plinth": PAL_CONCRETE_SLAB,
         "wall": suburban_choices[(b_hash // 3) % len(suburban_choices)],
         "interior": PAL_INTERIOR_PLASTER,
         "slab": PAL_CONCRETE_SLAB,
         "trim": PAL_STONE_TRIM,
-        "roof": PAL_ROOF_TERRACOTTA if (b_hash % 3) != 0 else PAL_ROOF_LAUZES,
+        "roof": valid_ortho_roof if valid_ortho_roof is not None else default_roof,
         "shutter": shutter_choices[(b_hash // 5) % len(shutter_choices)],
         "wall_class": MAT_CLASS_MASONRY,
         "roof_class": MAT_CLASS_MASONRY,
@@ -1352,15 +1411,15 @@ def _bevel_acute_needles(
             if len_in < 0.35 or len_out < 0.35:
                 new_pts.append((vx, vy))
                 continue
-            # Convexity check on CCW ring: reject only genuinely concave/reflex corners (cross < -1e-6);
-            # near-zero cross with ang_deg < min_angle_deg is a 0-deg hairpin spike that MUST be beveled!
-            cross = (vx - px) * (ny - vy) - (vy - py) * (nx - vx)
-            if cross < -1e-6:
-                new_pts.append((vx, vy))
-                continue
             cos_a = max(-1.0, min(1.0, (e_in_x * e_out_x + e_in_y * e_out_y) / (len_in * len_out)))
             ang = math.acos(cos_a)
             ang_deg = math.degrees(ang)
+            # Convexity check on CCW ring: reject genuinely concave/reflex corners (cross < -1e-6),
+            # except degenerate <5-deg hairpin spikes whose cross sign can flip under int16 quantization!
+            cross = (vx - px) * (ny - vy) - (vy - py) * (nx - vx)
+            if cross < -1e-6 and ang_deg >= 5.0:
+                new_pts.append((vx, vy))
+                continue
             if ang_deg < min_angle_deg:
                 sin_half = max(1e-4, math.sin(ang * 0.5))
                 d_want = min_tip_width / (2.0 * sin_half)
@@ -1389,8 +1448,8 @@ def _bevel_acute_needles(
                 cur = fb_c
             break
     # Catch razor spikes disguised by a <0.35m blunt micro-edge at the tip
-    if _count_acute_wall_needles(cur) > 0 or _count_acute_wall_needles(cur.simplify(0.10, preserve_topology=True)) > 0:
-        cur_s = _clean_polygon_2d(cur.simplify(0.10, preserve_topology=True), min_area=1.0) or cur
+    if _count_acute_wall_needles(cur) > 0 or _count_acute_wall_needles(cur.simplify(0.25, preserve_topology=True)) > 0:
+        cur_s = _clean_polygon_2d(cur.simplify(0.25, preserve_topology=True), min_area=1.0) or cur
         fb = cur_s.buffer(-0.22, join_style="bevel").buffer(0.22, join_style="bevel").intersection(cur_s)
         fb_c = _clean_polygon_2d(fb, min_area=1.0) if isinstance(fb, (Polygon, MultiPolygon)) else None
         if fb_c is not None and fb_c.area >= 0.55 * cur.area and _count_acute_wall_needles(fb_c) == 0:
@@ -5044,6 +5103,7 @@ def build_cga_building(
     lidar_constraints: dict | None = None,
     lidar_c6_pts: np.ndarray | None = None,
     sample_ground_edge_fn=None,
+    ortho_info: dict | None = None,
 ) -> CgaBuildingResult:
     u_up = uuid.upper()
     b_hash = int.from_bytes(hashlib.blake2b(uuid.encode("utf-8"), digest_size=4).digest(), "little")
@@ -5088,7 +5148,20 @@ def build_cga_building(
     micro_zone, arch_style = classify_sion_micro_zone(
         objektart, name, pts_enz, is_flat_roof_lidar, raw_min_y, raw_max_y, uuid=uuid
     )
-    pal = _choose_building_palette(b_hash, micro_zone, objektart, uuid=uuid, area_approx=area_approx)
+    packed_roof_rgb555 = 0
+    ortho_roof_pal: int | None = None
+    roof_rgb_srgb: tuple[int, int, int] | None = None
+    if ortho_info and ortho_info.get("ok"):
+        packed_roof_rgb555 = int(ortho_info.get("packed_roof_rgb555", 0)) & 0xFFFF
+        rp_val = ortho_info.get("roof_pal")
+        if rp_val is not None:
+            ortho_roof_pal = int(rp_val)
+        rgb_val = ortho_info.get("rgb_srgb_u8")
+        if rgb_val is not None and len(rgb_val) >= 3:
+            roof_rgb_srgb = (int(rgb_val[0]), int(rgb_val[1]), int(rgb_val[2]))
+    pal = _choose_building_palette(
+        b_hash, micro_zone, objektart, uuid=uuid, area_approx=area_approx, ortho_roof_pal=ortho_roof_pal
+    )
 
     simplify_tol = 0.12 if is_mauer else (0.25 if (micro_zone in (MICRO_FORTRESS, MICRO_OLD_TOWN, MICRO_CIVIC) or u_up in HERO_LANDMARK_UUIDS) else 0.45)
     fp_simp = fp_clean.simplify(simplify_tol, preserve_topology=True)
@@ -5456,10 +5529,6 @@ def build_cga_building(
     )
     if wall_h < 0.9 and not is_stade_stand and is_low_flat_slab:
         _extrude_lod2_body_solids(eave_y)
-        if pal["wall"] in (PAL_STONE_TRIM, PAL_WINDOW_DARK_GLASS, PAL_GALVANIZED_STEEL, PAL_SANDSTONE_CIVIC, PAL_SWISS_ACCENT_YELLOW):
-            lod2_solids = [(s_t, PAL_ROOF_INDUSTRIAL) for s_t, _ in lod2_solids]
-        elif objektart == "Unterirdisches Gebaeude" or (PAL_CREPIS_OCHRE <= pal["wall"] <= PAL_CREPIS_SAND):
-            lod2_solids = [(s_t, PAL_CONCRETE_SLAB) for s_t, _ in lod2_solids]
         c_pts = np.vstack([z.col_tris.reshape(-1, 3) for z in zones])
         lod2_tris_cat = np.concatenate([s[0] for s in lod2_solids], axis=0)
         lod2_mats_cat = np.concatenate([np.full(len(s[0]), s[1], dtype=np.uint8) for s in lod2_solids], axis=0)
@@ -5470,6 +5539,10 @@ def build_cga_building(
             ground_y=float(c_pts[:, 1].min()), roof_y=float(c_pts[:, 1].max()),
             ground_anchored_mask=plinth_bit, zones=zones,
             lod2_tris=lod2_tris_cat, lod2_mats=lod2_mats_cat, lod2_solids=lod2_solids,
+            packed_roof_rgb555=packed_roof_rgb555,
+            roof_pal=int(pal["roof"]),
+            wall_pal=int(pal["wall"]),
+            roof_rgb_srgb=roof_rgb_srgb,
         )
 
     # 2. Precompute Roof Zones so we know exact zone budget (keep spires & multi-wing roofs intact!)
@@ -6814,9 +6887,9 @@ def build_cga_building(
                         l2_cap_t, _, _, _ = extrude_2d_poly_prism(
                             np.array([0.0, raw_eave_y_for_l2 - 0.14, 0.0]), u_xz, v_xz, n_up, fp_to_uv(l2_cap_fp),
                             0.0, 0.14,
-                            mat_top=PAL_ROOF_INDUSTRIAL, mat_bot=PAL_ROOF_INDUSTRIAL, mat_side=PAL_ROOF_INDUSTRIAL,
+                            mat_top=pal["roof"], mat_bot=pal["roof"], mat_side=pal["roof"],
                         )
-                        lod2_solids.append((l2_cap_t, PAL_ROOF_INDUSTRIAL))
+                        lod2_solids.append((l2_cap_t, pal["roof"]))
                     if flat_roof_l2_solids:
                         lod2_solids.extend(flat_roof_l2_solids)
             else:
@@ -6839,9 +6912,9 @@ def build_cga_building(
             l2_cap_t, _, _, _ = extrude_2d_poly_prism(
                 np.array([0.0, raw_eave_y_for_l2 - 0.14, 0.0]), u_xz, v_xz, n_up, fp_to_uv(l2_cap_fp),
                 0.0, 0.14,
-                mat_top=PAL_ROOF_INDUSTRIAL, mat_bot=PAL_ROOF_INDUSTRIAL, mat_side=PAL_ROOF_INDUSTRIAL,
+                mat_top=pal["roof"], mat_bot=pal["roof"], mat_side=pal["roof"],
             )
-            lod2_solids.append((l2_cap_t, PAL_ROOF_INDUSTRIAL))
+            lod2_solids.append((l2_cap_t, pal["roof"]))
 
         # 5b-ii. Cut 18b-1: Valere LiDAR NE curtain spur & secondary South/West bastion wings
         if u_up == UUID_VALERE:
@@ -7780,6 +7853,10 @@ def build_cga_building(
         lod2_solids=lod2_solids,
         constructive_segments=constructive_segments,
         constructive_slabs=constructive_slabs,
+        packed_roof_rgb555=packed_roof_rgb555,
+        roof_pal=int(pal["roof"]),
+        wall_pal=int(pal["wall"]),
+        roof_rgb_srgb=roof_rgb_srgb,
     )
 
 
@@ -9145,13 +9222,14 @@ def export_city_lod2_glb(
     Deduplicates vertices per closed solid component and records per-solid triangle counts
     in primitive.extras['solidTriCounts'] for exact per-solid manifold/volume verification.
     """
-    mat_solids: dict[int, list[np.ndarray]] = defaultdict(list)
+    mat_solids: dict[int, list[tuple[np.ndarray, int]]] = defaultdict(list)
     for b in buildings:
         if skip_bids and b.building_id in skip_bids:
             continue
+        b_packed_rgb = int(getattr(b, "packed_roof_rgb555", 0)) & 0xFFFF
         for solid_tris, mid in b.lod2_solids:
             if len(solid_tris) > 0:
-                mat_solids[_lod2_coarse_palette(int(mid))].append(solid_tris)
+                mat_solids[_lod2_coarse_palette(int(mid))].append((solid_tris, b_packed_rgb))
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
     blob = bytearray()
@@ -9164,6 +9242,7 @@ def export_city_lod2_glb(
     for pal_id, solid_list in sorted(mat_solids.items()):
         part_verts: list[np.ndarray] = []
         part_norms: list[np.ndarray] = []
+        part_uv2s: list[np.ndarray] = []
         part_indices: list[np.ndarray] = []
         solid_tri_counts: list[int] = []
         vert_offset = 0
@@ -9188,7 +9267,7 @@ def export_city_lod2_glb(
             q32_keys = {bytes(k.tobytes()) for k in np.unique(q32_arr.reshape(-1, 3).view(np.dtype((np.void, 24))))}
             return f32_keys, q64_keys, q32_keys, non_deg
 
-        for solid in solid_list:
+        for solid, b_packed_rgb in solid_list:
             tris = np.asarray(solid, dtype=np.float32)
             f32_keys, q64_keys, q32_keys, non_deg = _collect_pos_keys(tris)
             if not non_deg:
@@ -9251,10 +9330,20 @@ def export_city_lod2_glb(
             _, uniq_idx, inv_idx = np.unique(keys, return_index=True, return_inverse=True)
             s_verts = np.ascontiguousarray(raw_verts[uniq_idx], dtype="<f4")
             s_norms = np.ascontiguousarray(raw_norms[uniq_idx], dtype="<f4")
+            has_ortho = 1 if (b_packed_rgb & 0x8000) != 0 else 0
+            r5 = (b_packed_rgb >> 10) & 0x1F
+            g5 = (b_packed_rgb >> 5) & 0x1F
+            b5 = b_packed_rgb & 0x1F
+            u2x_u16 = int(round((((r5 << 5) | g5) / 1023.0) * 65535.0))
+            u2y_u16 = int(round((((b5 << 1) | has_ortho) / 63.0) * 65535.0))
+            s_uv2 = np.empty((len(s_verts), 2), dtype="<u2")
+            s_uv2[:, 0] = u2x_u16
+            s_uv2[:, 1] = u2y_u16
             s_indices = (inv_idx + vert_offset).astype(np.uint32)
             vert_offset += len(s_verts)
             part_verts.append(s_verts)
             part_norms.append(s_norms)
+            part_uv2s.append(s_uv2)
             part_indices.append(s_indices)
 
         if not part_verts:
@@ -9262,6 +9351,7 @@ def export_city_lod2_glb(
 
         verts = np.concatenate(part_verts, axis=0)
         norms = np.concatenate(part_norms, axis=0)
+        uv2s = np.concatenate(part_uv2s, axis=0)
         all_idx = np.concatenate(part_indices, axis=0)
         if len(verts) < 65535:
             indices = all_idx.astype("<u2")
@@ -9295,6 +9385,17 @@ def export_city_lod2_glb(
 
         while len(blob) % 4 != 0:
             blob.append(0)
+        uv2_off = len(blob)
+        blob.extend(uv2s.tobytes())
+        uv2_bv = len(buffer_views)
+        buffer_views.append(pygltflib.BufferView(buffer=0, byteOffset=uv2_off, byteLength=len(uv2s) * 4, target=pygltflib.ARRAY_BUFFER))
+        uv2_acc = len(accessors)
+        accessors.append(pygltflib.Accessor(
+            bufferView=uv2_bv, componentType=pygltflib.UNSIGNED_SHORT, count=len(uv2s), type=pygltflib.VEC2, normalized=True,
+        ))
+
+        while len(blob) % 4 != 0:
+            blob.append(0)
         idx_off = len(blob)
         blob.extend(indices.tobytes())
         idx_bv = len(buffer_views)
@@ -9313,7 +9414,7 @@ def export_city_lod2_glb(
             ),
         ))
         primitives.append(pygltflib.Primitive(
-            attributes=pygltflib.Attributes(POSITION=pos_acc, NORMAL=nrm_acc),
+            attributes=pygltflib.Attributes(POSITION=pos_acc, NORMAL=nrm_acc, TEXCOORD_1=uv2_acc),
             indices=idx_acc, material=m_id,
             extras={"solidTriCountsB64": base64.b64encode(zlib.compress(np.asarray(solid_tri_counts, dtype="<u4").tobytes(), level=9)).decode("ascii")},
         ))
@@ -9411,7 +9512,7 @@ def export_buildings_cga_bin(
             int(b.ground_anchored_mask),
             name_off,
             name_len,
-            0,
+            int(getattr(b, "packed_roof_rgb555", 0)) & 0xFFFF,
         ))
         first_zone += len(b.zones)
 

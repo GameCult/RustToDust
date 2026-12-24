@@ -2356,7 +2356,7 @@ public sealed class ConstructiveGrammarTests
                 var topo = catalog.GetConstructiveTopology(bid);
                 for (int zi = 0; zi < zs.Length; zi++)
                 {
-                    if (zs[zi].Kind != CgaZoneKind.WallBay || zs[zi].MaxHp < 1000f) continue;
+                    if (zs[zi].Kind != CgaZoneKind.WallBay || zs[zi].MaxHp < 1800f) continue;
                     if (!catalog.TryGetConstructiveZoneData(bid, zi, out var zdCand)) continue;
                     bool allowCand = catalog.SupportsZoneProceduralWindows(bid, (byte)zi, in zs[zi]);
                     int candCount = 0;
@@ -2425,9 +2425,10 @@ public sealed class ConstructiveGrammarTests
             var zs = catalog.GetZonesForBuilding(bid);
             for (int zi = 0; zi < zs.Length && !foundHill; zi++)
             {
-                if (zs[zi].Kind != CgaZoneKind.WallBay || zs[zi].MaxHp < 1000f) continue;
+                if (zs[zi].Kind != CgaZoneKind.WallBay || zs[zi].MaxHp < 1800f) continue;
                 if (!catalog.TryGetConstructiveZoneData(bid, zi, out var candZd) || candZd.Segments.Length == 0) continue;
-                if (candZd.Segments.Any(s => catalog.GetSegmentVisYBot(in s, terrain) > s.YBot + 0.25f && s.YTop - catalog.GetSegmentVisYBot(in s, terrain) >= 1.5f))
+                if (candZd.Segments.All(s => (s.UMax - s.UMin) <= 6.5f) &&
+                    candZd.Segments.Any(s => catalog.GetSegmentVisYBot(in s, terrain) > s.YBot + 0.25f && s.YTop - catalog.GetSegmentVisYBot(in s, terrain) >= 1.5f))
                 {
                     hillBid = bid;
                     hillZone = (byte)zi;

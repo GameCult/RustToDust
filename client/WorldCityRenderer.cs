@@ -1733,6 +1733,7 @@ public partial class WorldCityRenderer : Node3D
         _reusableSurfaceArrays[(int)Mesh.ArrayType.Vertex] = MemoryMarshal.Cast<System.Numerics.Vector3, Vector3>(staged.Positions).ToArray();
         _reusableSurfaceArrays[(int)Mesh.ArrayType.Normal] = MemoryMarshal.Cast<System.Numerics.Vector3, Vector3>(staged.Normals).ToArray();
         _reusableSurfaceArrays[(int)Mesh.ArrayType.TexUV] = MemoryMarshal.Cast<System.Numerics.Vector2, Vector2>(staged.Uvs).ToArray();
+        _reusableSurfaceArrays[(int)Mesh.ArrayType.TexUV2] = MemoryMarshal.Cast<System.Numerics.Vector2, Vector2>(staged.Uvs2).ToArray();
         _reusableSurfaceArrays[(int)Mesh.ArrayType.Color] = MemoryMarshal.Cast<System.Numerics.Vector4, Color>(staged.ColorsRgba).ToArray();
         _reusableSurfaceArrays[(int)Mesh.ArrayType.Index] = staged.CwIndices;
 
@@ -1769,6 +1770,7 @@ public partial class WorldCityRenderer : Node3D
         _reusableSurfaceArrays[(int)Mesh.ArrayType.Vertex] = MemoryMarshal.Cast<System.Numerics.Vector3, Vector3>(staged.Positions).ToArray();
         _reusableSurfaceArrays[(int)Mesh.ArrayType.Normal] = MemoryMarshal.Cast<System.Numerics.Vector3, Vector3>(staged.Normals).ToArray();
         _reusableSurfaceArrays[(int)Mesh.ArrayType.TexUV] = MemoryMarshal.Cast<System.Numerics.Vector2, Vector2>(staged.Uvs).ToArray();
+        _reusableSurfaceArrays[(int)Mesh.ArrayType.TexUV2] = MemoryMarshal.Cast<System.Numerics.Vector2, Vector2>(staged.Uvs2).ToArray();
         _reusableSurfaceArrays[(int)Mesh.ArrayType.Color] = MemoryMarshal.Cast<System.Numerics.Vector4, Color>(staged.ColorsRgba).ToArray();
         _reusableSurfaceArrays[(int)Mesh.ArrayType.Index] = staged.BaseIndices;
 

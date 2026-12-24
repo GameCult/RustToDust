@@ -241,23 +241,14 @@ void apply_flat_roof_overlays(
 	int pal_id,
 	bool lod2_flag,
 	float edge_ao,
+	int has_roof_ortho,
 	inout vec3 albedo,
 	inout float metal,
 	inout float rough,
 	inout float spec,
 	inout vec3 out_world_normal
 ) {
-	if (lod2_flag && pal_id >= 2 && pal_id <= 9) {
-		albedo = mix(albedo, vec3(0.082, 0.088, 0.096), 0.75);
-		metal = 0.03;
-		spec = 0.36;
-	} else if (pal_id == 15 || pal_id == 16) {
-		albedo = mix(albedo, vec3(0.092, 0.096, 0.100), 0.65);
-		metal = 0.03;
-		spec = 0.36;
-	} else {
-		spec = 0.36;
-	}
+	spec = 0.36;
 
 	// Macro drainage stains (12-35m scale)
 	float n_macro = value_noise(wp.xz * 0.075);
@@ -275,8 +266,13 @@ void apply_flat_roof_overlays(
 		float gravel_hi = value_noise(wp.xz * 4.8);
 		float gravel_lo = value_noise(wp.xz * 1.3 + vec2(5.1, 13.7));
 		float g_nyq = 1.0 - smoothstep(45.0, 140.0, cam_dist);
-		vec3 gravel_col = mix(vec3(0.115, 0.112, 0.106), vec3(0.205, 0.198, 0.186), gravel_hi * 0.55 + gravel_lo * 0.45);
-		albedo = mix(albedo, gravel_col, 0.55 * mix(0.55, 1.0, g_nyq));
+		float g_f = gravel_hi * 0.55 + gravel_lo * 0.45;
+		if (has_roof_ortho == 1) {
+			albedo *= mix(1.0, mix(0.80, 1.20, g_f), 0.55 * mix(0.55, 1.0, g_nyq));
+		} else {
+			vec3 gravel_col = mix(vec3(0.115, 0.112, 0.106), vec3(0.205, 0.198, 0.186), g_f);
+			albedo = mix(albedo, gravel_col, 0.55 * mix(0.55, 1.0, g_nyq));
+		}
 		rough = mix(rough, 0.93, 0.75);
 		metal = 0.02;
 		spec = 0.26;
@@ -300,7 +296,9 @@ void apply_flat_roof_overlays(
 		float cross_m = (1.0 - smoothstep(0.008 - aa_v, 0.008 + aa_v, edge_v)) * seam_nyq_v;
 		float seam_m = clamp(max(strip_m, cross_m), 0.0, 1.0);
 		if (is_standing_seam) {
-			albedo = mix(albedo, vec3(0.145, 0.155, 0.168), 0.38);
+			if (has_roof_ortho == 0) {
+				albedo = mix(albedo, vec3(0.145, 0.155, 0.168), 0.38);
+			}
 			albedo *= mix(1.0, 0.68, strip_m);
 			metal = mix(0.22, 0.42, strip_m);
 			rough = mix(0.58, 0.42, strip_m);
@@ -321,7 +319,11 @@ void apply_flat_roof_overlays(
 	if (pal_id == 17) {
 		float parapet_edge = 1.0 - smoothstep(0.76, 0.90, edge_ao);
 		if (parapet_edge > 0.01) {
-			albedo = mix(albedo, vec3(0.23, 0.24, 0.25), parapet_edge * 0.35);
+			if (has_roof_ortho == 1) {
+				albedo *= mix(1.0, 1.18, parapet_edge * 0.42);
+			} else {
+				albedo = mix(albedo, vec3(0.23, 0.24, 0.25), parapet_edge * 0.35);
+			}
 			rough = mix(rough, 0.62, parapet_edge * 0.35);
 		}
 	}
@@ -609,6 +611,8 @@ void eval_sion_building_fragment(
 	bool enable_damage_peel,
 	vec3 cam_world_pos,
 	float max_uv_grad_m,
+	vec3 roof_ortho_lin,
+	int has_roof_ortho,
 	out vec3 out_albedo,
 	out float out_metal,
 	out float out_rough,
@@ -663,6 +667,7 @@ void eval_sion_building_fragment(
 	}
 	float wall_u = dot(wp, t_u);
 	float pbr_crepis_detail = 1.0;
+	float pbr_roof_detail = 1.0;
 	float macro_var = value_noise(uv_m * 0.11 + vec2(float(bldg_slot) * 0.37, float(pal_id) * 1.13));
 	float blotch_var = value_noise(uv_m * 0.34 + vec2(float(zone_idx) * 2.13, float(bldg_slot) * 1.71));
 	float macro_weather = macro_var * 0.58 + blotch_var * 0.42;
@@ -719,6 +724,7 @@ void eval_sion_building_fragment(
 
 			albedo = blend_luminance_anchored_albedo(albedo, pbr_alb, pbr_layer, direct_pbr_w);
 			pbr_crepis_detail = eval_pbr_layer_detail_factor(pbr_alb, pbr_layer, (pbr_layer == 0 || pbr_layer == 4 || pbr_layer == 8) ? 1.85 : 1.35);
+			pbr_roof_detail = eval_pbr_layer_detail_factor(pbr_alb, pbr_layer, 1.35);
 			// Macro weathering variation breaks any periodic tiling across long walls/roofs
 			albedo *= mix(0.84, 1.12, macro_weather);
 			surf_ao = clamp(pbr_ormh.r, 0.18, 1.0);
@@ -835,10 +841,50 @@ void eval_sion_building_fragment(
 		float h_lum = hash21(vec2(float(bldg_slot) * 4.13 + 0.7, float(pal_id) * 2.19 + 1.3));
 		float h_warm = hash21(vec2(float(bldg_slot) * 2.71 + 3.1, float(pal_id) * 0.97 + 2.7));
 		albedo *= mix(0.92, 1.12, h_lum) * mix(vec3(0.95, 0.98, 1.03), vec3(1.04, 1.00, 0.94), h_warm);
+	} else if (is_wall && facade_style == 2 && (pal_id == 7 || pal_id == 8)) {
+		// VissigenConcrete: per-building architectural concrete sub-palettes (travertine, cream precast, stone-grey, bronze/slate)
+		float h_c = hash21(vec2(float(bldg_slot) * 2.37 + 0.41, float(pal_id) * 4.19 + 1.13));
+		float h_clum = hash21(vec2(float(bldg_slot) * 5.03 + 1.7, float(pal_id) * 1.31 + 2.9));
+		vec3 conc_base;
+		if (h_c < 0.28) {
+			conc_base = vec3(0.46, 0.43, 0.37); // warm travertine concrete
+		} else if (h_c < 0.56) {
+			conc_base = vec3(0.56, 0.53, 0.47); // cream precast panel
+		} else if (h_c < 0.80) {
+			conc_base = vec3(0.38, 0.39, 0.40); // cool architectural stone-grey
+		} else {
+			conc_base = vec3(0.32, 0.30, 0.28); // warm bronze-slate concrete
+		}
+		albedo = conc_base * pbr_crepis_detail * mix(0.88, 1.10, macro_weather) * mix(0.92, 1.08, h_clum);
+	} else if (is_wall && facade_style == 3 && (pal_id == 9 || pal_id == 20)) {
+		// IndustrialSteel: per-building cladding sub-palettes (anthracite, zinc, alpine blue-grey, sage, warm sand)
+		float h_s = hash21(vec2(float(bldg_slot) * 3.17 + 0.53, float(pal_id) * 2.83 + 0.71));
+		float h_slum = hash21(vec2(float(bldg_slot) * 4.61 + 2.1, float(pal_id) * 1.17 + 3.3));
+		vec3 steel_base;
+		if (h_s < 0.22) {
+			steel_base = vec3(0.14, 0.15, 0.17); // anthracite metal cladding
+		} else if (h_s < 0.44) {
+			steel_base = vec3(0.34, 0.36, 0.38); // weathered zinc
+		} else if (h_s < 0.66) {
+			steel_base = vec3(0.24, 0.30, 0.35); // alpine blue-grey
+		} else if (h_s < 0.84) {
+			steel_base = vec3(0.28, 0.34, 0.29); // muted sage cladding
+		} else {
+			steel_base = vec3(0.42, 0.38, 0.31); // warm sand corrugated cladding
+		}
+		albedo = steel_base * pbr_crepis_detail * mix(0.90, 1.10, macro_weather) * mix(0.93, 1.07, h_slum);
+	}
+
+	// Cut S4: Real SWISSIMAGE 10cm roof albedo replacement — OUTSIDE LOD2 quality bypass so LOD1 & LOD2 match!
+	if (base_wn.y >= 0.35 && !is_solar_panel && has_roof_ortho == 1) {
+		float o_lum = dot(roof_ortho_lin, vec3(0.2126, 0.7152, 0.0722));
+		float o_clamped_lum = clamp(o_lum, 0.025, 0.65);
+		vec3 o_alb = (o_lum > 1e-4) ? (roof_ortho_lin * (o_clamped_lum / o_lum)) : vec3(o_clamped_lum);
+		albedo = clamp(o_alb, vec3(0.015), vec3(0.75)) * pbr_roof_detail * mix(0.90, 1.10, macro_weather);
 	}
 
 	if (is_flat_roof && !is_solar_panel && !(is_lod2 && building_quality_tier < 1.5)) {
-		apply_flat_roof_overlays(wp, base_wn, cam_dist, pal_id, is_lod2, edge_ao, albedo, metal, rough, spec, surf_world_normal);
+		apply_flat_roof_overlays(wp, base_wn, cam_dist, pal_id, is_lod2, edge_ao, has_roof_ortho, albedo, metal, rough, spec, surf_world_normal);
 		custom_normal = true;
 	} else if (!is_flat_roof && !is_solar_panel && base_wn.y >= 0.35 && (pal_id == 15 || pal_id == 16) && !(is_lod2 && building_quality_tier < 1.5)) {
 		apply_pitched_roof_detail(uv_m, wp, base_wn, t_u, t_v, cam_dist, pal_id, edge_ao, albedo, metal, rough, spec, surf_world_normal, custom_normal);

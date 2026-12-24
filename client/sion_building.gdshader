@@ -42,6 +42,8 @@ varying flat int v_has_win;
 varying flat int v_facade_style;
 varying flat int v_bldg_slot;
 varying float v_edge_ao;
+varying flat vec3 v_roof_ortho_lin;
+varying flat int v_has_roof_ortho;
 
 #include "res://sky_visibility_common.gdshaderinc"
 #include "res://sion_building_common.gdshaderinc"
@@ -57,6 +59,15 @@ void vertex() {
 	v_facade_style = (pal_raw >> 6) & 3;
 	v_edge_ao = clamp(COLOR.b, 0.0, 1.0);
 	v_bldg_slot = int(clamp(floor(COLOR.a * 255.0 + 0.5), 0.0, 255.0));
+	int uv2_rg = int(clamp(floor(UV2.x * 1023.0 + 0.5), 0.0, 1023.0));
+	int uv2_bh = int(clamp(floor(UV2.y * 63.0 + 0.5), 0.0, 63.0));
+	v_has_roof_ortho = uv2_bh & 1;
+	vec3 roof_srgb = vec3(
+		float((uv2_rg >> 5) & 31) / 31.0,
+		float(uv2_rg & 31) / 31.0,
+		float((uv2_bh >> 1) & 31) / 31.0
+	);
+	v_roof_ortho_lin = roof_srgb * (roof_srgb * (roof_srgb * 0.305306011 + 0.682171111) + 0.012522878);
 }
 
 void fragment() {
@@ -97,6 +108,8 @@ void fragment() {
 		true,
 		CAMERA_POSITION_WORLD,
 		0.0,
+		v_roof_ortho_lin,
+		v_has_roof_ortho,
 		albedo,
 		metal,
 		rough,

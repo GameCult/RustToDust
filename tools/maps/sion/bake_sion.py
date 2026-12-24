@@ -3894,6 +3894,7 @@ def _cga_worker_build(task: tuple[int, dict, np.ndarray]) -> tuple[int, cga_buil
         lidar_constraints=_CGA_WORKER_STATE["lidar_constraints"],
         lidar_c6_pts=b_pts,
         sample_ground_edge_fn=_CGA_WORKER_STATE["edge_fn"],
+        ortho_info=rec.get("ortho"),
     )
     raw_lim: float | None = None
     if len(b_pts) >= 8 and u.upper() not in cga_builder.HERO_LANDMARK_UUIDS:
@@ -4035,6 +4036,33 @@ def bake_cga_city(
         flush=True,
     )
 
+    # Cut S4: Sample SWISSIMAGE 10cm roof colors on main process (1 tile at a time) BEFORE ProcessPoolExecutor
+    import ortho_reference
+    ortho_inputs: list[dict] = []
+    for rec, b_pts in surviving_records:
+        is_flat_l = False
+        if len(b_pts) >= 12:
+            ys_l = b_pts[:, 1]
+            med_y_l = float(np.median(ys_l))
+            is_flat_l = float(np.mean(np.abs(ys_l - med_y_l) <= 0.35)) >= 0.70
+        u_up_o = rec["uuid"].upper()
+        obj_o = rec["objektart"]
+        is_hist = (
+            u_up_o in cga_builder.HERO_LANDMARK_UUIDS
+            or obj_o in ("Sakralbau", "Turm", "Schloss", "Kirche", "Kapelle")
+            or (-250.0 <= float(rec["cx"]) <= 250.0 and -320.0 <= float(rec["cz"]) <= 180.0)
+        )
+        ortho_inputs.append({
+            "poly": rec["poly"],
+            "cx": rec["cx"],
+            "cz": rec["cz"],
+            "is_flat_roof": is_flat_l,
+            "is_historic_or_civic": is_hist,
+        })
+    ortho_results = ortho_reference.sample_buildings_roof_ortho(ortho_inputs, cache_dir, cE, cN)
+    for idx_o, (rec, _b_pts) in enumerate(surviving_records):
+        rec["ortho"] = ortho_results.get(idx_o)
+
     tile_buildings: dict[tuple[int, int], list[cga_builder.CgaBuildingResult]] = defaultdict(list)
     tile_slot_counter: Counter[tuple[int, int]] = Counter()
     all_cga_buildings: list[cga_builder.CgaBuildingResult] = []
@@ -4093,6 +4121,7 @@ def bake_cga_city(
                 pts_enz=pts_enz, footprint_poly=fp, sample_terrain_fn=sample_fn,
                 tx=0, tz=0, local_slot=0, lidar_constraints=lidar_constraints,
                 lidar_c6_pts=b_pts, sample_ground_edge_fn=rstr_sampler.sample_edge_outward,
+                ortho_info=rec.get("ortho"),
             )
             final_center = 0.5 * (res.bounds_min + res.bounds_max)
             tx = max(0, min(TILE_GRID - 1, int(math.floor((float(final_center[0]) + HALF_EXTENT_M) / TILE_SIZE_M))))
@@ -4185,6 +4214,9 @@ def bake_cga_city(
             "groundY": round(float(b.ground_y), 3),
             "roofY": round(float(b.roof_y), 3),
             "zoneCount": int(len(b.zones)),
+            "roofPal": int(getattr(b, "roof_pal", cga_builder.PAL_ROOF_INDUSTRIAL)),
+            "wallPal": int(getattr(b, "wall_pal", cga_builder.PAL_CREPIS_SAND)),
+            "roofRgb": list(b.roof_rgb_srgb) if getattr(b, "roof_rgb_srgb", None) is not None else None,
         })
     manifest = {
         "map": "sion",

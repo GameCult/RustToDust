@@ -102,7 +102,8 @@ namespace RustToDust.Core
         float GroundY,
         float RoofY,
         ulong GroundAnchoredMask,
-        string Name);
+        string Name,
+        ushort PackedRoofRgb555 = 0);
 
     public readonly record struct RcgaPackedVertex(
         short Qx,
@@ -2188,6 +2189,7 @@ namespace RustToDust.Core
                 ulong groundAnchoredMask = BinaryPrimitives.ReadUInt64LittleEndian(bSpan.Slice(off + 48, 8));
                 uint nameOff = BinaryPrimitives.ReadUInt32LittleEndian(bSpan.Slice(off + 56, 4));
                 ushort nameLen = BinaryPrimitives.ReadUInt16LittleEndian(bSpan.Slice(off + 60, 2));
+                ushort packedRoofRgb555 = BinaryPrimitives.ReadUInt16LittleEndian(bSpan.Slice(off + 62, 2));
 
                 string name = "";
                 if (nameOff != 0xFFFFFFFFu)
@@ -2204,7 +2206,7 @@ namespace RustToDust.Core
 
                 buildings[i] = new CgaBuildingMeta(
                     bid, tx, tz, localSlot, microZone, archStyle, zoneCount, firstZone, egid,
-                    bmin, bmax, groundY, roofY, groundAnchoredMask, name);
+                    bmin, bmax, groundY, roofY, groundAnchoredMask, name, packedRoofRgb555);
 
                 tileLists[tz * TileGrid + tx].Add(bid);
             }

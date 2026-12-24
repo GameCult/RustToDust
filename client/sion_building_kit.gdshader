@@ -131,6 +131,8 @@ void fragment() {
 		enable_dmg,
 		CAMERA_POSITION_WORLD,
 		0.0,
+		vec3(0.0),
+		0,
 		albedo,
 		metal,
 		rough,

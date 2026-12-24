@@ -309,6 +309,8 @@ void fragment() {
 			false,
 			CAMERA_POSITION_WORLD,
 			max_uv_grad_m,
+			vec3(0.0),
+			0,
 			albedo,
 			metal,
 			rough,

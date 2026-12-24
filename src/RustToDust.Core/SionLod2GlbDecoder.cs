@@ -20,7 +20,8 @@ namespace RustToDust.Core
             Array.Empty<Vector4>(),
             Array.Empty<int>(),
             Vector3.Zero,
-            Vector3.Zero);
+            Vector3.Zero,
+            Array.Empty<Vector2>());
 
         public StagedLod2Mesh(
             Vector3[] positions,
@@ -29,11 +30,13 @@ namespace RustToDust.Core
             Vector4[] colorsRgba,
             int[] cwIndices,
             Vector3 boundsMin,
-            Vector3 boundsMax)
+            Vector3 boundsMax,
+            Vector2[]? uvs2 = null)
         {
             Positions = positions;
             Normals = normals;
             Uvs = uvs;
+            Uvs2 = uvs2 ?? new Vector2[positions.Length];
             ColorsRgba = colorsRgba;
             CwIndices = cwIndices;
             BoundsMin = boundsMin;
@@ -43,6 +46,7 @@ namespace RustToDust.Core
         public Vector3[] Positions { get; }
         public Vector3[] Normals { get; }
         public Vector2[] Uvs { get; }
+        public Vector2[] Uvs2 { get; }
         public Vector4[] ColorsRgba { get; }
         public int[] CwIndices { get; }
         public Vector3 BoundsMin { get; }
@@ -218,6 +222,7 @@ namespace RustToDust.Core
             var outPos = new List<Vector3>(1024);
             var outNorm = new List<Vector3>(1024);
             var outUv = new List<Vector2>(1024);
+            var outUv2 = new List<Vector2>(1024);
             var outCol = new List<Vector4>(1024);
             var outIdx = new List<int>(2048);
             var boundsMin = new Vector3(float.PositiveInfinity);
@@ -242,6 +247,7 @@ namespace RustToDust.Core
                     outPos,
                     outNorm,
                     outUv,
+                    outUv2,
                     outCol,
                     outIdx,
                     ref boundsMin,
@@ -260,14 +266,15 @@ namespace RustToDust.Core
                 outCol.ToArray(),
                 outIdx.ToArray(),
                 boundsMin,
-                boundsMax);
+                boundsMax,
+                outUv2.ToArray());
         }
 
         private readonly record struct BufferViewInfo(int Buffer, int ByteOffset, int ByteLength, int ByteStride);
 
-        private readonly record struct AccessorInfo(int BufferView, int ByteOffset, int ComponentType, int Count, string Type);
+        private readonly record struct AccessorInfo(int BufferView, int ByteOffset, int ComponentType, int Count, string Type, bool Normalized);
 
-        private readonly record struct PrimitiveDef(int PositionAccessor, int NormalAccessor, int IndexAccessor, int MaterialIndex, int Mode);
+        private readonly record struct PrimitiveDef(int PositionAccessor, int NormalAccessor, int TexCoord1Accessor, int IndexAccessor, int MaterialIndex, int Mode);
 
         private readonly record struct MeshDef(PrimitiveDef[] Primitives);
 
@@ -311,11 +318,12 @@ namespace RustToDust.Core
                 int compType = elem.GetProperty("componentType").GetInt32();
                 int count = elem.GetProperty("count").GetInt32();
                 string type = elem.GetProperty("type").GetString() ?? string.Empty;
+                bool normalized = elem.TryGetProperty("normalized", out var normProp) && normProp.ValueKind == JsonValueKind.True;
                 if (byteOffset < 0 || count < 0)
                 {
                     throw new InvalidDataException($"GLB '{sourceName}' invalid negative accessor metrics at index {i}.");
                 }
-                result[i++] = new AccessorInfo(bv, byteOffset, compType, count, type);
+                result[i++] = new AccessorInfo(bv, byteOffset, compType, count, type, normalized);
             }
             return result;
         }
@@ -358,6 +366,7 @@ namespace RustToDust.Core
                     int mode = pElem.TryGetProperty("mode", out var modeProp) ? modeProp.GetInt32() : ModeTriangles;
                     int posAcc = -1;
                     int nrmAcc = -1;
+                    int uv2Acc = -1;
                     if (pElem.TryGetProperty("attributes", out var attrElem) && attrElem.ValueKind == JsonValueKind.Object)
                     {
                         if (attrElem.TryGetProperty("POSITION", out var posProp))
@@ -368,6 +377,10 @@ namespace RustToDust.Core
                         {
                             nrmAcc = nrmProp.GetInt32();
                         }
+                        if (attrElem.TryGetProperty("TEXCOORD_1", out var uv2Prop))
+                        {
+                            uv2Acc = uv2Prop.GetInt32();
+                        }
                     }
                     int idxAcc = pElem.TryGetProperty("indices", out var idxProp) ? idxProp.GetInt32() : -1;
                     int matIdx = pElem.TryGetProperty("material", out var matProp) ? matProp.GetInt32() : -1;
@@ -375,7 +388,7 @@ namespace RustToDust.Core
                     {
                         throw new InvalidDataException($"GLB '{sourceName}' mesh {mi} primitive {pi} has unsupported mode {mode} (expected TRIANGLES=4).");
                     }
-                    prims[pi++] = new PrimitiveDef(posAcc, nrmAcc, idxAcc, matIdx, mode);
+                    prims[pi++] = new PrimitiveDef(posAcc, nrmAcc, uv2Acc, idxAcc, matIdx, mode);
                 }
                 result[mi++] = new MeshDef(prims);
             }
@@ -522,6 +535,7 @@ namespace RustToDust.Core
             List<Vector3> outPos,
             List<Vector3> outNorm,
             List<Vector2> outUv,
+            List<Vector2> outUv2,
             List<Vector4> outCol,
             List<int> outIdx,
             ref Vector3 boundsMin,
@@ -560,6 +574,7 @@ namespace RustToDust.Core
                     outPos,
                     outNorm,
                     outUv,
+                    outUv2,
                     outCol,
                     outIdx,
                     ref boundsMin,
@@ -584,6 +599,7 @@ namespace RustToDust.Core
                     outPos,
                     outNorm,
                     outUv,
+                    outUv2,
                     outCol,
                     outIdx,
                     ref boundsMin,
@@ -605,6 +621,7 @@ namespace RustToDust.Core
             List<Vector3> outPos,
             List<Vector3> outNorm,
             List<Vector2> outUv,
+            List<Vector2> outUv2,
             List<Vector4> outCol,
             List<int> outIdx,
             ref Vector3 boundsMin,
@@ -664,6 +681,31 @@ namespace RustToDust.Core
                     nrmView = SliceAccessorData(nrmAcc, elemByteSize: 12, bufferViews, binSpan, sourceName, out nrmStride);
                 }
 
+                bool hasUv2 = prim.TexCoord1Accessor >= 0;
+                ReadOnlySpan<byte> uv2View = ReadOnlySpan<byte>.Empty;
+                int uv2Stride = 4;
+                int uv2Count = 0;
+                int uv2CompType = ComponentUnsignedShort;
+                bool uv2Normalized = true;
+                if (hasUv2)
+                {
+                    if ((uint)prim.TexCoord1Accessor >= (uint)accessors.Length)
+                    {
+                        throw new InvalidDataException($"GLB '{sourceName}' TEXCOORD_1 accessor index {prim.TexCoord1Accessor} out of range.");
+                    }
+                    AccessorInfo uv2Acc = accessors[prim.TexCoord1Accessor];
+                    if (!string.Equals(uv2Acc.Type, "VEC2", StringComparison.Ordinal) ||
+                        (uv2Acc.ComponentType != ComponentUnsignedShort && uv2Acc.ComponentType != ComponentFloat))
+                    {
+                        throw new InvalidDataException($"GLB '{sourceName}' TEXCOORD_1 accessor must be UNSIGNED_SHORT or FLOAT VEC2.");
+                    }
+                    uv2CompType = uv2Acc.ComponentType;
+                    uv2Normalized = uv2Acc.Normalized;
+                    uv2Count = uv2Acc.Count;
+                    int elemBytes = uv2CompType == ComponentFloat ? 8 : 4;
+                    uv2View = SliceAccessorData(uv2Acc, elemByteSize: elemBytes, bufferViews, binSpan, sourceName, out uv2Stride);
+                }
+
                 byte palId = (prim.MaterialIndex >= 0 && prim.MaterialIndex < materialPalettes.Length)
                     ? materialPalettes[prim.MaterialIndex]
                     : (byte)6;
@@ -676,6 +718,7 @@ namespace RustToDust.Core
                     outPos.Capacity = Math.Max(outPos.Capacity * 2, baseV + vertCount);
                     outNorm.Capacity = outPos.Capacity;
                     outUv.Capacity = outPos.Capacity;
+                    outUv2.Capacity = outPos.Capacity;
                     outCol.Capacity = outPos.Capacity;
                 }
 
@@ -715,6 +758,27 @@ namespace RustToDust.Core
                     }
                     outNorm.Add(n);
                     outUv.Add(Vector2.Zero);
+
+                    Vector2 uv2 = Vector2.Zero;
+                    if (hasUv2 && v < uv2Count)
+                    {
+                        int uOff = v * uv2Stride;
+                        if (uv2CompType == ComponentFloat)
+                        {
+                            uv2 = new Vector2(
+                                BinaryPrimitives.ReadSingleLittleEndian(uv2View.Slice(uOff, 4)),
+                                BinaryPrimitives.ReadSingleLittleEndian(uv2View.Slice(uOff + 4, 4)));
+                        }
+                        else
+                        {
+                            ushort ux = BinaryPrimitives.ReadUInt16LittleEndian(uv2View.Slice(uOff, 2));
+                            ushort uy = BinaryPrimitives.ReadUInt16LittleEndian(uv2View.Slice(uOff + 2, 2));
+                            uv2 = uv2Normalized
+                                ? new Vector2(ux / 65535f, uy / 65535f)
+                                : new Vector2(ux, uy);
+                        }
+                    }
+                    outUv2.Add(uv2);
                     outCol.Add(vCol);
                 }
 

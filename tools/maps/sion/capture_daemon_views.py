@@ -189,6 +189,7 @@ def build_building_360_plan(
     neighbor_aabbs: list[list[float]] | None = None,
     worst_face_normal: list[float] | None = None,
     include_street_level: bool = True,
+    include_top_down: bool = True,
     out_dir: Path | None = None,
     fov_deg: float = 58.0,
     ground_y_fn: Callable[[float, float], float] | None = None,
@@ -290,6 +291,22 @@ def build_building_360_plan(
             "fov_deg": float(fov_deg),
             "out_path": out_path,
         })
+
+    if include_top_down:
+        # Directly above (cx, cz) with tiny +Z nudge so LookAt(up=+Y) keeps North (-Z) at top of frame
+        td_height = ymax + max(34.0, r_xz * 2.5 + 16.0)
+        td_pos = [round(float(cx), 3), round(float(td_height), 3), round(float(cz + 0.15), 3)]
+        td_look = [round(float(cx), 3), round(float(ymax), 3), round(float(cz), 3)]
+        pose_id = f"{target_id}_top_down_ortho"
+        out_path = str((out_dir / f"{pose_id}.png").resolve()) if out_dir is not None else f"{pose_id}.png"
+        poses.append({
+            "id": pose_id,
+            "label": "top_down_render",
+            "pos": td_pos,
+            "look_at": td_look,
+            "fov_deg": float(fov_deg),
+            "out_path": out_path,
+        })
     return poses
 
 
@@ -298,13 +315,15 @@ def build_street_corridor_plan(
     worst_xz: list[float] | tuple[float, float],
     ground_y: float = 0.0,
     eye_height_m: float = 1.65,
+    include_top_down: bool = True,
     out_dir: Path | None = None,
     fov_deg: float = 58.0,
 ) -> list[dict[str, Any]]:
     """
-    Compute 6 views for a street tile corridor / dorito site:
+    Compute 6 (or 7 with top_down_ortho) views for a street tile corridor / dorito site:
       4-direction street-level (N, E, S, W at `eye_height_m` above `ground_y`)
-      + 2 elevated overviews (oblique_low + overview_high).
+      + 2 elevated overviews (oblique_low + overview_high)
+      + optional top_down_ortho directly above `worst_xz` (North = -Z up).
     """
     tx, tz = int(tile_xy[0]), int(tile_xy[1])
     wx, wz = float(worst_xz[0]), float(worst_xz[1])
@@ -321,6 +340,8 @@ def build_street_corridor_plan(
         ("overview_oblique", [wx + 18.0, float(ground_y) + 18.0, wz + 18.0], look_ground),
         ("overview_high", [wx - 12.0, float(ground_y) + 34.0, wz - 12.0], look_ground),
     ]
+    if include_top_down:
+        specs.append(("top_down_render", [wx, float(ground_y) + 42.0, wz + 0.15], look_ground))
 
     poses: list[dict[str, Any]] = []
     for label, pos, look in specs:
@@ -352,66 +373,72 @@ def _load_rgb_array(path: Path) -> np.ndarray:
     raise RuntimeError("Neither Pillow (PIL) nor imagecodecs is available to decode PNG frames.")
 
 
+def stitch_contact_sheet_grid(
+    frame_paths: list[Path],
+    labels: list[str],
+    out_path: Path,
+    header_text: str = "",
+    cols: int = 4,
+    rows: int = 2,
+) -> Path:
+    """
+    Stitch up to `cols * rows` PNG frames into a labelled contact sheet using pure numpy +
+    `imagecodecs.png_encode` (with crisp 5x7 bitmap banners and zero Pillow dependency).
+    """
+    if not frame_paths:
+        raise ValueError("stitch_contact_sheet_grid requires at least 1 frame.")
+
+    out_path = Path(out_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    max_slots = max(1, int(cols) * int(rows))
+
+    # Load all existing frames
+    arrays = [_load_rgb_array(Path(p)) for p in frame_paths[:max_slots]]
+    ph, pw, _ = arrays[0].shape
+    banner_h = 26 if header_text else 0
+    sheet_arr = np.full((banner_h + ph * rows, pw * cols, 3), 18, dtype=np.uint8)
+
+    try:
+        from ortho_reference import draw_text_numpy
+    except ImportError:
+        draw_text_numpy = None
+
+    if header_text:
+        sheet_arr[0:banner_h, :] = (24, 28, 36)
+        if draw_text_numpy is not None:
+            draw_text_numpy(sheet_arr, 8, 9, header_text, color=(240, 244, 248), scale=1)
+
+    for idx, arr in enumerate(arrays):
+        r = idx // cols
+        c = idx % cols
+        y0 = banner_h + r * ph
+        x0 = c * pw
+        h_use = min(ph, arr.shape[0])
+        w_use = min(pw, arr.shape[1])
+        sheet_arr[y0 : y0 + h_use, x0 : x0 + w_use] = arr[:h_use, :w_use]
+        lbl = labels[idx] if idx < len(labels) else f"view_{idx}"
+        if lbl and draw_text_numpy is not None:
+            box_w = min(pw - 8, max(84, len(lbl) * 6 + 16))
+            sheet_arr[y0 + 6 : y0 + 24, x0 + 6 : x0 + 6 + box_w] = (12, 14, 18)
+            draw_text_numpy(sheet_arr, x0 + 12, y0 + 11, lbl, color=(255, 232, 140), scale=1)
+
+    if _HAS_IMAGECODECS:
+        out_path.write_bytes(imagecodecs.png_encode(np.ascontiguousarray(sheet_arr, dtype=np.uint8)))
+    elif _HAS_PIL:
+        Image.fromarray(sheet_arr, mode="RGB").save(out_path, format="PNG")
+    else:
+        raise RuntimeError("Neither imagecodecs nor Pillow is available to encode contact sheet PNG.")
+    return out_path
+
+
 def stitch_contact_sheet_3x2(
     frame_paths: list[Path],
     labels: list[str],
     out_path: Path,
     header_text: str = "",
 ) -> Path:
-    """
-    Stitch up to 6 PNG frames into a labelled 3-column x 2-row contact sheet.
-    Uses Pillow when available (with crisp label banners); falls back to pure-numpy + imagecodecs.
-    """
-    if not frame_paths:
-        raise ValueError("stitch_contact_sheet_3x2 requires at least 1 frame.")
-
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    cols, rows = 3, 2
-
-    if _HAS_PIL:
-        imgs = [Image.open(p).convert("RGB") for p in frame_paths[:6]]
-        pw, ph = imgs[0].size
-        banner_h = 26 if header_text else 0
-        sheet = Image.new("RGB", (pw * cols, ph * rows + banner_h), (18, 20, 24))
-        draw = ImageDraw.Draw(sheet)
-        font = ImageFont.load_default()
-
-        if header_text:
-            draw.rectangle([(0, 0), (pw * cols, banner_h)], fill=(24, 28, 36))
-            draw.text((8, 6), header_text, fill=(240, 244, 248), font=font)
-
-        for idx, im in enumerate(imgs):
-            if im.size != (pw, ph):
-                im = im.resize((pw, ph))
-            r = idx // cols
-            c = idx % cols
-            x0 = c * pw
-            y0 = banner_h + r * ph
-            sheet.paste(im, (x0, y0))
-            lbl = labels[idx] if idx < len(labels) else f"view_{idx}"
-            # Semi-opaque dark pill behind panel label
-            box_w = min(pw - 8, max(80, len(lbl) * 7 + 16))
-            draw.rectangle([(x0 + 6, y0 + 6), (x0 + 6 + box_w, y0 + 26)], fill=(12, 14, 18))
-            draw.text((x0 + 12, y0 + 10), lbl, fill=(255, 232, 140), font=font)
-            im.close()
-
-        sheet.save(out_path, format="PNG")
-        return out_path
-
-    # Pure-numpy + imagecodecs fallback (no Pillow in venv)
-    arrays = [_load_rgb_array(p) for p in frame_paths[:6]]
-    ph, pw, _ = arrays[0].shape
-    sheet_arr = np.full((ph * rows, pw * cols, 3), 18, dtype=np.uint8)
-    for idx, arr in enumerate(arrays):
-        r = idx // cols
-        c = idx % cols
-        y0 = r * ph
-        x0 = c * pw
-        h_use = min(ph, arr.shape[0])
-        w_use = min(pw, arr.shape[1])
-        sheet_arr[y0 : y0 + h_use, x0 : x0 + w_use] = arr[:h_use, :w_use]
-    out_path.write_bytes(imagecodecs.png_encode(sheet_arr))
-    return out_path
+    """Compatibility wrapper for 3x2 contact sheets; delegates to `stitch_contact_sheet_grid`."""
+    return stitch_contact_sheet_grid(frame_paths, labels, out_path, header_text=header_text, cols=3, rows=2)
 
 
 # ---------------------------------------------------------------------------

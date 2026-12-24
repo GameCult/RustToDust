@@ -98,6 +98,7 @@ public partial class BuildingCollapseRenderer : Node3D
     private readonly List<Vector3> _scratchPos = new(1024);
     private readonly List<Vector3> _scratchNorm = new(1024);
     private readonly List<Vector2> _scratchUv = new(1024);
+    private readonly List<Vector2> _scratchUv2 = new(1024);
     private readonly List<Color> _scratchCol = new(1024);
     private readonly List<int> _scratchIdx = new(2048);
     private readonly Dictionary<int, int> _scratchVertMap = new(1024);
@@ -642,6 +643,7 @@ public partial class BuildingCollapseRenderer : Node3D
             _reusableSurfaceArrays[(int)Mesh.ArrayType.Vertex] = posArr;
             _reusableSurfaceArrays[(int)Mesh.ArrayType.Normal] = _scratchNorm.ToArray();
             _reusableSurfaceArrays[(int)Mesh.ArrayType.TexUV] = _scratchUv.ToArray();
+            _reusableSurfaceArrays[(int)Mesh.ArrayType.TexUV2] = _scratchUv2.ToArray();
             _reusableSurfaceArrays[(int)Mesh.ArrayType.Color] = _scratchCol.ToArray();
             _reusableSurfaceArrays[(int)Mesh.ArrayType.Index] = _scratchIdx.ToArray();
             slot.RcgaMesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, _reusableSurfaceArrays);
@@ -845,6 +847,7 @@ public partial class BuildingCollapseRenderer : Node3D
         _scratchPos.Clear();
         _scratchNorm.Clear();
         _scratchUv.Clear();
+        _scratchUv2.Clear();
         _scratchCol.Clear();
         _scratchIdx.Clear();
         _scratchVertMap.Clear();
@@ -1021,6 +1024,19 @@ public partial class BuildingCollapseRenderer : Node3D
         _scratchPos.Add(new Vector3(p.X, p.Y, p.Z));
         _scratchNorm.Add(new Vector3(n.X, n.Y, n.Z));
         _scratchUv.Add(new Vector2(uv.X, uv.Y));
+        ushort packedRgb = bm.PackedRoofRgb555;
+        if (packedRgb != 0)
+        {
+            int hasOrtho = (packedRgb & 0x8000) != 0 ? 1 : 0;
+            int r5 = (packedRgb >> 10) & 0x1F;
+            int g5 = (packedRgb >> 5) & 0x1F;
+            int b5 = packedRgb & 0x1F;
+            _scratchUv2.Add(new Vector2(((r5 << 5) | g5) / 1023f, ((b5 << 1) | hasOrtho) / 63f));
+        }
+        else
+        {
+            _scratchUv2.Add(Vector2.Zero);
+        }
         _scratchCol.Add(new Color(c.X, packedG, c.Z, c.W));
         return localIdx;
     }

@@ -13,7 +13,8 @@ namespace RustToDust.Core
             Array.Empty<Vector2>(),
             Array.Empty<Vector4>(),
             Array.Empty<int>(),
-            0);
+            0,
+            Array.Empty<Vector2>());
 
         public StagedRcgaTile(
             int tx,
@@ -23,13 +24,15 @@ namespace RustToDust.Core
             Vector2[] uvs,
             Vector4[] colorsRgba,
             int[] baseIndices,
-            int buildingCount)
+            int buildingCount,
+            Vector2[]? uvs2 = null)
         {
             Tx = tx;
             Tz = tz;
             Positions = positions;
             Normals = normals;
             Uvs = uvs;
+            Uvs2 = uvs2 ?? new Vector2[positions.Length];
             ColorsRgba = colorsRgba;
             BaseIndices = baseIndices;
             BuildingCount = buildingCount;
@@ -40,6 +43,7 @@ namespace RustToDust.Core
         public Vector3[] Positions { get; }
         public Vector3[] Normals { get; }
         public Vector2[] Uvs { get; }
+        public Vector2[] Uvs2 { get; }
         public Vector4[] ColorsRgba { get; }
         public int[] BaseIndices { get; }
         public int BuildingCount { get; }
@@ -418,7 +422,27 @@ namespace RustToDust.Core
             var positions = unpacked.Positions;
             var normals = unpacked.Normals;
             var uvs = (Vector2[])unpacked.Uvs.Clone();
+            var uvs2 = new Vector2[vertCount];
             var colors = (Vector4[])unpacked.ColorsRgba.Clone();
+
+            var bldgs = catalog.Buildings;
+            for (int b = 0; b < tile.Buildings.Length; b++)
+            {
+                ref readonly var bh = ref tile.Buildings[b];
+                ushort packed = bh.BuildingId < bldgs.Count ? bldgs[bh.BuildingId].PackedRoofRgb555 : (ushort)0;
+                if (packed == 0)
+                {
+                    continue;
+                }
+                int hasOrtho = (packed & 0x8000) != 0 ? 1 : 0;
+                int r5 = (packed >> 10) & 0x1F;
+                int g5 = (packed >> 5) & 0x1F;
+                int b5 = packed & 0x1F;
+                var uv2 = new Vector2(((r5 << 5) | g5) / 1023f, ((b5 << 1) | hasOrtho) / 63f);
+                int vOff = unpacked.BldgVertOffsets[b];
+                int vCnt = unpacked.BldgVertCounts[b];
+                Array.Fill(uvs2, uv2, vOff, vCnt);
+            }
 
             ConstructiveGeometryKernel.PackTileProceduralWindowChannels(
                 catalog, tile, unpacked, baseIndices, uvs, colors);
@@ -431,7 +455,8 @@ namespace RustToDust.Core
                 tx, tz,
                 positions, normals, uvs, colors,
                 baseIndices,
-                tile.Buildings.Length);
+                tile.Buildings.Length,
+                uvs2);
         }
 
         public static void MaskKitCoveredZonesInPlace(
@@ -1141,7 +1166,6 @@ namespace RustToDust.Core
                     }
                 }
                 float slotA = Math.Clamp((int)bh.LocalSlot, 0, 255) / 255f;
-                var facadeStyle = SionKitCatalog.GetFacadeStyle(kitId);
                 float bayW = SionKitCatalog.GetBayWidthM(kitId);
                 float storyH = SionKitCatalog.GetStoryHeightM(kitId);
 
@@ -1150,6 +1174,7 @@ namespace RustToDust.Core
                 bool isCivic = bm.MicroZone == CgaMicroZone.Civic;
 
                 byte firstResolvedWallPal = SionKitCatalog.GetDefaultWallPalette(kitId);
+                var firstFacadeStyle = SionKitCatalog.GetFacadeStyle(kitId);
                 bool hasFirstWallPal = false;
                 uint bldgHash = HashU32(((uint)buildingId * 0x9E3779B9u) ^ ((uint)bm.MicroZone * 0x85EBCA6Bu));
                 uint bldgArch = bldgHash % 6u;
@@ -1172,12 +1197,14 @@ namespace RustToDust.Core
                     bool zoneIsKitCovered = (kitCoveredMask & (1UL << z)) != 0UL;
 
                     byte zoneWallPal = ResolveKitWallPalette(catalog, buildingId, (byte)z, kitId);
+                    var zMat = catalog.Zones[bm.FirstZoneIndex + z].MaterialClass;
+                    var facadeStyle = ConstructiveKitCatalog.ClassifyFacadeStyle(bm.MicroZone, zMat, zoneWallPal);
                     if (!hasFirstWallPal)
                     {
                         firstResolvedWallPal = zoneWallPal;
+                        firstFacadeStyle = facadeStyle;
                         hasFirstWallPal = true;
                     }
-
                     float zoneR = Math.Clamp(z, 0, 63) / 255f;
                     // On kit instances v_has_win is always 0, so bit 5 carries isCivic cleanly with zero schema change.
                     float wallPalG = ConstructiveKitCatalog.PackPaletteColorG(zoneWallPal, hasWindows: isCivic, facadeStyle);
@@ -1495,14 +1522,14 @@ namespace RustToDust.Core
 
                 StageRoofAccessories(
                     tile, bi, in bm, kitId, buildingId, zones, zoneCount, targetZoneMask,
-                    topStoryWallSegs, firstResolvedWallPal, isCivic, facadeStyle, shutterAwningB, slotA,
+                    topStoryWallSegs, firstResolvedWallPal, isCivic, firstFacadeStyle, shutterAwningB, slotA,
                     EmitOptionalInstance);
 
                 // Corner pilasters at exterior corner vertices (CornerQuoinNode)
                 var quoins = topo.CornerQuoins;
                 if (quoins.Length > 0)
                 {
-                    float defaultWallG = ConstructiveKitCatalog.PackPaletteColorG(firstResolvedWallPal, hasWindows: isCivic, facadeStyle);
+                    float defaultWallG = ConstructiveKitCatalog.PackPaletteColorG(firstResolvedWallPal, hasWindows: isCivic, firstFacadeStyle);
                     for (int qi = 0; qi < quoins.Length; qi++)
                     {
                         ref readonly var qn = ref quoins[qi];

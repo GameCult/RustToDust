@@ -139,6 +139,8 @@ void fragment() {
 		false,
 		cam_eval,
 		0.0,
+		vec3(0.0),
+		0,
 		albedo,
 		metal,
 		rough,
