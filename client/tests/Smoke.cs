@@ -3619,12 +3619,13 @@ public partial class Smoke : Node
             if (RenderingServer.GetRenderingDevice() is not null)
             {
                 var effects = _main.Atmosphere.WorldEnvironment.Compositor?.CompositorEffects;
-                Check(effects is not null && effects.Count >= 4
+                Check(effects is not null && effects.Count >= 5
                     && ReferenceEquals(effects[0], _main.Atmosphere.HeroCliffEffect)
-                    && ReferenceEquals(effects[1], _main.Atmosphere.GroundCoverEffect)
-                    && ReferenceEquals(effects[2], _main.Atmosphere.ContactShadowsEffect)
-                    && ReferenceEquals(effects[3], _main.Atmosphere.VolumetricEffect),
-                    "Expected AtmosphereSystem CompositorEffects ordered [HeroCliffTessCompositorEffect (PostOpaque), GroundCoverCompositorEffect (PostOpaque), ContactShadowsCompositorEffect (PostOpaque), VolumetricCompositorEffect (PostSky)]");
+                    && ReferenceEquals(effects[1], _main.Atmosphere.ClusterHiZEffect)
+                    && ReferenceEquals(effects[2], _main.Atmosphere.GroundCoverEffect)
+                    && ReferenceEquals(effects[3], _main.Atmosphere.ContactShadowsEffect)
+                    && ReferenceEquals(effects[4], _main.Atmosphere.VolumetricEffect),
+                    "Expected AtmosphereSystem CompositorEffects ordered [HeroCliffTessCompositorEffect (PostOpaque), ClusterHiZCompositorEffect (PostOpaque), GroundCoverCompositorEffect (PostOpaque), ContactShadowsCompositorEffect (PostOpaque), VolumetricCompositorEffect (PostSky)]");
             }
 
             // Cut 21a: Verify transparent glass PostAuto shelter batch and Frame-0 synchronous analytic terrain frustum culling

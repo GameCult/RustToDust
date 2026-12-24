@@ -29,6 +29,7 @@ public sealed class WorldRenderRig
     public FoliageRenderer Foliage { get; private set; } = null!;
     public WorldPropRenderer Props { get; private set; } = null!;
     public GroundCoverRenderer GroundCover { get; private set; } = null!;
+    public ClusterLodRenderer ClusterLod { get; private set; } = null!;
     public ArenaRenderer Arena { get; private set; } = null!;
     public GpuWeatherPrecipitation Precipitation { get; private set; } = null!;
     public Camera3D Camera { get; private set; } = null!;
@@ -85,6 +86,10 @@ public sealed class WorldRenderRig
         GroundCover.ApplyQualityTier((int)settings.TerrainQuality);
         worldParent.AddChild(GroundCover);
 
+        ClusterLod = new ClusterLodRenderer { Name = "ClusterLod" };
+        worldParent.AddChild(ClusterLod);
+        ClusterLod.ApplyGraphicsSettings(settings);
+
         Arena = new ArenaRenderer { Name = "Arena" };
         worldParent.AddChild(Arena);
         Arena.ApplyGraphicsSettings(settings);
@@ -111,6 +116,7 @@ public sealed class WorldRenderRig
             Far = ClientCameraRigMath.FarPlane
         };
         worldParent.AddChild(Camera);
+        ClusterLod.Bind(Camera, WorldViewport, Atmosphere.ClusterHiZEffect);
 
         IsMounted = true;
     }
@@ -126,6 +132,7 @@ public sealed class WorldRenderRig
         Foliage?.ApplyGraphicsSettings(settings);
         Props?.ApplyGraphicsSettings(settings);
         GroundCover?.ApplyQualityTier((int)settings.TerrainQuality);
+        ClusterLod?.ApplyGraphicsSettings(settings);
         Arena?.ApplyGraphicsSettings(settings);
         Precipitation?.ApplyGraphicsSettings(settings);
     }
@@ -139,6 +146,7 @@ public sealed class WorldRenderRig
     public void ResetTemporalHistory()
     {
         Atmosphere?.VolumetricEffect?.ResetCloudHistory();
+        ClusterLod?.ResetTemporalHistory();
     }
 
     public void BindSession(IClientArenaSession session, float elapsedSeconds, bool inLobby, bool flushTilesSync)
@@ -332,8 +340,20 @@ public sealed class WorldRenderRig
 
         if (sionMap is null)
         {
+            ClusterLod?.SetActive(false);
             hcFx.SetActive(false);
             Terrain?.SetHeroCliffActive(false);
+            return;
+        }
+
+        Viewport? effectiveViewport = viewport ?? WorldViewport;
+        string clodPath = Path.Combine(sionMap.DirectoryPath, "valere_tourbillon_cliffs.clod");
+        bool clusterCliffActive = ClusterLod is not null
+            && ClusterLod.TryMountClodFile(clodPath, Terrain, Atmosphere, elapsedSeconds);
+        if (clusterCliffActive)
+        {
+            hcFx.SetActive(false);
+            Terrain.SetHeroCliffActive(clusterCliffActive || hcFx.CanRenderThisFrame(effectiveViewport));
             return;
         }
 
@@ -385,7 +405,6 @@ public sealed class WorldRenderRig
             snap.MapSizeMeters = Terrain.MapSizeMeters;
         });
 
-        Viewport? effectiveViewport = viewport ?? WorldViewport;
-        Terrain.SetHeroCliffActive(hcFx.CanRenderThisFrame(effectiveViewport));
+        Terrain.SetHeroCliffActive(clusterCliffActive || hcFx.CanRenderThisFrame(effectiveViewport));
     }
 }
