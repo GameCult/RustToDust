@@ -6414,7 +6414,7 @@ def build_cga_building(
                         t_sp = sp_try[0]
                         if len(t_sp) == 0:
                             continue
-                        # Reject minimum_rotated_rectangle fallbacks that expand outside plinth_fp
+                        # Reject fallbacks that expand outside plinth_fp or pave over interior courtyard holes
                         if (
                             float(t_sp[:, :, 0].min()) < px0_b - 0.04
                             or float(t_sp[:, :, 0].max()) > px1_b + 0.04
@@ -6422,6 +6422,25 @@ def build_cga_building(
                             or float(t_sp[:, :, 2].max()) > pz1_b + 0.04
                         ):
                             continue
+                        top_y_sp = float(t_sp[:, :, 1].max())
+                        top_mask_sp = np.all(t_sp[:, :, 1] >= top_y_sp - 1e-3, axis=1)
+                        if np.any(top_mask_sp):
+                            tt = t_sp[top_mask_sp]
+                            e1x = tt[:, 1, 0] - tt[:, 0, 0]
+                            e1z = tt[:, 1, 2] - tt[:, 0, 2]
+                            e2x = tt[:, 2, 0] - tt[:, 0, 0]
+                            e2z = tt[:, 2, 2] - tt[:, 0, 2]
+                            top_area_sp = float(0.5 * np.sum(np.abs(e1x * e2z - e1z * e2x)))
+                            if top_area_sp > float(cand_s.area) * 1.02 + 0.5:
+                                continue
+                            if len(plinth_fp.interiors) > 0:
+                                sp_tris_2d = [
+                                    Polygon([(float(tr[0, 0]), float(tr[0, 2])), (float(tr[1, 0]), float(tr[1, 2])), (float(tr[2, 0]), float(tr[2, 2]))])
+                                    for tr in tt
+                                ]
+                                sp_poly_2d = unary_union([tp for tp in sp_tris_2d if tp.is_valid and tp.area > 1e-4])
+                                if not plinth_fp.buffer(0.15).contains(sp_poly_2d):
+                                    continue
                         if _parts_pass_watertight_grids(t_sp):
                             sp = sp_try
                             break

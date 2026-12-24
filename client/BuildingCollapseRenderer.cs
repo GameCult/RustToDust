@@ -872,7 +872,7 @@ public partial class BuildingCollapseRenderer : Node3D
         var unpacked = tile.GetOrBuildUnpackedRenderTile();
         ref readonly var bh = ref tile.Buildings[bi];
         var zones = catalog.GetZonesForBuilding(bm.BuildingId);
-        ulong kitCoveredMask = SionTileMeshStaging.GetKitCoveredZoneMask(catalog, bm.BuildingId);
+        var coveredSegments = SionTileMeshStaging.ComputeKitCoveredSegments(catalog, tile, replacedBids);
 
         int bldgVBase = unpacked.BldgVertOffsets[bi];
         int cursor = unpacked.BldgIdxOffsets[bi];
@@ -882,43 +882,39 @@ public partial class BuildingCollapseRenderer : Node3D
             int iCnt = tile.Slices[bh.FirstZoneSliceIndex + z].RenderIndexCount;
             if (iCnt >= 3 && (clusterZoneMask & (1UL << z)) != 0UL)
             {
-                bool zoneIsKitCovered = (kitCoveredMask & (1UL << z)) != 0UL;
                 SionCityCatalog.FortressWallZoneData? zData = null;
-                bool hasZoneSegMap = zoneIsKitCovered &&
+                bool hasZoneSegMap = coveredSegments.Count > 0 &&
                     catalog.TryGetConstructiveZoneData(bm.BuildingId, z, out zData) &&
                     zData is not null &&
                     zData.Segments.Length > 0 &&
                     zData.RenderTriSegIndex.Length == iCnt / 3;
 
-                if (!zoneIsKitCovered || hasZoneSegMap)
+                CgaMaterialClass zoneMat = z < zones.Length ? zones[z].MaterialClass : CgaMaterialClass.Masonry;
+                int triCount = iCnt / 3;
+                for (int t = 0; t < triCount; t++)
                 {
-                    CgaMaterialClass zoneMat = z < zones.Length ? zones[z].MaterialClass : CgaMaterialClass.Masonry;
-                    int triCount = iCnt / 3;
-                    for (int t = 0; t < triCount; t++)
+                    if (hasZoneSegMap)
                     {
-                        if (hasZoneSegMap)
-                        {
-                            int sIdx = zData!.RenderTriSegIndex[t];
-                            if ((uint)sIdx < (uint)zData.Segments.Length &&
-                                SionTileMeshStaging.IsKitWindowedSegment(in zData.Segments[sIdx]))
-                            {
-                                continue;
-                            }
-                        }
-
-                        int triBase = cursor + t * 3;
-                        int g0 = bldgVBase + unpacked.CwBldgRelativeIndices[triBase];
-                        int g1 = bldgVBase + unpacked.CwBldgRelativeIndices[triBase + 1];
-                        int g2 = bldgVBase + unpacked.CwBldgRelativeIndices[triBase + 2];
-                        if (g0 == g1 || g1 == g2 || g0 == g2)
+                        int sIdx = zData!.RenderTriSegIndex[t];
+                        if ((uint)sIdx < (uint)zData.Segments.Length &&
+                            coveredSegments.Contains(SionTileMeshStaging.PackCoveredSegmentKey(bm.BuildingId, (byte)z, (ushort)sIdx)))
                         {
                             continue;
                         }
-
-                        _scratchIdx.Add(AddOrGetMappedVertex(g0, in bm, zoneMat, unpacked));
-                        _scratchIdx.Add(AddOrGetMappedVertex(g1, in bm, zoneMat, unpacked));
-                        _scratchIdx.Add(AddOrGetMappedVertex(g2, in bm, zoneMat, unpacked));
                     }
+
+                    int triBase = cursor + t * 3;
+                    int g0 = bldgVBase + unpacked.CwBldgRelativeIndices[triBase];
+                    int g1 = bldgVBase + unpacked.CwBldgRelativeIndices[triBase + 1];
+                    int g2 = bldgVBase + unpacked.CwBldgRelativeIndices[triBase + 2];
+                    if (g0 == g1 || g1 == g2 || g0 == g2)
+                    {
+                        continue;
+                    }
+
+                    _scratchIdx.Add(AddOrGetMappedVertex(g0, in bm, zoneMat, unpacked));
+                    _scratchIdx.Add(AddOrGetMappedVertex(g1, in bm, zoneMat, unpacked));
+                    _scratchIdx.Add(AddOrGetMappedVertex(g2, in bm, zoneMat, unpacked));
                 }
             }
             cursor += iCnt;

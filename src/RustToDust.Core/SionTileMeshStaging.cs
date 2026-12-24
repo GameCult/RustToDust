@@ -441,7 +441,7 @@ namespace RustToDust.Core
             int[] baseIndices) =>
             MaskKitCoveredZonesInPlace(catalog, tile, unpacked, baseIndices, replacedBids: null);
 
-        private static ulong PackCoveredSegmentKey(ushort buildingId, byte zoneIndex, ushort segIndex) =>
+        public static ulong PackCoveredSegmentKey(ushort buildingId, byte zoneIndex, ushort segIndex) =>
             ((ulong)buildingId << 24) | ((ulong)zoneIndex << 16) | segIndex;
 
         /// <summary>
