@@ -605,11 +605,29 @@ namespace RustToDust.Core
             }
         }
 
+        public static bool IsSphereInFrustum(Vector3 center, float radius, ReadOnlySpan<Vector4> frustumPlanes)
+        {
+            for (int i = 0; i < frustumPlanes.Length; i++)
+            {
+                Vector4 p = frustumPlanes[i];
+                if (p.X * center.X + p.Y * center.Y + p.Z * center.Z + p.W < -radius)
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+
         /// <summary>
         /// Selects a zero-hole, non-overlapping cluster cut where every emitted cluster resides in a
         /// resident page (<paramref name="isPageResident"/>). When a desired refinement group has any
         /// non-resident child page, its resident parent clusters stay selected and the missing child
-        /// page IDs are appended (deduplicated) to <paramref name="outMissingPages"/>.
+        /// page IDs are appended (deduplicated, sorted nearest-to-camera first) to <paramref name="outMissingPages"/>.
+        /// When <paramref name="frustumPlanes"/> is non-empty (typically 6 planes), DAG refinement is
+        /// restricted to frustum-visible groups so off-screen geometry never consumes page cache slots.
+        /// When <paramref name="outRequiredPrefixPages"/> is provided, every resident page in the active
+        /// cut or its prefix-resident ancestor chain is appended (deduplicated) so callers can protect
+        /// required ancestor pages from LRU eviction.
         /// </summary>
         public void SelectResidentCut(
             Vector3 camPos,
@@ -618,7 +636,10 @@ namespace RustToDust.Core
             Func<ushort, bool> isPageResident,
             List<int> outClusters,
             List<ushort> outMissingPages,
-            float nearPlaneM = 0.05f)
+            float nearPlaneM = 0.05f,
+            ReadOnlySpan<Vector4> frustumPlanes = default,
+            List<ushort>? outRequiredPrefixPages = null,
+            float maxRefineDistM = float.PositiveInfinity)
         {
             if (isPageResident is null) throw new ArgumentNullException(nameof(isPageResident));
             if (outClusters is null) throw new ArgumentNullException(nameof(outClusters));
@@ -626,77 +647,149 @@ namespace RustToDust.Core
 
             outClusters.Clear();
             outMissingPages.Clear();
+            outRequiredPrefixPages?.Clear();
 
-            bool[] active = new bool[_clusters.Length];
-            for (int i = 0; i < _clusters.Length; i++)
+            bool useFrustum = frustumPlanes.Length > 0;
+            bool useMaxDist = float.IsFinite(maxRefineDistM);
+            bool[] active = ArrayPool<bool>.Shared.Rent(_clusters.Length);
+            bool[] missingMarked = ArrayPool<bool>.Shared.Rent(_pages.Length);
+            float[] missingMinDistSq = ArrayPool<float>.Shared.Rent(_pages.Length);
+            bool[]? prefixMarked = outRequiredPrefixPages is not null ? ArrayPool<bool>.Shared.Rent(_pages.Length) : null;
+            try
             {
-                if (_clusters[i].IsRoot)
+                Array.Clear(active, 0, _clusters.Length);
+                Array.Clear(missingMarked, 0, _pages.Length);
+                Array.Fill(missingMinDistSq, float.PositiveInfinity, 0, _pages.Length);
+                if (prefixMarked is not null)
                 {
-                    active[i] = true;
+                    Array.Clear(prefixMarked, 0, _pages.Length);
                 }
-            }
 
-            bool[] missingMarked = new bool[_pages.Length];
-
-            for (int gi = 0; gi < _groupsTopDown.Length; gi++)
-            {
-                ref readonly var g = ref _groupsTopDown[gi];
-
-                bool allParentsActive = true;
-                for (int pi = 0; pi < g.Parents.Length; pi++)
+                for (int i = 0; i < _clusters.Length; i++)
                 {
-                    if (!active[g.Parents[pi]])
+                    if (_clusters[i].IsRoot)
                     {
-                        allParentsActive = false;
-                        break;
-                    }
-                }
-                if (!allParentsActive)
-                {
-                    continue;
-                }
-
-                float projErr = ProjectSphereErrorPx(g.SphereCenter, g.SphereRadius, g.Error, camPos, pxPerMeterAtUnitDist, nearPlaneM);
-                if (projErr <= maxScreenErrorPx)
-                {
-                    continue;
-                }
-
-                bool allChildrenResident = true;
-                for (int ci = 0; ci < g.Children.Length; ci++)
-                {
-                    ushort pid = _clusters[g.Children[ci]].PageId;
-                    if (!isPageResident(pid))
-                    {
-                        allChildrenResident = false;
-                        if (!missingMarked[pid])
+                        active[i] = true;
+                        if (prefixMarked is not null)
                         {
-                            missingMarked[pid] = true;
-                            outMissingPages.Add(pid);
+                            ushort rPid = _clusters[i].PageId;
+                            if (!prefixMarked[rPid])
+                            {
+                                prefixMarked[rPid] = true;
+                                outRequiredPrefixPages!.Add(rPid);
+                            }
                         }
                     }
                 }
 
-                if (!allChildrenResident)
+                for (int gi = 0; gi < _groupsTopDown.Length; gi++)
                 {
-                    continue;
+                    ref readonly var g = ref _groupsTopDown[gi];
+
+                    bool allParentsActive = true;
+                    for (int pi = 0; pi < g.Parents.Length; pi++)
+                    {
+                        if (!active[g.Parents[pi]])
+                        {
+                            allParentsActive = false;
+                            break;
+                        }
+                    }
+                    if (!allParentsActive)
+                    {
+                        continue;
+                    }
+
+                    if (useFrustum && !IsSphereInFrustum(g.SphereCenter, g.SphereRadius, frustumPlanes))
+                    {
+                        continue;
+                    }
+
+                    Vector3 dVec = g.SphereCenter - camPos;
+                    float gDist = MathF.Max(0f, dVec.Length() - g.SphereRadius);
+                    if (useMaxDist && gDist > maxRefineDistM)
+                    {
+                        continue;
+                    }
+
+                    float projErr = ProjectSphereErrorPx(g.SphereCenter, g.SphereRadius, g.Error, camPos, pxPerMeterAtUnitDist, nearPlaneM);
+                    if (projErr <= maxScreenErrorPx)
+                    {
+                        continue;
+                    }
+
+                    float gDistSq = gDist * gDist;
+
+                    bool allChildrenResident = true;
+                    for (int ci = 0; ci < g.Children.Length; ci++)
+                    {
+                        ushort pid = _clusters[g.Children[ci]].PageId;
+                        if (!isPageResident(pid))
+                        {
+                            allChildrenResident = false;
+                            if (gDistSq < missingMinDistSq[pid])
+                            {
+                                missingMinDistSq[pid] = gDistSq;
+                            }
+                            if (!missingMarked[pid])
+                            {
+                                missingMarked[pid] = true;
+                                outMissingPages.Add(pid);
+                            }
+                        }
+                    }
+
+                    if (!allChildrenResident)
+                    {
+                        continue;
+                    }
+
+                    for (int pi = 0; pi < g.Parents.Length; pi++)
+                    {
+                        active[g.Parents[pi]] = false;
+                    }
+                    for (int ci = 0; ci < g.Children.Length; ci++)
+                    {
+                        int cIdx = g.Children[ci];
+                        active[cIdx] = true;
+                        if (prefixMarked is not null)
+                        {
+                            ushort cPid = _clusters[cIdx].PageId;
+                            if (!prefixMarked[cPid])
+                            {
+                                prefixMarked[cPid] = true;
+                                outRequiredPrefixPages!.Add(cPid);
+                            }
+                        }
+                    }
                 }
 
-                for (int pi = 0; pi < g.Parents.Length; pi++)
+                // Sort missing pages nearest-to-camera first so foreground LOD 0 pages always win under tight cache budgets
+                if (outMissingPages.Count > 1)
                 {
-                    active[g.Parents[pi]] = false;
+                    outMissingPages.Sort((a, b) =>
+                    {
+                        int cmp = missingMinDistSq[a].CompareTo(missingMinDistSq[b]);
+                        return cmp != 0 ? cmp : a.CompareTo(b);
+                    });
                 }
-                for (int ci = 0; ci < g.Children.Length; ci++)
+
+                for (int i = 0; i < _clusters.Length; i++)
                 {
-                    active[g.Children[ci]] = true;
+                    if (active[i])
+                    {
+                        outClusters.Add(i);
+                    }
                 }
             }
-
-            for (int i = 0; i < active.Length; i++)
+            finally
             {
-                if (active[i])
+                ArrayPool<bool>.Shared.Return(active);
+                ArrayPool<bool>.Shared.Return(missingMarked);
+                ArrayPool<float>.Shared.Return(missingMinDistSq);
+                if (prefixMarked is not null)
                 {
-                    outClusters.Add(i);
+                    ArrayPool<bool>.Shared.Return(prefixMarked);
                 }
             }
         }

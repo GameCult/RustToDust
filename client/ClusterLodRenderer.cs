@@ -276,7 +276,11 @@ public sealed partial class ClusterLodRenderer : Node3D
         {
             return;
         }
-        if (!TryComputeCameraCutParams(out System.Numerics.Vector3 camPos, out float pxPerM, out float nearM))
+        if (!TryComputeCameraCutParams(
+            out System.Numerics.Vector3 camPos,
+            out float pxPerM,
+            out float nearM,
+            out System.Numerics.Vector4[] frustumPlanes))
         {
             return;
         }
@@ -285,7 +289,7 @@ public sealed partial class ClusterLodRenderer : Node3D
         {
             if (_rdInitialized && !_rdFailed && _rd is not null && _pageCache.IsAnyStreamMounted)
             {
-                _pageCache.FlushAllStreamsForCameraSync(_rd, camPos, pxPerM, nearM, budgetPx);
+                _pageCache.FlushAllStreamsForCameraSync(_rd, camPos, pxPerM, nearM, budgetPx, frustumPlanes);
             }
         }));
         RenderingServer.ForceSync();
@@ -703,11 +707,16 @@ public sealed partial class ClusterLodRenderer : Node3D
         RenderingServer.CallOnRenderThread(Callable.From(() => RenderThreadUploadStreamAsset(stream, asset, clusterBytes, clusterCount)));
     }
 
-    private bool TryComputeCameraCutParams(out System.Numerics.Vector3 camPos, out float pxPerM, out float nearM)
+    private bool TryComputeCameraCutParams(
+        out System.Numerics.Vector3 camPos,
+        out float pxPerM,
+        out float nearM,
+        out System.Numerics.Vector4[] frustumPlanes)
     {
         camPos = default;
         pxPerM = 720f;
         nearM = 0.05f;
+        frustumPlanes = Array.Empty<System.Numerics.Vector4>();
         if (_camera is null || !GodotObject.IsInstanceValid(_camera) || !_camera.IsInsideTree())
         {
             return false;
@@ -726,9 +735,26 @@ public sealed partial class ClusterLodRenderer : Node3D
         }
         Vector3 gp = _camera.GlobalPosition;
         camPos = new System.Numerics.Vector3(gp.X, gp.Y, gp.Z);
+        float aspect = (float)vpSize.X / vpSize.Y;
+        float fovDeg = _camera.Fov;
         nearM = MathF.Max(0.01f, _camera.Near);
-        float tanHalfFov = MathF.Tan(Mathf.DegToRad(_camera.Fov) * 0.5f);
+        float farM = MathF.Max(nearM + 1f, _camera.Far);
+        float tanHalfFov = MathF.Tan(Mathf.DegToRad(fovDeg) * 0.5f);
         pxPerM = (vpSize.Y * 0.5f) / MathF.Max(1e-4f, tanHalfFov);
+
+        Projection rawProj = Projection.CreatePerspective(fovDeg, aspect, nearM, farM, flipFov: false);
+        Projection revProj = ClusterHiZCompositorEffect.BuildVulkanReverseZProj(rawProj);
+        Projection viewProj = revProj * new Projection(_camera.GlobalTransform.AffineInverse());
+        ExtractFrustumPlanes(viewProj, out Vector4 f0, out Vector4 f1, out Vector4 f2, out Vector4 f3, out Vector4 f4, out Vector4 f5);
+        frustumPlanes = new System.Numerics.Vector4[]
+        {
+            new(f0.X, f0.Y, f0.Z, f0.W),
+            new(f1.X, f1.Y, f1.Z, f1.W),
+            new(f2.X, f2.Y, f2.Z, f2.W),
+            new(f3.X, f3.Y, f3.Z, f3.W),
+            new(f4.X, f4.Y, f4.Z, f4.W),
+            new(f5.X, f5.Y, f5.Z, f5.W)
+        };
         return true;
     }
 
@@ -799,16 +825,40 @@ public sealed partial class ClusterLodRenderer : Node3D
             {
                 return;
             }
+
+            // Phase 0 (all active streams): perform ALL page uploads & cross-stream LRU evictions
+            // and flush dirty residency SSBOs ONCE before ANY stream dispatches Phase 1 compute culling.
             if (SynchronousStreaming)
             {
+                ReadOnlySpan<System.Numerics.Vector4> syncFrustum = stackalloc System.Numerics.Vector4[6]
+                {
+                    new(frameParams.Frustum0.X, frameParams.Frustum0.Y, frameParams.Frustum0.Z, frameParams.Frustum0.W),
+                    new(frameParams.Frustum1.X, frameParams.Frustum1.Y, frameParams.Frustum1.Z, frameParams.Frustum1.W),
+                    new(frameParams.Frustum2.X, frameParams.Frustum2.Y, frameParams.Frustum2.Z, frameParams.Frustum2.W),
+                    new(frameParams.Frustum3.X, frameParams.Frustum3.Y, frameParams.Frustum3.Z, frameParams.Frustum3.W),
+                    new(frameParams.Frustum4.X, frameParams.Frustum4.Y, frameParams.Frustum4.Z, frameParams.Frustum4.W),
+                    new(frameParams.Frustum5.X, frameParams.Frustum5.Y, frameParams.Frustum5.Z, frameParams.Frustum5.W)
+                };
                 _pageCache.FlushAllStreamsForCameraSync(
                     _rd,
                     new System.Numerics.Vector3(frameParams.CamPos.X, frameParams.CamPos.Y, frameParams.CamPos.Z),
                     frameParams.PxPerMeterAtUnitDist,
                     frameParams.NearM,
-                    frameParams.MainErrorBudgetPx);
+                    frameParams.MainErrorBudgetPx,
+                    syncFrustum);
             }
             _pageCache.AdvanceFrame();
+            if (activeCliffs)
+            {
+                _pageCache.DrainPendingUploadsForStream(_rd, (int)ClusterStreamId.ValereCliffs);
+            }
+            if (activeRcga)
+            {
+                _pageCache.DrainPendingUploadsForStream(_rd, (int)ClusterStreamId.CityRcga);
+            }
+            _pageCache.FlushAllDirtyResidency(_rd);
+
+            // Phase 1 (all active streams): GPU frustum + resident DAG cut + shadow cull
             if (activeCliffs)
             {
                 RenderThreadDispatchPhase1(_streams[(int)ClusterStreamId.ValereCliffs], frameParams);
@@ -991,7 +1041,7 @@ public sealed partial class ClusterLodRenderer : Node3D
             return;
         }
 
-        _pageCache.BeginFrameStream(_rd, streamId, out Rid feedbackSsboRd, out int ringIdx, out bool feedbackEnabled);
+        _pageCache.AcquireFeedbackSlot(_rd, streamId, out Rid feedbackSsboRd, out int ringIdx, out bool feedbackEnabled);
         if (!feedbackSsboRd.IsValid)
         {
             return;

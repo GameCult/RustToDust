@@ -86,7 +86,9 @@ public sealed class ClusterPageCache
     private readonly object _stateLock = new();
     private readonly byte[] _stagingUploadBuf = new byte[PageByteSize];
     private readonly List<ushort> _tmpMissingPages = new(64);
+    private readonly List<ushort> _tmpRequiredPrefixPages = new(512);
     private readonly List<int> _tmpCutClusters = new(1024);
+    private readonly List<(StreamState Stream, List<ushort> Missing)> _tmpSyncMissing = new(4);
     private readonly Dictionary<int, StreamState> _streams = new(4);
 
     private Rid _pageAtlasTexRd;
@@ -477,22 +479,13 @@ public sealed class ClusterPageCache
     }
 
     /// <summary>
-    /// Drains completed background-decompressed pages for <paramref name="streamId"/> into free or
-    /// grace-aged LRU slots (capped at <see cref="MaxUploadsPerFrame"/>), updates residency SSBOs for
-    /// any stream touched (including evicted peers), and selects a free feedback ring slot for Phase 1.
+    /// Phase 0 (per-stream upload drain): drains completed background-decompressed pages for
+    /// <paramref name="streamId"/> into free or grace-aged LRU slots (capped at <see cref="MaxUploadsPerFrame"/>).
+    /// Must be called for ALL active streams BEFORE <see cref="FlushAllDirtyResidency"/> and before
+    /// ANY stream dispatches Phase 1 compute culling, preventing cross-stream eviction-after-cull hazards.
     /// </summary>
-    public void BeginFrameStream(
-        RenderingDevice rd,
-        int streamId,
-        out Rid feedbackSsboRd,
-        out int ringIdx,
-        out bool feedbackEnabled)
+    public void DrainPendingUploadsForStream(RenderingDevice rd, int streamId)
     {
-        feedbackSsboRd = new Rid();
-        ringIdx = 0;
-        feedbackEnabled = false;
-        uint feedbackByteSize = 0u;
-
         lock (_stateLock)
         {
             if (_disposed || !_pageAtlasTexRd.IsValid
@@ -561,11 +554,50 @@ public sealed class ClusterPageCache
                     break;
                 }
             }
+        }
+    }
 
-            // Flush this stream and any peer stream whose page was evicted from the shared atlas
+    /// <summary>
+    /// Phase 0 barrier: uploads dirty residency SSBOs (<c>PageResidentSsboRd</c> + <c>GroupResidentSsboRd</c>)
+    /// ONCE across all streams touched by Phase 0 uploads or cross-stream evictions.
+    /// </summary>
+    public void FlushAllDirtyResidency(RenderingDevice rd)
+    {
+        lock (_stateLock)
+        {
+            if (_disposed || !_pageAtlasTexRd.IsValid)
+            {
+                return;
+            }
             FlushAllDirtyResidencyLocked(rd);
+        }
+    }
 
-            // 3. Pick a feedback ring slot not currently in flight
+    /// <summary>
+    /// Phase 1 helper: selects a free feedback ring slot for <paramref name="streamId"/> and clears it.
+    /// </summary>
+    public void AcquireFeedbackSlot(
+        RenderingDevice rd,
+        int streamId,
+        out Rid feedbackSsboRd,
+        out int ringIdx,
+        out bool feedbackEnabled)
+    {
+        feedbackSsboRd = new Rid();
+        ringIdx = 0;
+        feedbackEnabled = false;
+        uint feedbackByteSize = 0u;
+
+        lock (_stateLock)
+        {
+            if (_disposed || !_pageAtlasTexRd.IsValid
+                || !_streams.TryGetValue(streamId, out StreamState? stream)
+                || stream.Asset is null
+                || !stream.PageResidentSsboRd.IsValid)
+            {
+                return;
+            }
+
             int preferred = (int)(_frameIndex & 1UL);
             int alternate = 1 - preferred;
             if (!stream.FeedbackInFlight[preferred])
@@ -635,15 +667,19 @@ public sealed class ClusterPageCache
     }
 
     /// <summary>
-    /// Synchronously resolves and uploads all pages needed by the current camera cut across all
-    /// mounted streams on the render thread (used by <c>RendererDaemonHost</c> and deterministic captures).
+    /// Synchronously resolves and uploads all frustum-visible pages needed by the current camera cut
+    /// across all mounted streams on the render thread (used by <c>RendererDaemonHost</c> and
+    /// deterministic captures). Advances <c>_frameIndex</c> per refinement pass and stamps ONLY
+    /// active frustum-visible prefix-chain pages across all streams so out-of-frustum / previous-pose
+    /// pages are immediately evictable and foreground LOD 0 pages converge without starvation.
     /// </summary>
     public void FlushAllStreamsForCameraSync(
         RenderingDevice rd,
         System.Numerics.Vector3 camPos,
         float pxPerMeterAtUnitDist,
         float nearPlaneM,
-        float maxScreenErrorPx)
+        float maxScreenErrorPx,
+        ReadOnlySpan<System.Numerics.Vector4> frustumPlanes = default)
     {
         lock (_stateLock)
         {
@@ -652,60 +688,89 @@ public sealed class ClusterPageCache
                 return;
             }
 
-            _frameIndex++;
-            const int maxIterations = 16;
+            // Progressive distance-ring refinement (foreground -> midground -> horizon):
+            // guarantees foreground buildings/cliffs within 160m converge to 100% LOD 0
+            // with their full prefix-resident ancestor chain BEFORE distant horizon pages
+            // consume remaining dynamic atlas slots.
+            ReadOnlySpan<float> distanceRings = stackalloc float[] { 160f, 450f, float.PositiveInfinity };
+            const int maxIterationsPerRing = 12;
 
-            foreach (StreamState stream in _streams.Values)
+            for (int ring = 0; ring < distanceRings.Length; ring++)
             {
-                if (stream.Asset is null || !stream.PageResidentSsboRd.IsValid)
+                float maxDistM = distanceRings[ring];
+                for (int iter = 0; iter < maxIterationsPerRing; iter++)
                 {
-                    continue;
-                }
+                    _frameIndex++;
+                    _tmpSyncMissing.Clear();
+                    int totalMissing = 0;
 
-                for (int iter = 0; iter < maxIterations; iter++)
-                {
-                    stream.Asset.SelectResidentCut(
-                        camPos,
-                        pxPerMeterAtUnitDist,
-                        maxScreenErrorPx,
-                        pid => pid < stream.PageResident.Length && stream.PageResident[pid],
-                        _tmpCutClusters,
-                        _tmpMissingPages,
-                        nearPlaneM);
-
-                    // Touch LRU for currently selected cut pages
-                    for (int i = 0; i < _tmpCutClusters.Count; i++)
+                    // Pass A: evaluate frustum-culled resident cuts across ALL mounted streams and protect
+                    // ONLY pages belonging to active frustum-visible cuts & their prefix-resident chains.
+                    foreach (StreamState stream in _streams.Values)
                     {
-                        ushort pid = stream.Asset.GetCluster(_tmpCutClusters[i]).PageId;
-                        uint slot = stream.PageToSlot[pid];
-                        if (slot != NonResidentSlot)
-                        {
-                            _slots[slot].LastUsedFrame = _frameIndex;
-                        }
-                    }
-
-                    if (_tmpMissingPages.Count == 0)
-                    {
-                        break;
-                    }
-
-                    bool uploadedInPass = false;
-                    for (int i = 0; i < _tmpMissingPages.Count; i++)
-                    {
-                        ushort pid = _tmpMissingPages[i];
-                        if (stream.PageResident[pid])
+                        if (stream.Asset is null || !stream.PageResidentSsboRd.IsValid)
                         {
                             continue;
                         }
 
-                        if (!TryAllocateSlotLocked(allowForceEvict: true, out int slot))
+                        var streamMissing = new List<ushort>(64);
+                        stream.Asset.SelectResidentCut(
+                            camPos,
+                            pxPerMeterAtUnitDist,
+                            maxScreenErrorPx,
+                            pid => pid < stream.PageResident.Length && stream.PageResident[pid],
+                            _tmpCutClusters,
+                            streamMissing,
+                            nearPlaneM,
+                            frustumPlanes,
+                            _tmpRequiredPrefixPages,
+                            maxDistM);
+
+                        for (int i = 0; i < _tmpRequiredPrefixPages.Count; i++)
                         {
-                            break;
+                            ushort pid = _tmpRequiredPrefixPages[i];
+                            uint slot = stream.PageToSlot[pid];
+                            if (slot != NonResidentSlot)
+                            {
+                                _slots[slot].LastUsedFrame = _frameIndex;
+                            }
                         }
 
-                        byte[] pageBytes = stream.Asset.ReadPage(pid);
-                        InstallPageInSlotLocked(rd, stream, slot, pid, pageBytes);
-                        uploadedInPass = true;
+                        if (streamMissing.Count > 0)
+                        {
+                            _tmpSyncMissing.Add((stream, streamMissing));
+                            totalMissing += streamMissing.Count;
+                        }
+                    }
+
+                    if (totalMissing == 0)
+                    {
+                        break;
+                    }
+
+                    // Pass B: upload missing pages (already sorted nearest-to-camera first) into free or
+                    // non-active (LastUsedFrame < _frameIndex) slots.
+                    bool uploadedInPass = false;
+                    for (int s = 0; s < _tmpSyncMissing.Count; s++)
+                    {
+                        (StreamState stream, List<ushort> missing) = _tmpSyncMissing[s];
+                        for (int i = 0; i < missing.Count; i++)
+                        {
+                            ushort pid = missing[i];
+                            if (stream.PageResident[pid])
+                            {
+                                continue;
+                            }
+
+                            if (!TryAllocateSlotLocked(allowForceEvict: true, out int slot))
+                            {
+                                break;
+                            }
+
+                            byte[] pageBytes = stream.Asset!.ReadPage(pid);
+                            InstallPageInSlotLocked(rd, stream, slot, pid, pageBytes);
+                            uploadedInPass = true;
+                        }
                     }
 
                     if (!uploadedInPass)

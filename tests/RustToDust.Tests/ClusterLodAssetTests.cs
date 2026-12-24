@@ -1453,5 +1453,204 @@ namespace RustToDust.Tests
                 Assert.Equal(kv.Value, actual);
             }
         }
+
+        [Fact]
+        public void FrustumCulledSelectResidentCut_ConvergesForegroundCityRcgaTo100PercentLod0WithinSharedAtlasBudget()
+        {
+            string repoRoot = FindRepoRoot();
+            string sionDir = Path.Combine(repoRoot, "assets", "maps", "sion");
+            var cliffs = ClusterLodAsset.Open(Path.Combine(sionDir, "valere_tourbillon_cliffs.clod"));
+            var city = ClusterLodAsset.Open(Path.Combine(sionDir, "city_rcga.clod"));
+
+            const int maxAtlasSlots = 1024;
+            int pinnedCount = cliffs.PinnedPageCount + city.PinnedPageCount;
+            Assert.True(pinnedCount < maxAtlasSlots);
+
+            // Simulate the shared 1,024-slot LRU cache (Stream 0 = cliffs, Stream 1 = city)
+            var slotStream = new int[maxAtlasSlots];
+            var slotPage = new ushort[maxAtlasSlots];
+            var slotOccupied = new bool[maxAtlasSlots];
+            var slotPinned = new bool[maxAtlasSlots];
+            var slotLastUsed = new ulong[maxAtlasSlots];
+
+            var streams = new[] { cliffs, city };
+            var pageResident = new[] { new bool[cliffs.PageCount], new bool[city.PageCount] };
+            var pageToSlot = new[] { new int[cliffs.PageCount], new int[city.PageCount] };
+            Array.Fill(pageToSlot[0], -1);
+            Array.Fill(pageToSlot[1], -1);
+
+            int nextSlot = 0;
+            for (int si = 0; si < streams.Length; si++)
+            {
+                for (int p = 0; p < streams[si].PinnedPageCount; p++)
+                {
+                    slotStream[nextSlot] = si;
+                    slotPage[nextSlot] = (ushort)p;
+                    slotOccupied[nextSlot] = true;
+                    slotPinned[nextSlot] = true;
+                    pageResident[si][p] = true;
+                    pageToSlot[si][p] = nextSlot;
+                    nextSlot++;
+                }
+            }
+
+            static Vector4[] BuildFrustumPlanes(Vector3 camPos, Vector3 lookAt, float fovDeg, float aspect, float nearM, float farM)
+            {
+                Vector3 fwd = Vector3.Normalize(lookAt - camPos);
+                Vector3 right = Vector3.Normalize(Vector3.Cross(fwd, Vector3.UnitY));
+                Vector3 up = Vector3.Normalize(Vector3.Cross(right, fwd));
+
+                float halfV = MathF.Tan(fovDeg * 0.5f * MathF.PI / 180f);
+                float halfH = halfV * aspect;
+
+                static Vector4 MakePlane(Vector3 n, Vector3 pt)
+                {
+                    n = Vector3.Normalize(n);
+                    return new Vector4(n, -Vector3.Dot(n, pt));
+                }
+
+                // Inward-facing planes: dot(n, x) + d >= 0 inside frustum
+                Vector3 nearCenter = camPos + fwd * nearM;
+                Vector3 farCenter = camPos + fwd * farM;
+                return new[]
+                {
+                    MakePlane(fwd, nearCenter),                                 // Near
+                    MakePlane(-fwd, farCenter),                                 // Far
+                    MakePlane(Vector3.Cross(up, fwd + right * halfH), camPos),  // Right
+                    MakePlane(Vector3.Cross(fwd - right * halfH, up), camPos),  // Left
+                    MakePlane(Vector3.Cross(fwd + up * halfV, right), camPos),  // Top
+                    MakePlane(Vector3.Cross(right, fwd - up * halfV), camPos),  // Bottom
+                };
+            }
+
+            ulong frameIndex = 0;
+            float fovDeg = 65f;
+            float pxPerM = (720f * 0.5f) / MathF.Tan(fovDeg * 0.5f * MathF.PI / 180f);
+
+            (string Name, Vector3 CamPos, Vector3 LookAt)[] poses =
+            {
+                ("oldtown_overview", new Vector3(-210f, 82f, -165f), new Vector3(-273f, 55f, -243f)),
+                ("gare_cff", new Vector3(-152f, 42f, 440f), new Vector3(-240f, 12f, 524f)),
+            };
+
+            var cutClusters = new List<int>(4096);
+            var prefixPages = new List<ushort>(1024);
+
+            foreach (var pose in poses)
+            {
+                Vector4[] frustum = BuildFrustumPlanes(pose.CamPos, pose.LookAt, fovDeg, 1280f / 720f, 0.05f, 4000f);
+
+                float[] distanceRings = { 160f, 450f, float.PositiveInfinity };
+                foreach (float maxDistM in distanceRings)
+                {
+                    for (int iter = 0; iter < 12; iter++)
+                    {
+                        frameIndex++;
+                        var missingByStream = new List<ushort>[streams.Length];
+                        int totalMissing = 0;
+
+                        for (int si = 0; si < streams.Length; si++)
+                        {
+                            missingByStream[si] = new List<ushort>(128);
+                            bool[] res = pageResident[si];
+                            streams[si].SelectResidentCut(
+                                pose.CamPos, pxPerM, 1.0f,
+                                pid => res[pid],
+                                cutClusters, missingByStream[si],
+                                nearPlaneM: 0.05f, frustumPlanes: frustum, outRequiredPrefixPages: prefixPages, maxRefineDistM: maxDistM);
+
+                            for (int i = 0; i < prefixPages.Count; i++)
+                            {
+                                int s = pageToSlot[si][prefixPages[i]];
+                                if (s >= 0) slotLastUsed[s] = frameIndex;
+                            }
+                            totalMissing += missingByStream[si].Count;
+                        }
+
+                        if (totalMissing == 0) break;
+
+                        bool uploaded = false;
+                        for (int si = 0; si < streams.Length; si++)
+                        {
+                            foreach (ushort pid in missingByStream[si])
+                            {
+                                if (pageResident[si][pid]) continue;
+
+                                int targetSlot = -1;
+                                for (int s = 0; s < maxAtlasSlots; s++)
+                                {
+                                    if (!slotOccupied[s]) { targetSlot = s; break; }
+                                }
+                                if (targetSlot < 0)
+                                {
+                                    ulong bestFrame = ulong.MaxValue;
+                                    for (int s = 0; s < maxAtlasSlots; s++)
+                                    {
+                                        if (slotPinned[s] || slotLastUsed[s] >= frameIndex) continue;
+                                        if (slotLastUsed[s] < bestFrame)
+                                        {
+                                            bestFrame = slotLastUsed[s];
+                                            targetSlot = s;
+                                        }
+                                    }
+                                }
+                                if (targetSlot < 0) break;
+
+                                if (slotOccupied[targetSlot])
+                                {
+                                    int evS = slotStream[targetSlot];
+                                    ushort evP = slotPage[targetSlot];
+                                    pageResident[evS][evP] = false;
+                                    pageToSlot[evS][evP] = -1;
+                                }
+
+                                slotStream[targetSlot] = si;
+                                slotPage[targetSlot] = pid;
+                                slotOccupied[targetSlot] = true;
+                                slotPinned[targetSlot] = false;
+                                slotLastUsed[targetSlot] = frameIndex;
+                                pageResident[si][pid] = true;
+                                pageToSlot[si][pid] = targetSlot;
+                                uploaded = true;
+                            }
+                        }
+
+                        if (!uploaded) break;
+                    }
+                }
+
+                // Verify EVERY frustum-visible foreground city_rcga cluster within 120m reached LOD 0!
+                var finalMissing = new List<ushort>();
+                city.SelectResidentCut(
+                    pose.CamPos, pxPerM, 1.0f,
+                    pid => pageResident[1][pid],
+                    cutClusters, finalMissing,
+                    nearPlaneM: 0.05f, frustumPlanes: frustum);
+
+                int fgTotal = 0;
+                int fgLod0 = 0;
+                for (int i = 0; i < cutClusters.Count; i++)
+                {
+                    ref readonly var c = ref city.GetCluster(cutClusters[i]);
+                    if (!ClusterLodAsset.IsSphereInFrustum(c.SphereCenter, c.SphereRadius, frustum))
+                    {
+                        continue;
+                    }
+                    float dist = Vector3.Distance(pose.CamPos, c.SphereCenter) - c.SphereRadius;
+                    if (dist <= 120f)
+                    {
+                        fgTotal++;
+                        if (c.LodLevel == 0) fgLod0++;
+                    }
+                }
+
+                Assert.True(fgTotal > 0, $"Expected foreground city_rcga clusters within 120m for {pose.Name}.");
+                int resCliffs = 0, resCity = 0;
+                for (int p = 0; p < pageResident[0].Length; p++) if (pageResident[0][p]) resCliffs++;
+                for (int p = 0; p < pageResident[1].Length; p++) if (pageResident[1][p]) resCity++;
+                Assert.True(fgTotal == fgLod0,
+                    $"{pose.Name}: fgLod0={fgLod0}/{fgTotal}, resCliffs={resCliffs}/{cliffs.PageCount}, resCity={resCity}/{city.PageCount}, finalMissing={finalMissing.Count}");
+            }
+        }
     }
 }
