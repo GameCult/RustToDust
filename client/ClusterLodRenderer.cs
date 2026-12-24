@@ -1480,7 +1480,7 @@ public sealed partial class ClusterLodRenderer : Node3D
         _rd.ComputeListDispatch(cl, Math.Max(1u, treeGroups), 1u, 1u);
         _rd.ComputeListAddBarrier(cl);
 
-        // Stage A Mode 2: clamp NearWorkCount <= 4096 and write StageBDispatchCmd.x
+        // Stage A Mode 2: clamp NearWorkCount <= 8_192 and write StageBDispatchCmd.x
         _rd.ComputeListSetPushConstant(cl, _mode2PushBytes, (uint)_mode2PushBytes.Length);
         _rd.ComputeListDispatch(cl, 1u, 1u, 1u);
         _rd.ComputeListAddBarrier(cl);
@@ -1492,7 +1492,7 @@ public sealed partial class ClusterLodRenderer : Node3D
         _rd.ComputeListDispatchIndirect(cl, _foliageStageBDispatchCmdRd, 0u);
         _rd.ComputeListAddBarrier(cl);
 
-        // Stage B Mode 2: clamp MainCmd[1] <= 131_072 and ShadowCmd[1] <= 65_536
+        // Stage B Mode 2: clamp MainCmd[1] <= 196_608 and ShadowCmd[1] <= 65_536
         _rd.ComputeListSetPushConstant(cl, _mode2PushBytes, (uint)_mode2PushBytes.Length);
         _rd.ComputeListDispatch(cl, 1u, 1u, 1u);
         _rd.ComputeListEnd();

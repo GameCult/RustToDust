@@ -638,6 +638,9 @@ def main() -> None:
             if is_blocked_xz(wx, wz, pad=not is_mon, pad_m=3.6 if not is_mon else 0.0):
                 pruned_base += 1
                 continue
+            if sample_safe_max_local(water_grid, wx, wz) >= 0.22:
+                pruned_base += 1
+                continue
             if not is_mon:
                 gy = sample_bilinear(hm, wx, wz)
                 rock = sample_safe_max_local(rock_grid, wx, wz)

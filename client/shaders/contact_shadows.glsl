@@ -61,7 +61,7 @@ void main() {
         return;
     }
 
-    float distFade = 1.0 - smoothstep(maxDistM * 0.6667, maxDistM, linearZ);
+    float distFade = 1.0 - smoothstep(maxDistM * 0.70, maxDistM, linearZ);
     if (distFade <= 0.005) {
         return;
     }
@@ -81,14 +81,14 @@ void main() {
     float pxPerMeter = length((uvTest - fullUv) * vec2(fullRes)) / eps;
     float targetPx = 36.0 * (float(fullRes.y) / 720.0);
     float minRayM = max(0.16, u_frame.params0.x * 0.32);
-    float maxRayM = clamp(linearZ * 0.09, 0.35, 14.0);
+    float maxRayM = clamp(linearZ * 0.09, 0.35, 65.0);
     float rayLen = clamp(targetPx / max(pxPerMeter, 1e-3), minRayM, maxRayM);
 
     float strength = clamp(u_frame.params0.z, 0.0, 1.0);
 
     float ign = clamp(interleavedGradientNoise(vec2(px)), 0.01, 0.99);
     float bias = max(0.012, linearZ * 0.0022);
-    float maxThick = clamp(linearZ * 0.045, 0.18, 6.0);
+    float maxThick = clamp(linearZ * 0.045, 0.18, 28.0);
 
     float occlusion = 0.0;
     const int STEPS = 20;
@@ -138,7 +138,10 @@ void main() {
     // Protect bright HDR emissives and avoid crushing already-dark shadow pockets
     float hdrProtect = 1.0 - smoothstep(1.8, 4.5, lum);
     float darkProtect = smoothstep(0.01, 0.07, lum);
-    float atten = 1.0 - occlusion * strength * distFade * hdrProtect * (0.45 + 0.55 * darkProtect);
+    float shadowAmount = occlusion * strength * distFade * hdrProtect * (0.45 + 0.55 * darkProtect);
+    float farT = smoothstep(220.0, 420.0, linearZ);
+    vec3 shadowTint = mix(vec3(1.0), vec3(0.86, 0.92, 1.04), farT);
+    vec3 atten = max(vec3(0.0), (1.0 - shadowAmount) * mix(vec3(1.0), shadowTint, shadowAmount));
     scene.rgb *= atten;
     imageStore(u_colorImg, px, scene);
 }

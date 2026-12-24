@@ -31,7 +31,7 @@ layout(set = 0, binding = 0, std140) uniform FoliageCullUbo {
     vec4 frustumPlanes[6];
     vec4 camPosAndNear;    // xyz = camPos, w = nearPlaneM
     vec4 lodParams;        // x = pxPerMeterAtUnitDist, y = mainErrorBudgetPx, z = shadowErrorBudgetPx, w = shadowMaxDistM
-    uvec4 counts;          // x = treeCount, y = maxMainInstances, z = maxShadowInstances, w = maxNearTrees (4096)
+    uvec4 counts;          // x = treeCount, y = maxMainInstances (196_608), z = maxShadowInstances (65_536), w = maxNearTrees (8_192)
     uvec4 stageBParams;    // x = maxArchetypeChunks, y = pageCount, z = groupCount, w = archetypeCount
 } u_cull;
 

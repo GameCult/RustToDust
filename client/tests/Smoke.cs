@@ -3312,15 +3312,13 @@ public partial class Smoke : Node
         Check(_main.WorldCity.ActiveLod1TileCount > 0, $"Expected > 0 RCGA building tiles near Sion spawn, got {_main.WorldCity.ActiveLod1TileCount}");
         Check(_main.WorldCity.ActiveKitTileCount > 0, $"Expected > 0 Brokkr brickmap kit tiles in Sion valley, got {_main.WorldCity.ActiveKitTileCount}");
         Check(_main.Foliage.Visible && _main.Foliage.IsBuilt, "Expected FoliageRenderer visible and built on Sion");
-        Check(_main.Foliage.VerifyAllLodsHaveVertexColor(out string foliageColorErr),
-            $"Expected all 17 Sion tree archetypes LOD0/1/2 to preserve COLOR flex gradient: {foliageColorErr}");
+        Check(_main.Foliage.VerifyToppleMeshesHaveVertexColor(out string foliageColorErr),
+            $"Expected all 21 Sion tree archetypes ToppleMesh (Intact_LOD1) to preserve COLOR flex gradient: {foliageColorErr}");
         Check(_main.Foliage.TotalTreeCount > 0 && _main.Foliage.TotalTreeCount <= SionTreeCatalog.MaxTrees,
             $"Expected Sion tree count in (0..{SionTreeCatalog.MaxTrees}], got {_main.Foliage.TotalTreeCount}");
-        int visibleTrees = _main.Foliage.VisibleLod0Count + _main.Foliage.VisibleLod1Count +
-                           _main.Foliage.VisibleLod2Count + _main.Foliage.VisibleImpostorCount;
         bool clodFoliageActive = _main.RenderRig?.ClusterLod?.IsStreamActive(ClusterStreamId.Foliage) ?? false;
-        Check(visibleTrees > 0 || clodFoliageActive,
-            $"Expected > 0 visible Sion trees or active .clod Foliage stream, got visibleTrees={visibleTrees}, clodFoliageActive={clodFoliageActive}");
+        Check(clodFoliageActive,
+            $"Expected active .clod Foliage stream on Sion, got clodFoliageActive={clodFoliageActive}");
         Check(_main.Foliage.TryGetToppleVisual((byte)SionTreeSpecies.PinusSylvestris, 2, out var copseToppleMesh, out _, out _, out float copseCanonH, out int copseVar) &&
               copseVar == 2 && copseCanonH >= 10f && copseToppleMesh.GetSurfaceCount() >= 2,
             "Expected FoliageRenderer.TryGetToppleVisual to expose multi-surface Variant=2 copse Intact_LOD1 mesh");
@@ -3734,7 +3732,7 @@ public partial class Smoke : Node
         await VerifyCut24a1AsyncStreamingAndGlbParityAsync(sionState);
         await VerifyCut24a2DestructionBudgetAndShelterFilterAsync(sionState);
 
-        GD.Print($"SMOKE INFO: Sion verified (terrainTiles={_main.Terrain.BakedTileCount}, gpuScarSlots={_main.Terrain.ActiveGpuScarSlots}, streetTiles={_main.Streets.ActiveTileCount}/{_main.Streets.StreetTileCount}, props={_main.Props.VisiblePropCount}/{_main.Props.TotalPropCount}, bldgTiles={_main.WorldCity.BuildingTileCount}, rcga={_main.WorldCity.ActiveLod1TileCount}, kit={_main.WorldCity.ActiveKitTileCount}, cityRebuilds={_main.WorldCity.TileRebuilds}, trees={_main.Foliage.TotalTreeCount}, visTrees={visibleTrees}, archetypes={_main.Foliage.ArchetypeCount}, disp={disp:F2}m, tint=({inBoundsTint.R:F2},{inBoundsTint.G:F2},{inBoundsTint.B:F2}))");
+        GD.Print($"SMOKE INFO: Sion verified (terrainTiles={_main.Terrain.BakedTileCount}, gpuScarSlots={_main.Terrain.ActiveGpuScarSlots}, streetTiles={_main.Streets.ActiveTileCount}/{_main.Streets.StreetTileCount}, props={_main.Props.VisiblePropCount}/{_main.Props.TotalPropCount}, bldgTiles={_main.WorldCity.BuildingTileCount}, rcga={_main.WorldCity.ActiveLod1TileCount}, kit={_main.WorldCity.ActiveKitTileCount}, cityRebuilds={_main.WorldCity.TileRebuilds}, trees={_main.Foliage.TotalTreeCount}, clodFoliage={clodFoliageActive}, stumps={_main.Foliage.VisibleStumpCount}, archetypes={_main.Foliage.ArchetypeCount}, disp={disp:F2}m, tint=({inBoundsTint.R:F2},{inBoundsTint.G:F2},{inBoundsTint.B:F2}))");
     }
 
     private async Task VerifyCut24a1AsyncStreamingAndGlbParityAsync(MatchState sionState)

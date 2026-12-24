@@ -221,7 +221,7 @@ public partial class AtmosphereSystem : Node
                 RayLengthMeters = 0.50f,
                 BaseMaxThicknessMeters = 0.28f,
                 Strength = 0.58f,
-                MaxDistanceMeters = 360f
+                MaxDistanceMeters = 3200f
             };
             _compositor = new Compositor
             {

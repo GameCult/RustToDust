@@ -11,9 +11,10 @@ using RustToDust.Core;
 namespace RustToDust.Client;
 
 /// <summary>
-/// GPU-instanced MultiMesh + 6x6 octahedral impostor renderer for real Sion trees
+/// Snapped-stump MultiMesh renderer and topple-visual mesh/material provider for Sion trees
 /// baked via vendored cosmo_tree_gen (MIT) with hierarchical COLOR.rgba wind weights
 /// bound to global <c>rtd_flow_field</c>.
+/// Standing and charred Sion trees are owned exclusively by <see cref="ClusterLodRenderer"/>.
 /// </summary>
 public partial class FoliageRenderer : Node3D
 {
@@ -24,10 +25,6 @@ public partial class FoliageRenderer : Node3D
 
     private TerrainQuality _terrainQuality = TerrainQuality.High;
     private WorldLodBudget _lodBudget = GraphicsSettings.GetWorldLodBudget(TerrainQuality.High);
-    private float Lod0MaxDistanceM => _lodBudget.TreeLod0M;
-    private float Lod1MaxDistanceM => _lodBudget.TreeLod1M;
-    private float Lod2MaxDistanceM => _lodBudget.TreeLod2M;
-    private float ImpostorMaxDistanceM => _lodBudget.TreeImpostorM;
     private float StumpMaxDistanceM => _lodBudget.TreeLod2M;
 
     private sealed class TreeArchetype
@@ -36,26 +33,13 @@ public partial class FoliageRenderer : Node3D
         public int Variant;
         public string Slug = string.Empty;
         public float CanonicalHeightM;
-        public float ImpostorScale;
-        public float ImpostorOffsetY;
-        public int ImpostorFrames = 6;
-        public ArrayMesh Lod0 = null!;
-        public ArrayMesh Lod1 = null!;
-        public ArrayMesh Lod2 = null!;
+        public ArrayMesh ToppleMesh = null!;
         public ArrayMesh SnappedStump = null!;
-        public ArrayMesh CharredSkeleton = null!;
-        public QuadMesh ImpostorQuad = null!;
         public ShaderMaterial BarkMaterial = null!;
         public ShaderMaterial LeafMaterial = null!;
-        public ShaderMaterial ImpostorMaterial = null!;
         public Color LeafTint;
 
-        public BucketState BucketLod0 = null!;
-        public BucketState? BucketLod1;
-        public BucketState? BucketLod2;
-        public BucketState? BucketImpostor;
         public BucketState? BucketStump;
-        public BucketState? BucketCharred;
         public int CanonicalArchIdx;
     }
 
@@ -70,21 +54,19 @@ public partial class FoliageRenderer : Node3D
     private struct PrecomputedTree
     {
         public int ArchetypeIdx;
-        public Transform3D WorldXform;
         public Transform3D WorldXformCanon;
         public Vector3 Position;
         public Color CustomDataBase; // (0, phase, height, 1)
     }
 
     private readonly List<TreeArchetype> _archetypes = new(21);
-    private readonly List<ShaderMaterial> _windMaterials = new(63);
+    private readonly List<ShaderMaterial> _windMaterials = new(42);
     private Vector3 _lastWindDir = new(0.85f, 0.04f, -0.52f);
     private float _lastWindSpeed = 1.6f;
     private readonly int[,] _archetypeLookup = new int[10, 3];
     private readonly Dictionary<string, Texture2D> _textureCache = new(StringComparer.OrdinalIgnoreCase);
     private Shader _leavesShader = null!;
     private Shader _barkShader = null!;
-    private Shader _impostorShader = null!;
 
     private SionTreeCatalog? _boundCatalog;
     private SionTreeDestructionState? _boundDestruction;
@@ -96,49 +78,7 @@ public partial class FoliageRenderer : Node3D
     private bool _lastCamConeActive;
     private bool _assetsLoaded;
     private bool _assetsLoadAttempted;
-    private bool _standingOwnedByClod;
-
-    public bool StandingOwnedByClod => _standingOwnedByClod;
-
-    public void SetStandingOwnedByClod(bool owned)
-    {
-        if (_standingOwnedByClod == owned)
-        {
-            return;
-        }
-        _standingOwnedByClod = owned;
-        if (owned)
-        {
-            for (int a = 0; a < _archetypes.Count; a++)
-            {
-                var arch = _archetypes[a];
-                ClearBucketImmediate(arch.BucketLod0);
-                if (arch.BucketLod1 is not null) ClearBucketImmediate(arch.BucketLod1);
-                if (arch.BucketLod2 is not null) ClearBucketImmediate(arch.BucketLod2);
-                if (arch.BucketImpostor is not null) ClearBucketImmediate(arch.BucketImpostor);
-                if (arch.BucketCharred is not null) ClearBucketImmediate(arch.BucketCharred);
-            }
-            VisibleLod0Count = 0;
-            VisibleLod1Count = 0;
-            VisibleLod2Count = 0;
-            VisibleImpostorCount = 0;
-            VisibleCharredCount = 0;
-        }
-        Invalidate();
-    }
-
-    private static void ClearBucketImmediate(BucketState bucket)
-    {
-        bucket.Indices.Clear();
-        if (bucket.MultiMesh is not null)
-        {
-            MultiMeshBufferHelper.Commit16(bucket.MultiMesh, ref bucket.StagingBuffer, 0);
-        }
-        if (bucket.Instance is not null)
-        {
-            bucket.Instance.Visible = false;
-        }
-    }
+    private bool _lookupInitialized;
 
     private static float GetBacklightStrength(TerrainQuality quality) => quality switch
     {
@@ -167,27 +107,13 @@ public partial class FoliageRenderer : Node3D
         _terrainQuality = settings.TerrainQuality;
         _lodBudget = GraphicsSettings.GetWorldLodBudget(settings.TerrainQuality);
         float backlightStrength = GetBacklightStrength(_terrainQuality);
-        var lod0Shadow = _lodBudget.TreeLod0Shadow
-            ? GeometryInstance3D.ShadowCastingSetting.On
-            : GeometryInstance3D.ShadowCastingSetting.Off;
-        var charredShadow = _lodBudget.TreeCharredShadow
-            ? GeometryInstance3D.ShadowCastingSetting.On
-            : GeometryInstance3D.ShadowCastingSetting.Off;
         for (int i = 0; i < _archetypes.Count; i++)
         {
             var arch = _archetypes[i];
             arch.LeafMaterial.SetShaderParameter("backlight_strength", backlightStrength);
-            arch.ImpostorMaterial?.SetShaderParameter("backlight_strength", backlightStrength);
-            arch.BucketLod0.Instance.CastShadow = lod0Shadow;
-            arch.BucketLod0.Instance.VisibilityRangeEnd = Lod0MaxDistanceM + 8f;
-            if (arch.BucketLod1 is not null) arch.BucketLod1.Instance.VisibilityRangeEnd = Lod1MaxDistanceM + 10f;
-            if (arch.BucketLod2 is not null) arch.BucketLod2.Instance.VisibilityRangeEnd = Lod2MaxDistanceM + 12f;
-            if (arch.BucketImpostor is not null) arch.BucketImpostor.Instance.VisibilityRangeEnd = ImpostorMaxDistanceM + 20f;
-            if (arch.BucketStump is not null) arch.BucketStump.Instance.VisibilityRangeEnd = StumpMaxDistanceM + 10f;
-            if (arch.BucketCharred is not null)
+            if (arch.BucketStump is not null)
             {
-                arch.BucketCharred.Instance.CastShadow = charredShadow;
-                arch.BucketCharred.Instance.VisibilityRangeEnd = Lod2MaxDistanceM + 12f;
+                arch.BucketStump.Instance.VisibilityRangeEnd = StumpMaxDistanceM + 10f;
             }
         }
         Invalidate();
@@ -196,12 +122,7 @@ public partial class FoliageRenderer : Node3D
     public bool IsBuilt => _assetsLoaded && _boundCatalog is not null;
     public int ArchetypeCount => _archetypes.Count;
     public int TotalTreeCount => _boundCatalog?.Count ?? 0;
-    public int VisibleLod0Count { get; private set; }
-    public int VisibleLod1Count { get; private set; }
-    public int VisibleLod2Count { get; private set; }
-    public int VisibleImpostorCount { get; private set; }
     public int VisibleStumpCount { get; private set; }
-    public int VisibleCharredCount { get; private set; }
 
     public override void _Ready()
     {
@@ -223,8 +144,6 @@ public partial class FoliageRenderer : Node3D
             }
         }
     }
-
-    private bool _lookupInitialized;
 
     public bool TryGetToppleVisual(
         byte species,
@@ -264,7 +183,7 @@ public partial class FoliageRenderer : Node3D
         }
 
         var arch = _archetypes[archIdx];
-        mesh = arch.Lod1;
+        mesh = arch.ToppleMesh;
         barkMaterial = arch.BarkMaterial;
         leafMaterial = arch.LeafMaterial;
         canonicalHeightM = arch.CanonicalHeightM;
@@ -303,7 +222,6 @@ public partial class FoliageRenderer : Node3D
         out string slug,
         out Color leafTint,
         out float leafAlbedoGain,
-        out float impostorAlbedoGain,
         out bool hasBarkNormal)
     {
         if ((uint)archetypeIndex >= (uint)_archetypes.Count)
@@ -311,7 +229,6 @@ public partial class FoliageRenderer : Node3D
             slug = string.Empty;
             leafTint = Colors.Black;
             leafAlbedoGain = 0f;
-            impostorAlbedoGain = 0f;
             hasBarkNormal = false;
             return false;
         }
@@ -319,48 +236,43 @@ public partial class FoliageRenderer : Node3D
         slug = arch.Slug;
         leafTint = arch.LeafTint;
         leafAlbedoGain = arch.LeafMaterial.GetShaderParameter("leaf_albedo_gain").AsSingle();
-        impostorAlbedoGain = arch.ImpostorMaterial.GetShaderParameter("albedo_gain").AsSingle();
         hasBarkNormal = arch.BarkMaterial.GetShaderParameter("normal_texture").AsGodotObject() is Texture2D;
         return true;
     }
 
-    public bool VerifyAllLodsHaveVertexColor(out string error)
+    public bool VerifyToppleMeshesHaveVertexColor(out string error)
     {
         foreach (var arch in _archetypes)
         {
-            ArrayMesh[] lods = { arch.Lod0, arch.Lod1, arch.Lod2 };
-            for (int l = 0; l < lods.Length; l++)
+            var mesh = arch.ToppleMesh;
+            if (mesh is null || mesh.GetSurfaceCount() == 0)
             {
-                var mesh = lods[l];
-                if (mesh is null || mesh.GetSurfaceCount() == 0)
+                error = $"{arch.Slug} ToppleMesh (Intact_LOD1) missing mesh surfaces";
+                return false;
+            }
+            for (int s = 0; s < mesh.GetSurfaceCount(); s++)
+            {
+                var arr = mesh.SurfaceGetArrays(s);
+                if (arr.Count <= (int)Mesh.ArrayType.Color ||
+                    arr[(int)Mesh.ArrayType.Color].VariantType != Variant.Type.PackedColorArray)
                 {
-                    error = $"{arch.Slug} LOD{l} missing mesh surfaces";
+                    error = $"{arch.Slug} ToppleMesh surface {s} missing ARRAY_COLOR";
                     return false;
                 }
-                for (int s = 0; s < mesh.GetSurfaceCount(); s++)
+                var colors = arr[(int)Mesh.ArrayType.Color].AsColorArray();
+                bool hasFlexGrad = false;
+                for (int k = 0; k < colors.Length; k++)
                 {
-                    var arr = mesh.SurfaceGetArrays(s);
-                    if (arr.Count <= (int)Mesh.ArrayType.Color ||
-                        arr[(int)Mesh.ArrayType.Color].VariantType != Variant.Type.PackedColorArray)
+                    if (colors[k].G > 0.05f)
                     {
-                        error = $"{arch.Slug} LOD{l} surface {s} missing ARRAY_COLOR";
-                        return false;
+                        hasFlexGrad = true;
+                        break;
                     }
-                    var colors = arr[(int)Mesh.ArrayType.Color].AsColorArray();
-                    bool hasFlexGrad = false;
-                    for (int k = 0; k < colors.Length; k++)
-                    {
-                        if (colors[k].G > 0.05f)
-                        {
-                            hasFlexGrad = true;
-                            break;
-                        }
-                    }
-                    if (!hasFlexGrad)
-                    {
-                        error = $"{arch.Slug} LOD{l} surface {s} has zero wind flex gradient in COLOR.G";
-                        return false;
-                    }
+                }
+                if (!hasFlexGrad)
+                {
+                    error = $"{arch.Slug} ToppleMesh surface {s} has zero wind flex gradient in COLOR.G";
+                    return false;
                 }
             }
         }
@@ -433,21 +345,18 @@ public partial class FoliageRenderer : Node3D
         }
         if (!cameraDirty && !destructionRefChanged && curVer != _lastRenderVersion && destruction is not null)
         {
-            if (!destruction.HasRecentChangeWithin(_lastRenderVersion, camPos.X, camPos.Z, ImpostorMaxDistanceM))
+            if (!destruction.HasRecentChangeWithin(_lastRenderVersion, camPos.X, camPos.Z, StumpMaxDistanceM))
             {
                 _lastRenderVersion = curVer;
                 return;
             }
-            if (!destruction.HasRecentChangeWithin(_lastRenderVersion, camPos.X, camPos.Z, Lod0MaxDistanceM))
+            long nowTicks = Stopwatch.GetTimestamp();
+            if (_lastVersionOnlyRebuildTicks != 0 &&
+                (nowTicks - _lastVersionOnlyRebuildTicks) < (long)(Stopwatch.Frequency * 0.05))
             {
-                long nowTicks = Stopwatch.GetTimestamp();
-                if (_lastVersionOnlyRebuildTicks != 0 &&
-                    (nowTicks - _lastVersionOnlyRebuildTicks) < (long)(Stopwatch.Frequency * 0.10))
-                {
-                    return;
-                }
-                _lastVersionOnlyRebuildTicks = nowTicks;
+                return;
             }
+            _lastVersionOnlyRebuildTicks = nowTicks;
         }
 
         _lastCamPos = camPos;
@@ -458,7 +367,7 @@ public partial class FoliageRenderer : Node3D
         }
         _boundDestruction = destruction;
         _lastRenderVersion = curVer;
-        RebuildBuckets(destruction, camPos, useCamCone ? camFwdXz : null);
+        RebuildStumpBuckets(destruction, camPos, useCamCone ? camFwdXz : null);
     }
 
     private void EnsureAssetsLoaded(string sionDir)
@@ -482,25 +391,20 @@ public partial class FoliageRenderer : Node3D
             ?? throw new InvalidOperationException("Missing res://tree_leaves.gdshader");
         _barkShader = GD.Load<Shader>("res://tree_bark.gdshader")
             ?? throw new InvalidOperationException("Missing res://tree_bark.gdshader");
-        _impostorShader = GD.Load<Shader>("res://tree_impostor.gdshader")
-            ?? throw new InvalidOperationException("Missing res://tree_impostor.gdshader");
 
         using var stream = File.OpenRead(catalogPath);
         using var doc = JsonDocument.Parse(stream);
         var arr = doc.RootElement.GetProperty("archetypes");
 
-        // Pre-read unique bark/leaf/impostor PNG bytes in parallel before main-thread decode/upload.
+        // Pre-read unique bark/leaf PNG bytes in parallel before main-thread decode/upload.
         var pngPathsToRead = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var item in arr.EnumerateArray())
         {
-            int sp = item.GetProperty("speciesId").GetInt32();
             string leafR = item.GetProperty("leafTexture").GetString() ?? "";
             string barkR = item.GetProperty("barkTexture").GetString() ?? "";
             string barkNrmR = item.TryGetProperty("barkNormalTexture", out var bnp)
                 ? (bnp.GetString() ?? "textures/bark_furrow_normal.png")
                 : "textures/bark_furrow_normal.png";
-            string impAlbR = item.GetProperty("impostorAlbedo").GetString() ?? "";
-            string impNrmR = item.GetProperty("impostorNormal").GetString() ?? "";
 
             static void AddIfExists(HashSet<string> set, string path)
             {
@@ -513,26 +417,6 @@ public partial class FoliageRenderer : Node3D
             AddIfExists(pngPathsToRead, Path.Combine(treesDir, barkR));
             AddIfExists(pngPathsToRead, Path.Combine(treesDir, leafR));
             AddIfExists(pngPathsToRead, Path.Combine(treesDir, barkNrmR));
-            string impAlbP = Path.Combine(treesDir, impAlbR);
-            string impNrmP = Path.Combine(treesDir, impNrmR);
-            if (File.Exists(impAlbP) && File.Exists(impNrmP))
-            {
-                pngPathsToRead.Add(impAlbP);
-                pngPathsToRead.Add(impNrmP);
-            }
-            else
-            {
-                string v0Prefix = sp switch
-                {
-                    0 => "pinus_sylvestris_v0",
-                    1 => "quercus_pubescens_v0",
-                    2 => "populus_nigra_v0",
-                    5 => "picea_abies_v0",
-                    _ => "pinus_sylvestris_v0",
-                };
-                AddIfExists(pngPathsToRead, Path.Combine(treesDir, v0Prefix + "_impostor_albedo.png"));
-                AddIfExists(pngPathsToRead, Path.Combine(treesDir, v0Prefix + "_impostor_normal.png"));
-            }
         }
 
         var preReadPngBytes = new ConcurrentDictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
@@ -555,12 +439,7 @@ public partial class FoliageRenderer : Node3D
             string barkNrmRel = item.TryGetProperty("barkNormalTexture", out var bnProp)
                 ? (bnProp.GetString() ?? "textures/bark_furrow_normal.png")
                 : "textures/bark_furrow_normal.png";
-            string impAlbRel = item.GetProperty("impostorAlbedo").GetString() ?? "";
-            string impNrmRel = item.GetProperty("impostorNormal").GetString() ?? "";
             float canonH = item.GetProperty("canonicalHeightM").GetSingle();
-            float impScale = item.GetProperty("impostorScale").GetSingle();
-            float impOffsetY = item.GetProperty("impostorOffsetY").GetSingle();
-            int impFrames = item.GetProperty("impostorFrames").GetInt32();
             Color barkTint = ReadColor3(item.GetProperty("barkTint"));
             Color leafTint = ReadColor3(item.GetProperty("leafTint"));
 
@@ -617,52 +496,8 @@ public partial class FoliageRenderer : Node3D
             leafMat.SetShaderParameter("ambient_wind_speed", _lastWindSpeed);
             _windMaterials.Add(leafMat);
 
-            ApplyTreeMaterials(meshes.Value.Lod0, barkMat, leafMat);
-            ApplyTreeMaterials(meshes.Value.Lod1, barkMat, leafMat);
-            ApplyTreeMaterials(meshes.Value.Lod2, barkMat, leafMat);
+            ApplyTreeMaterials(meshes.Value.ToppleMesh, barkMat, leafMat);
             ApplyTreeMaterials(meshes.Value.SnappedStump, barkMat, leafMat);
-            ApplyTreeMaterials(meshes.Value.CharredSkeleton, barkMat, leafMat);
-
-            var impMat = new ShaderMaterial { Shader = _impostorShader };
-            string impAlbPath = Path.Combine(treesDir, impAlbRel);
-            string impNrmPath = Path.Combine(treesDir, impNrmRel);
-            if (!File.Exists(impAlbPath) || !File.Exists(impNrmPath))
-            {
-                string v0Prefix = speciesId switch
-                {
-                    0 => "pinus_sylvestris_v0",
-                    1 => "quercus_pubescens_v0",
-                    2 => "populus_nigra_v0",
-                    5 => "picea_abies_v0",
-                    _ => "pinus_sylvestris_v0",
-                };
-                GD.PushWarning($"FoliageRenderer: missing impostor PNGs for '{slug}' ({impAlbRel}), falling back to '{v0Prefix}'.");
-                string fbAlb = Path.Combine(treesDir, v0Prefix + "_impostor_albedo.png");
-                string fbNrm = Path.Combine(treesDir, v0Prefix + "_impostor_normal.png");
-                if (File.Exists(fbAlb) && File.Exists(fbNrm))
-                {
-                    impAlbPath = fbAlb;
-                    impNrmPath = fbNrm;
-                }
-            }
-            if (File.Exists(impAlbPath) && File.Exists(impNrmPath))
-            {
-                impMat.SetShaderParameter("albedo_texture", LoadTextureCached(impAlbPath, preReadPngBytes));
-                impMat.SetShaderParameter("normal_texture", LoadTextureCached(impNrmPath, preReadPngBytes));
-            }
-            impMat.SetShaderParameter("impostor_frames", new Vector2(impFrames, impFrames));
-            impMat.SetShaderParameter("scale", impScale);
-            impMat.SetShaderParameter("position_offset", new Vector3(0f, impOffsetY, 0f));
-            impMat.SetShaderParameter("backlight", backlightCol);
-            impMat.SetShaderParameter("backlight_strength", backlightStrength);
-            impMat.SetShaderParameter("albedo_gain", 1.0f);
-            impMat.SetShaderParameter("inst_tint_cool", instCool);
-            impMat.SetShaderParameter("inst_tint_warm", instWarm);
-            impMat.SetShaderParameter("ambient_wind_dir", _lastWindDir);
-            impMat.SetShaderParameter("ambient_wind_speed", _lastWindSpeed);
-            _windMaterials.Add(impMat);
-
-            var impQuad = new QuadMesh { Size = Vector2.One, Material = impMat };
 
             var arch = new TreeArchetype
             {
@@ -670,29 +505,16 @@ public partial class FoliageRenderer : Node3D
                 Variant = variant,
                 Slug = slug,
                 CanonicalHeightM = MathF.Max(1f, canonH),
-                ImpostorScale = impScale,
-                ImpostorOffsetY = impOffsetY,
-                ImpostorFrames = impFrames,
-                Lod0 = meshes.Value.Lod0,
-                Lod1 = meshes.Value.Lod1,
-                Lod2 = meshes.Value.Lod2,
+                ToppleMesh = meshes.Value.ToppleMesh,
                 SnappedStump = meshes.Value.SnappedStump,
-                CharredSkeleton = meshes.Value.CharredSkeleton,
-                ImpostorQuad = impQuad,
                 BarkMaterial = barkMat,
                 LeafMaterial = leafMat,
-                ImpostorMaterial = impMat,
                 LeafTint = leafTint
             };
 
-            arch.BucketLod0 = CreateBucket($"{slug}_LOD0", arch.Lod0, castShadows: _lodBudget.TreeLod0Shadow, visibilityEndM: Lod0MaxDistanceM + 8f);
             if (variant == 0 || variant == 2)
             {
-                arch.BucketLod1 = CreateBucket($"{slug}_LOD1", arch.Lod1, castShadows: false, visibilityEndM: Lod1MaxDistanceM + 10f);
-                arch.BucketLod2 = CreateBucket($"{slug}_LOD2", arch.Lod2, castShadows: false, visibilityEndM: Lod2MaxDistanceM + 12f);
-                arch.BucketImpostor = CreateBucket($"{slug}_Impostor", arch.ImpostorQuad, castShadows: false, visibilityEndM: ImpostorMaxDistanceM + 20f);
                 arch.BucketStump = CreateBucket($"{slug}_Stump", arch.SnappedStump, castShadows: false, visibilityEndM: StumpMaxDistanceM + 10f);
-                arch.BucketCharred = CreateBucket($"{slug}_Charred", arch.CharredSkeleton, castShadows: _lodBudget.TreeCharredShadow, visibilityEndM: Lod2MaxDistanceM + 12f);
             }
 
             int idx = _archetypes.Count;
@@ -767,21 +589,15 @@ public partial class FoliageRenderer : Node3D
             var arch = _archetypes[archIdx];
             var canonArch = _archetypes[arch.CanonicalArchIdx];
             Basis yawBasis = Basis.FromEuler(new Vector3(0f, t.Yaw, 0f));
-            float scaleY = Math.Clamp(t.HeightM / arch.CanonicalHeightM, 0.35f, 2.2f);
-            float scaleXZ = arch.Variant == 2 ? MathF.Max(scaleY, 0.72f) : scaleY;
             float canonScaleY = Math.Clamp(t.HeightM / canonArch.CanonicalHeightM, 0.35f, 2.2f);
             float canonScaleXZ = canonArch.Variant == 2 ? MathF.Max(canonScaleY, 0.72f) : canonScaleY;
-            Basis rot = yawBasis.Scaled(new Vector3(scaleXZ, scaleY, scaleXZ));
-            Basis canonRot = ReferenceEquals(arch, canonArch)
-                ? rot
-                : yawBasis.Scaled(new Vector3(canonScaleXZ, canonScaleY, canonScaleXZ));
+            Basis canonRot = yawBasis.Scaled(new Vector3(canonScaleXZ, canonScaleY, canonScaleXZ));
             Vector3 pos = new(t.X, t.Y, t.Z);
             float phase = ((t.TreeId * 0x9E3779B9u) & 0xFFFFu) / 65536f;
 
             _precomputed[i] = new PrecomputedTree
             {
                 ArchetypeIdx = archIdx,
-                WorldXform = new Transform3D(rot, pos),
                 WorldXformCanon = new Transform3D(canonRot, pos),
                 Position = pos,
                 CustomDataBase = new Color(0f, phase, t.HeightM, 1f)
@@ -791,115 +607,62 @@ public partial class FoliageRenderer : Node3D
         Invalidate();
     }
 
-    private void RebuildBuckets(SionTreeDestructionState? destruction, Vector3 camPos, Vector2? camFwdXz)
+    private void RebuildStumpBuckets(SionTreeDestructionState? destruction, Vector3 camPos, Vector2? camFwdXz)
     {
         for (int a = 0; a < _archetypes.Count; a++)
         {
-            var arch = _archetypes[a];
-            arch.BucketLod0.Indices.Clear();
-            arch.BucketLod1?.Indices.Clear();
-            arch.BucketLod2?.Indices.Clear();
-            arch.BucketImpostor?.Indices.Clear();
-            arch.BucketStump?.Indices.Clear();
-            arch.BucketCharred?.Indices.Clear();
+            _archetypes[a].BucketStump?.Indices.Clear();
         }
 
-        float lod0Sq = Lod0MaxDistanceM * Lod0MaxDistanceM;
-        float lod1Sq = Lod1MaxDistanceM * Lod1MaxDistanceM;
-        float lod2Sq = Lod2MaxDistanceM * Lod2MaxDistanceM;
-        float impSq = ImpostorMaxDistanceM * ImpostorMaxDistanceM;
-        float stumpSq = StumpMaxDistanceM * StumpMaxDistanceM;
-        bool cullCone = camFwdXz.HasValue;
-        Vector2 fwd = camFwdXz ?? default;
-
-        for (int i = 0; i < _precomputed.Length; i++)
+        if (destruction is not null)
         {
-            ref readonly var pt = ref _precomputed[i];
-            float dx = pt.Position.X - camPos.X;
-            float dz = pt.Position.Z - camPos.Z;
-            float dSq = dx * dx + dz * dz;
-            if (dSq > impSq)
+            float stumpSq = StumpMaxDistanceM * StumpMaxDistanceM;
+            bool cullCone = camFwdXz.HasValue;
+            Vector2 fwd = camFwdXz ?? default;
+
+            for (int i = 0; i < _precomputed.Length; i++)
             {
-                continue;
-            }
-            if (cullCone && dSq > FrustumCullMinDistSq)
-            {
-                float dot = dx * fwd.X + dz * fwd.Y;
-                if (dot < 0f && dot * dot > FrustumRearConeCosSq * dSq)
+                if (destruction.GetState((ushort)i) != SionTreeState.Snapped)
                 {
                     continue;
                 }
-            }
+                ref readonly var pt = ref _precomputed[i];
+                float dx = pt.Position.X - camPos.X;
+                float dz = pt.Position.Z - camPos.Z;
+                float dSq = dx * dx + dz * dz;
+                if (dSq > stumpSq)
+                {
+                    continue;
+                }
+                if (cullCone && dSq > FrustumCullMinDistSq)
+                {
+                    float dot = dx * fwd.X + dz * fwd.Y;
+                    if (dot < 0f && dot * dot > FrustumRearConeCosSq * dSq)
+                    {
+                        continue;
+                    }
+                }
 
-            SionTreeState st = destruction is not null
-                ? destruction.GetState((ushort)i)
-                : SionTreeState.Intact;
-
-            var arch = _archetypes[pt.ArchetypeIdx];
-            var canonArch = _archetypes[arch.CanonicalArchIdx];
-            if (st == SionTreeState.Snapped)
-            {
-                if (dSq <= stumpSq && canonArch.BucketStump is not null)
-                {
-                    canonArch.BucketStump.Indices.Add(i);
-                }
-            }
-            else if (!_standingOwnedByClod)
-            {
-                if (st == SionTreeState.Charred)
-                {
-                    if (dSq <= lod2Sq && canonArch.BucketCharred is not null)
-                    {
-                        canonArch.BucketCharred.Indices.Add(i);
-                    }
-                    else if (canonArch.BucketImpostor is not null)
-                    {
-                        canonArch.BucketImpostor.Indices.Add(i);
-                    }
-                }
-                else
-                {
-                    if (dSq <= lod0Sq)
-                    {
-                        arch.BucketLod0.Indices.Add(i);
-                    }
-                    else if (dSq <= lod1Sq && canonArch.BucketLod1 is not null)
-                    {
-                        canonArch.BucketLod1.Indices.Add(i);
-                    }
-                    else if (dSq <= lod2Sq && canonArch.BucketLod2 is not null)
-                    {
-                        canonArch.BucketLod2.Indices.Add(i);
-                    }
-                    else if (canonArch.BucketImpostor is not null)
-                    {
-                        canonArch.BucketImpostor.Indices.Add(i);
-                    }
-                }
+                var arch = _archetypes[pt.ArchetypeIdx];
+                var canonArch = _archetypes[arch.CanonicalArchIdx];
+                canonArch.BucketStump?.Indices.Add(i);
             }
         }
 
-        int c0 = 0, c1 = 0, c2 = 0, cImp = 0, cStump = 0, cChar = 0;
+        int cStump = 0;
         for (int a = 0; a < _archetypes.Count; a++)
         {
             var arch = _archetypes[a];
-            c0 += CommitBucket(arch.BucketLod0, destruction, forceCharred: false, useCanonXform: false);
-            if (arch.BucketLod1 is not null) c1 += CommitBucket(arch.BucketLod1, destruction, forceCharred: false, useCanonXform: true);
-            if (arch.BucketLod2 is not null) c2 += CommitBucket(arch.BucketLod2, destruction, forceCharred: false, useCanonXform: true);
-            if (arch.BucketImpostor is not null) cImp += CommitBucket(arch.BucketImpostor, destruction, forceCharred: false, useCanonXform: true);
-            if (arch.BucketStump is not null) cStump += CommitBucket(arch.BucketStump, destruction, forceCharred: false, useCanonXform: true);
-            if (arch.BucketCharred is not null) cChar += CommitBucket(arch.BucketCharred, destruction, forceCharred: true, useCanonXform: true);
+            if (arch.BucketStump is not null)
+            {
+                cStump += CommitStumpBucket(arch.BucketStump);
+            }
         }
 
-        VisibleLod0Count = c0;
-        VisibleLod1Count = c1;
-        VisibleLod2Count = c2;
-        VisibleImpostorCount = cImp;
         VisibleStumpCount = cStump;
-        VisibleCharredCount = cChar;
     }
 
-    private int CommitBucket(BucketState bucket, SionTreeDestructionState? destruction, bool forceCharred, bool useCanonXform)
+    private int CommitStumpBucket(BucketState bucket)
     {
         int count = bucket.Indices.Count;
         if (count == 0)
@@ -923,7 +686,7 @@ public partial class FoliageRenderer : Node3D
         {
             int treeIdx = bucket.Indices[k];
             ref readonly var pt = ref _precomputed[treeIdx];
-            Transform3D xf = useCanonXform ? pt.WorldXformCanon : pt.WorldXform;
+            Transform3D xf = pt.WorldXformCanon;
 
             Vector3 p = pt.Position;
             if (p.X < minX) minX = p.X;
@@ -933,11 +696,7 @@ public partial class FoliageRenderer : Node3D
             if (p.Y > maxY) maxY = p.Y;
             if (p.Z > maxZ) maxZ = p.Z;
 
-            float isChar = forceCharred || (destruction is not null && destruction.GetState((ushort)treeIdx) == SionTreeState.Charred)
-                ? 1f
-                : 0f;
             Color c = pt.CustomDataBase;
-            c.R = isChar;
             MultiMeshBufferHelper.WriteInstance16(staging, k, in xf, in c);
         }
 
@@ -997,9 +756,9 @@ public partial class FoliageRenderer : Node3D
     }
 
     /// <summary>
-    /// Castano alpha-coverage-preserving mipmap generation for RGBA8 cutout foliage & impostor atlases.
+    /// Castano alpha-coverage-preserving mipmap generation for RGBA8 cutout foliage textures.
     /// Prevents standard box-filtered mipmaps from shrinking fine leaflet alpha below scissor threshold
-    /// at mid/far distances.
+    /// on toppling trees.
     /// </summary>
     private static void GenerateMipmapsPreservingCoverage(Image img, float alphaRef)
     {
@@ -1110,11 +869,8 @@ public partial class FoliageRenderer : Node3D
     }
 
     private readonly record struct ArchetypeMeshes(
-        ArrayMesh Lod0,
-        ArrayMesh Lod1,
-        ArrayMesh Lod2,
-        ArrayMesh SnappedStump,
-        ArrayMesh CharredSkeleton);
+        ArrayMesh ToppleMesh,
+        ArrayMesh SnappedStump);
 
     private static ArchetypeMeshes? LoadArchetypeMeshes(string glbPath)
     {
@@ -1141,7 +897,7 @@ public partial class FoliageRenderer : Node3D
 
         try
         {
-            ArrayMesh? lod0 = null, lod1 = null, lod2 = null, stump = null, charred = null;
+            ArrayMesh? lod1 = null, stump = null;
             var stack = new Stack<Node>();
             stack.Push(root);
             while (stack.Count > 0)
@@ -1150,11 +906,8 @@ public partial class FoliageRenderer : Node3D
                 if (n is MeshInstance3D mi && mi.Mesh is ArrayMesh am)
                 {
                     string name = mi.Name.ToString();
-                    if (name.Contains("Intact_LOD0", StringComparison.OrdinalIgnoreCase)) lod0 = am;
-                    else if (name.Contains("Intact_LOD1", StringComparison.OrdinalIgnoreCase)) lod1 = am;
-                    else if (name.Contains("Intact_LOD2", StringComparison.OrdinalIgnoreCase)) lod2 = am;
+                    if (name.Contains("Intact_LOD1", StringComparison.OrdinalIgnoreCase)) lod1 = am;
                     else if (name.Contains("SnappedStump", StringComparison.OrdinalIgnoreCase)) stump = am;
-                    else if (name.Contains("CharredSkeleton", StringComparison.OrdinalIgnoreCase)) charred = am;
                 }
                 for (int i = 0; i < n.GetChildCount(); i++)
                 {
@@ -1162,12 +915,12 @@ public partial class FoliageRenderer : Node3D
                 }
             }
 
-            if (lod0 is null || lod1 is null || lod2 is null || stump is null || charred is null)
+            if (lod1 is null || stump is null)
             {
                 GD.PrintErr($"FoliageRenderer: incomplete meshes in '{glbPath}'.");
                 return null;
             }
-            return new ArchetypeMeshes(lod0, lod1, lod2, stump, charred);
+            return new ArchetypeMeshes(lod1, stump);
         }
         finally
         {

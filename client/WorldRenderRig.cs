@@ -333,7 +333,6 @@ public sealed class WorldRenderRig
         {
             ClusterLod?.SetActive(false);
             Terrain?.SetHeroCliffActive(false);
-            Foliage?.SetStandingOwnedByClod(false);
             GroundCover?.SetTreesOwnedByClod(false);
             return;
         }
@@ -354,7 +353,6 @@ public sealed class WorldRenderRig
         {
             ClusterLod.SyncFoliageDestruction(treeDestruction);
         }
-        Foliage?.SetStandingOwnedByClod(foliageActive);
         GroundCover?.SetTreesOwnedByClod(foliageActive);
 
         if ((cliffsActive || rcgaActive || foliageActive) && flushSync)

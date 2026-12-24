@@ -50,14 +50,8 @@ namespace RustToDust.Tests
             {
                 archCount++;
                 string glbRel = arch.GetProperty("glb").GetString() ?? "";
-                string impAlbRel = arch.GetProperty("impostorAlbedo").GetString() ?? "";
-                string impNrmRel = arch.GetProperty("impostorNormal").GetString() ?? "";
                 string glbPath = Path.Combine(treesDir, glbRel);
-                string impAlbPath = Path.Combine(treesDir, impAlbRel);
-                string impNrmPath = Path.Combine(treesDir, impNrmRel);
                 Assert.True(File.Exists(glbPath) && new FileInfo(glbPath).Length > 1024, $"Missing/empty archetype GLB: {glbRel}");
-                Assert.True(File.Exists(impAlbPath) && new FileInfo(impAlbPath).Length > 1024, $"Missing/empty impostor albedo: {impAlbRel}");
-                Assert.True(File.Exists(impNrmPath) && new FileInfo(impNrmPath).Length > 1024, $"Missing/empty impostor normal: {impNrmRel}");
                 if (arch.GetProperty("variant").GetInt32() == 2)
                 {
                     copseSlugs.Add(arch.GetProperty("slug").GetString() ?? "");
@@ -874,16 +868,13 @@ namespace RustToDust.Tests
             Assert.True(barkW >= 512 && barkH >= 512, $"Expected furrowed bark.png >= 512x512, got {barkW}x{barkH}");
             Assert.True(nrmW >= 512 && nrmH >= 512, $"Expected bark_furrow_normal.png >= 512x512, got {nrmW}x{nrmH}");
 
-            // 2. Catalog specifies high-res impostors (>= 576x576) and Late-Summer Valais olive-emerald leafTint bounds
+            // 2. Catalog specifies Late-Summer Valais olive-emerald leafTint bounds and no beech
             using var catDoc = JsonDocument.Parse(File.ReadAllText(Path.Combine(treesDir, "trees_catalog.json")));
-            int impRes = catDoc.RootElement.GetProperty("impostorResolution").GetInt32();
-            Assert.True(impRes >= 576, $"Expected impostorResolution >= 576, got {impRes}");
             Assert.False(catDoc.RootElement.GetProperty("beechPresent").GetBoolean());
 
             foreach (var arch in catDoc.RootElement.GetProperty("archetypes").EnumerateArray())
             {
                 string slug = arch.GetProperty("slug").GetString() ?? "";
-                int variant = arch.GetProperty("variant").GetInt32();
                 var leafTint = arch.GetProperty("leafTint");
                 float r = leafTint[0].GetSingle();
                 float g = leafTint[1].GetSingle();
@@ -894,29 +885,17 @@ namespace RustToDust.Tests
                 Assert.InRange(g, 0.28f, 0.52f);
                 Assert.InRange(b, 0.14f, 0.34f);
                 Assert.True((g - r) <= 0.16f, $"Archetype '{slug}' leafTint=({r:F2},{g:F2},{b:F2}) has neon green excess G-R={g - r:F2}");
-
-                string impAlbPath = Path.Combine(treesDir, arch.GetProperty("impostorAlbedo").GetString() ?? "");
-                string impNrmPath = Path.Combine(treesDir, arch.GetProperty("impostorNormal").GetString() ?? "");
-                if (variant is 0 or 2)
-                {
-                    var (iw, ih) = ReadPngDimensions(impAlbPath);
-                    var (nw, nh) = ReadPngDimensions(impNrmPath);
-                    Assert.True(iw >= 576 && ih >= 576, $"Expected canonical impostor albedo '{slug}' >= 576x576, got {iw}x{ih}");
-                    Assert.True(nw >= 576 && nh >= 576, $"Expected canonical impostor normal '{slug}' >= 576x576, got {nw}x{nh}");
-                }
             }
 
             // 3. Guard runtime shaders & FoliageRenderer against gain inflation or unmodulated HDR BACKLIGHT regression
             string repoRoot = Path.GetFullPath(Path.Combine(sion.DirectoryPath, "..", "..", ".."));
             string leavesShader = File.ReadAllText(Path.Combine(repoRoot, "client", "tree_leaves.gdshader"));
-            string impShader = File.ReadAllText(Path.Combine(repoRoot, "client", "tree_impostor.gdshader"));
             string foliageCs = File.ReadAllText(Path.Combine(repoRoot, "client", "FoliageRenderer.cs"));
             Assert.Contains("BACKLIGHT = ALBEDO * backlight", leavesShader, StringComparison.Ordinal);
-            Assert.Contains("ALBEDO * backlight", impShader, StringComparison.Ordinal);
             Assert.Contains("\"leaf_albedo_gain\", 1.0f", foliageCs, StringComparison.Ordinal);
-            Assert.Contains("\"albedo_gain\", 1.0f", foliageCs, StringComparison.Ordinal);
             Assert.DoesNotContain("\"leaf_albedo_gain\", 2.6f", foliageCs, StringComparison.Ordinal);
-            Assert.DoesNotContain("\"albedo_gain\", 2.35f", foliageCs, StringComparison.Ordinal);
+            Assert.False(File.Exists(Path.Combine(repoRoot, "client", "tree_impostor.gdshader")),
+                "Dead legacy tree_impostor.gdshader must remain deleted (standing trees owned by ClusterLodRenderer)");
 
             // 4. Verify bark_furrow_normal.png uses Godot OpenGL +Y tangent convention (n.y = +dy, never DirectX -dy)
             string bakeGd = File.ReadAllText(Path.Combine(repoRoot, "tools", "trees", "bake_sion_trees.gd"));

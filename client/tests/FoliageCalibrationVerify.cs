@@ -92,8 +92,8 @@ public partial class FoliageCalibrationVerify : Node
         // 2. Archetype count, vertex colors, calibrated gains, and bark normal bindings
         Check(_main.Foliage.Visible && _main.Foliage.IsBuilt, "Expected FoliageRenderer visible and built on Sion");
         Check(_main.Foliage.ArchetypeCount == 21, $"Expected 21 Sion tree archetypes, got {_main.Foliage.ArchetypeCount}");
-        Check(_main.Foliage.VerifyAllLodsHaveVertexColor(out string colorErr),
-            $"Expected all 21 archetypes LOD0/1/2 to preserve COLOR wind gradient: {colorErr}");
+        Check(_main.Foliage.VerifyToppleMeshesHaveVertexColor(out string colorErr),
+            $"Expected all 21 archetypes ToppleMesh (Intact_LOD1) to preserve COLOR wind gradient: {colorErr}");
 
         for (int a = 0; a < _main.Foliage.ArchetypeCount; a++)
         {
@@ -102,14 +102,11 @@ public partial class FoliageCalibrationVerify : Node
                     out string slug,
                     out Color leafTint,
                     out float leafGain,
-                    out float impGain,
                     out bool hasBarkNormal),
                 $"Failed reading archetype {a} calibration");
 
             Check(leafGain >= 0.95f && leafGain <= 1.05f,
                 $"Archetype '{slug}' leaf_albedo_gain={leafGain:F2} out of calibrated [0.95..1.05] range");
-            Check(impGain >= 0.95f && impGain <= 1.05f,
-                $"Archetype '{slug}' impostor albedo_gain={impGain:F2} out of calibrated [0.95..1.05] range");
             Check(hasBarkNormal, $"Archetype '{slug}' missing bark_furrow_normal.png binding");
 
             // Calibrated Late-Summer Valais olive-emerald tint guard (blocks neon #4cff4c regression)
