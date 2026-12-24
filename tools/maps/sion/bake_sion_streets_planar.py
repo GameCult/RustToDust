@@ -2367,21 +2367,30 @@ def build_planar_streets(
                 tb = _tile_for_xz(tiles, mx, mz)
                 if tb is None:
                     continue
-                ya = lidar_field.sample_scalar(ax, az) + 0.02
-                yb = lidar_field.sample_scalar(bx, bz) + 0.02
+                ya = lidar_field.sample_scalar(ax, az)
+                yb = lidar_field.sample_scalar(bx, bz)
                 y_bot_a = ya - 0.55
                 y_bot_b = yb - 0.55
+                p_ba = np.array([ax, y_bot_a, az], dtype=np.float64)
+                p_bb = np.array([bx, y_bot_b, bz], dtype=np.float64)
+                p_tb = np.array([bx, yb, bz], dtype=np.float64)
+                p_ta = np.array([ax, ya, az], dtype=np.float64)
                 out_dir = np.array([onx, 0.15, onz], dtype=np.float64)
+                in_dir = np.array([-onx, 0.15, -onz], dtype=np.float64)
+                # Double-sided vertical skirt (cull_back-proof from both sidewalk & exterior sides)
                 tb.add_quad_oriented(
-                    np.array([ax, y_bot_a, az], dtype=np.float64),
-                    np.array([bx, y_bot_b, bz], dtype=np.float64),
-                    np.array([bx, yb, bz], dtype=np.float64),
-                    np.array([ax, ya, az], dtype=np.float64),
+                    p_ba, p_bb, p_tb, p_ta,
                     0.0, L, 0.0, 0.55,
                     out_dir, SURF_GRANITE_CURB, FEAT_OUTER_SKIRT, 20,
                     ao0=155, ao1=195, add_collision=False,
                 )
-                n_deck_skirts += 1
+                tb.add_quad_oriented(
+                    p_bb, p_ba, p_ta, p_tb,
+                    L, 0.0, 0.0, 0.55,
+                    in_dir, SURF_GRANITE_CURB, FEAT_OUTER_SKIRT, 20,
+                    ao0=155, ao1=195, add_collision=False,
+                )
+                n_deck_skirts += 2
 
     print(
         f"[Planar] tris: asphalt={n_cw:,} ot={n_ot:,} plaza={n_plz:,} sw={n_sw:,} island={n_isl:,} "
