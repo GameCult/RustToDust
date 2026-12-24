@@ -14,10 +14,12 @@ import argparse
 import json
 import math
 import os
+import struct
 import subprocess
 import sys
+import zlib
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import numpy as np
 
@@ -118,6 +120,67 @@ def _clamp_camera_clear_of_neighbors(
 
 
 # ---------------------------------------------------------------------------
+# Lightweight RDHM v2 heightmap & RCGB v2 building-AABB loaders (numpy-only)
+# ---------------------------------------------------------------------------
+_ARENA_SIZE_M = 3072.0
+_HALF_EXTENT_M = 1536.0
+
+
+def load_heightmap_sampler(hm_path: Path) -> Callable[[float, float], float]:
+    """Load `heightmap_05m.u16z` (RDHM v2) and return a fast bilinear `(x, z) -> ground_y` callable."""
+    raw = hm_path.read_bytes()
+    magic, ver, grid_res, min_y, scale, _ = struct.unpack_from("<4sIIffI", raw, 0)
+    if magic != b"RDHM" or ver != 2:
+        raise RuntimeError(f"Unsupported heightmap format in {hm_path}")
+    payload = zlib.decompress(raw[24:])
+    zz = np.frombuffer(payload, dtype="<u2").reshape(grid_res, grid_res)
+    diff = ((zz.astype(np.int32) >> 1) ^ -(zz.astype(np.int32) & 1)).astype(np.int64)
+    col0 = np.cumsum(diff[:, 0]) & 0xFFFF
+    q = np.empty((grid_res, grid_res), dtype=np.int64)
+    q[:, 0] = col0
+    q[:, 1:] = (col0[:, None] + np.cumsum(diff[:, 1:], axis=1)) & 0xFFFF
+    hm = (min_y + q.astype(np.float32) * scale).astype(np.float32)
+    cell_m = _ARENA_SIZE_M / (grid_res - 1)
+
+    def _sample(x: float, z: float) -> float:
+        fx = min(max((float(x) + _HALF_EXTENT_M) / cell_m, 0.0), grid_res - 1.0001)
+        fz = min(max((float(z) + _HALF_EXTENT_M) / cell_m, 0.0), grid_res - 1.0001)
+        ix = min(max(int(math.floor(fx)), 0), grid_res - 2)
+        iz = min(max(int(math.floor(fz)), 0), grid_res - 2)
+        tx = fx - ix
+        tz = fz - iz
+        h00 = float(hm[iz, ix])
+        h10 = float(hm[iz, ix + 1])
+        h01 = float(hm[iz + 1, ix])
+        h11 = float(hm[iz + 1, ix + 1])
+        return (h00 * (1.0 - tx) + h10 * tx) * (1.0 - tz) + (h01 * (1.0 - tx) + h11 * tx) * tz
+
+    return _sample
+
+
+def load_all_building_aabbs(cga_bin_path: Path) -> list[tuple[int, list[float]]]:
+    """Load `(building_id, [xmin, ymin, zmin, xmax, ymax, zmax])` for every building in `buildings_cga.bin`."""
+    raw = cga_bin_path.read_bytes()
+    magic, ver, bldg_cnt, _tzc, _tgrid, _tsize, _sha, flags, uncomp_len = struct.unpack_from("<4sIIIIf32sII", raw, 0)
+    if magic != b"RCGB" or ver < 1:
+        raise RuntimeError(f"Unsupported RCGB header in {cga_bin_path}")
+    body = zlib.decompress(raw[64:]) if (flags & 1) else raw[64:]
+    if len(body) != uncomp_len:
+        raise RuntimeError(f"RCGB body length mismatch in {cga_bin_path}")
+    out: list[tuple[int, list[float]]] = []
+    off = 0
+    for _ in range(bldg_cnt):
+        vals = struct.unpack_from("<HBBBBBBI I 3f 3f ff Q IHH", body, off)
+        bid = int(vals[0])
+        out.append((bid, [
+            float(vals[9]), float(vals[10]), float(vals[11]),
+            float(vals[12]), float(vals[13]), float(vals[14]),
+        ]))
+        off += 64
+    return out
+
+
+# ---------------------------------------------------------------------------
 # Camera plan builders
 # ---------------------------------------------------------------------------
 def build_building_360_plan(
@@ -128,6 +191,7 @@ def build_building_360_plan(
     include_street_level: bool = True,
     out_dir: Path | None = None,
     fov_deg: float = 58.0,
+    ground_y_fn: Callable[[float, float], float] | None = None,
 ) -> list[dict[str, Any]]:
     """
     Compute 6 collision-aware FreePose views around a building:
@@ -136,7 +200,10 @@ def build_building_360_plan(
       3. south (orbit +Z)
       4. west  (orbit -X)
       5. oblique_45 (elevated 45-deg roof overview)
-      6. street_level (1.65m eye-height facing `worst_face_normal`, or opposite oblique if disabled)
+      6. street_level (1.65m eye-height above terrain facing `worst_face_normal`, or opposite oblique if disabled)
+    When `ground_y_fn` is provided (from `heightmap_05m.u16z`), clamps all orbit cameras to
+    `>= ground_at_cam + 4.0m` and `street_level` to `max(ground_at_cam + 1.65, target_ground + 1.65)`
+    looking at `target_ground + 4.5m` so plinth skirts (`<= terrain - 3.9m`) never put cameras underground.
     """
     xmin, ymin, zmin, xmax, ymax, zmax = [float(v) for v in world_aabb]
     cx = 0.5 * (xmin + xmax)
@@ -147,10 +214,11 @@ def build_building_360_plan(
     hz = max(1.0, 0.5 * (zmax - zmin))
     r_xz = math.hypot(hx, hz)
 
+    target_ground = float(ground_y_fn(cx, cz)) if ground_y_fn is not None else ymin
     neighbors = list(neighbor_aabbs or [])
     d_orbit = min(56.0, max(16.0, r_xz * 2.1 + 8.0))
     y_orbit = ymax + max(4.5, hy * 0.65)
-    look_mid = np.array([cx, cy + hy * 0.10, cz], dtype=np.float64)
+    look_mid = np.array([cx, max(target_ground + 3.0, cy + hy * 0.10), cz], dtype=np.float64)
     min_orbit_dist = max(6.0, r_xz + 3.0)
 
     # Horizontal worst_face_normal for street-level view
@@ -163,10 +231,10 @@ def build_building_360_plan(
         wn_xz /= wn_len
 
     views_spec: list[tuple[str, np.ndarray, np.ndarray, float, bool]] = [
-        ("north", np.array([cx, y_orbit, cz - d_orbit], dtype=np.float64), look_mid, ymin + 2.0, True),
-        ("east", np.array([cx + d_orbit, y_orbit, cz], dtype=np.float64), look_mid, ymin + 2.0, True),
-        ("south", np.array([cx, y_orbit, cz + d_orbit], dtype=np.float64), look_mid, ymin + 2.0, True),
-        ("west", np.array([cx - d_orbit, y_orbit, cz], dtype=np.float64), look_mid, ymin + 2.0, True),
+        ("north", np.array([cx, y_orbit, cz - d_orbit], dtype=np.float64), look_mid, target_ground + 4.0, True),
+        ("east", np.array([cx + d_orbit, y_orbit, cz], dtype=np.float64), look_mid, target_ground + 4.0, True),
+        ("south", np.array([cx, y_orbit, cz + d_orbit], dtype=np.float64), look_mid, target_ground + 4.0, True),
+        ("west", np.array([cx - d_orbit, y_orbit, cz], dtype=np.float64), look_mid, target_ground + 4.0, True),
         (
             "oblique_45",
             np.array([cx + d_orbit * 0.72, ymax + d_orbit * 0.78, cz + d_orbit * 0.72], dtype=np.float64),
@@ -178,9 +246,12 @@ def build_building_360_plan(
 
     if include_street_level:
         d_street = min(32.0, max(10.0, r_xz + 7.5))
-        eye_y = ymin + 1.65
-        street_pos = np.array([cx + wn_xz[0] * d_street, eye_y, cz + wn_xz[2] * d_street], dtype=np.float64)
-        street_look = np.array([cx, ymin + min(hy * 1.15, 6.5), cz], dtype=np.float64)
+        sx = cx + wn_xz[0] * d_street
+        sz = cz + wn_xz[2] * d_street
+        ground_at_st = float(ground_y_fn(sx, sz)) if ground_y_fn is not None else target_ground
+        eye_y = max(ground_at_st + 1.65, target_ground + 1.65)
+        street_pos = np.array([sx, eye_y, sz], dtype=np.float64)
+        street_look = np.array([cx, target_ground + 4.5, cz], dtype=np.float64)
         views_spec.append(("street_level", street_pos, street_look, eye_y, False))
     else:
         views_spec.append((
@@ -201,6 +272,14 @@ def build_building_360_plan(
             floor_y=floor_y,
             allow_elevate=allow_elev,
         )
+        # Re-clamp final Y against actual terrain height at the post-clamp (cam_x, cam_z)
+        if ground_y_fn is not None:
+            ground_at_cam = float(ground_y_fn(clamped[0], clamped[2]))
+            if label == "street_level":
+                clamped[1] = max(clamped[1], ground_at_cam + 1.65, target_ground + 1.65)
+            else:
+                clamped[1] = max(clamped[1], ground_at_cam + 4.0)
+
         pose_id = f"{target_id}_{label}"
         out_path = str((out_dir / f"{pose_id}.png").resolve()) if out_dir is not None else f"{pose_id}.png"
         poses.append({

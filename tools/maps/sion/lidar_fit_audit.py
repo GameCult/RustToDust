@@ -53,7 +53,10 @@ SURF_NAMES = {
     8: "roundabout_island",
 }
 SURF_GRANITE_CURB = 3
+SURF_RAIL_BALLAST = 5
+SURF_STEEL_RAIL_TIMBER = 6
 FEAT_OUTER_SKIRT = 1 << 6
+ZONE_ROOF_SEGMENT = 4
 
 RSTR_HEADER_BYTES = 40
 RSTR_DIR_ENTRY_BYTES = 28
@@ -227,14 +230,56 @@ def load_rstr_tiles(rstr_path: Path) -> dict[tuple[int, int], tuple[np.ndarray, 
     return tiles
 
 
+def load_buildings_cga_zone_kinds(cga_bin_path: Path) -> tuple[dict[tuple[int, int], int], dict[int, list[float]]]:
+    """
+    Parse `buildings_cga.bin` (RCGB v2) to extract:
+      - `zone_kinds`: `{ (building_id, local_zone_index): zone_kind }` (where `4 == ZONE_ROOF_SEGMENT`)
+      - `bldg_aabbs`: `{ building_id: [xmin, ymin, zmin, xmax, ymax, zmax] }`
+    """
+    raw = cga_bin_path.read_bytes()
+    magic, ver, bldg_cnt, total_zone_cnt, _tgrid, _tsize, _sha, flags, uncomp_len = struct.unpack_from("<4sIIIIf32sII", raw, 0)
+    if magic != b"RCGB" or ver < 1:
+        raise RuntimeError(f"Unsupported RCGB header in {cga_bin_path}")
+    body = zlib.decompress(raw[64:]) if (flags & 1) else raw[64:]
+    if len(body) != uncomp_len:
+        raise RuntimeError(f"RCGB body length mismatch in {cga_bin_path}")
+
+    bldg_recs: list[tuple[int, int, int]] = []
+    bldg_aabbs: dict[int, list[float]] = {}
+    off = 0
+    for _ in range(bldg_cnt):
+        vals = struct.unpack_from("<HBBBBBBI I 3f 3f ff Q IHH", body, off)
+        bid = int(vals[0])
+        z_cnt = int(vals[6])
+        first_zone = int(vals[7])
+        bldg_recs.append((bid, z_cnt, first_zone))
+        bldg_aabbs[bid] = [
+            float(vals[9]), float(vals[10]), float(vals[11]),
+            float(vals[12]), float(vals[13]), float(vals[14]),
+        ]
+        off += 64
+
+    zone_base = bldg_cnt * 64
+    zone_kinds: dict[tuple[int, int], int] = {}
+    for bid, z_cnt, first_zone in bldg_recs:
+        for zi in range(z_cnt):
+            z_off = zone_base + (first_zone + zi) * 44
+            _sup, z_kind, _mat, _zflags, z_idx = struct.unpack_from("<QBBBB", body, z_off)
+            zone_kinds[(bid, int(z_idx))] = int(z_kind)
+    return zone_kinds, bldg_aabbs
+
+
 def _load_rcga_tile_tris_stream(
     path: Path,
     use_col: bool,
     return_bids: bool = False,
+    return_zones: bool = False,
+    zone_kinds: dict[tuple[int, int], int] | None = None,
 ) -> tuple:
     """
     Decode `city_X_Y.rcga` render or collision triangles into `(v0, v1, v2, tri_normal)` (float32),
-    or `(v0, v1, v2, tri_normal, building_ids)` when `return_bids=True`.
+    `(v0, v1, v2, tri_normal, building_ids)` when `return_bids=True`,
+    or `(v0, v1, v2, tri_normal, building_ids, local_zone_idxs, zone_kinds_u8)` when `return_zones=True`.
     Matches SionCityCatalog.cs::ParseRcgaTileBytes byte-for-byte.
     """
     raw = path.read_bytes()
@@ -263,9 +308,11 @@ def _load_rcga_tile_tris_stream(
     v1_parts: list[np.ndarray] = []
     v2_parts: list[np.ndarray] = []
     bid_parts: list[np.ndarray] = []
+    zidx_parts: list[np.ndarray] = []
+    zkind_parts: list[np.ndarray] = []
 
     for bid, z_cnt, first_slice, ox, oy, oz, sx, sy, sz in b_meta:
-        for s in range(first_slice, first_slice + z_cnt):
+        for local_zi, s in enumerate(range(first_slice, first_slice + z_cnt)):
             rv_cnt, ri_cnt, cv_cnt, ci_cnt = (int(x) for x in slice_hdrs[s])
             if use_col:
                 v_cnt, i_cnt, v_off = cv_cnt, ci_cnt, off + rv_cnt * 16 + ri_cnt * 2
@@ -279,14 +326,21 @@ def _load_rcga_tile_tris_stream(
                 pos[:, 2] = oz + v_arr["qz"].astype(np.float32) * sz
                 i_off = v_off + v_cnt * 16
                 tris = np.frombuffer(payload, dtype="<u2", count=i_cnt, offset=i_off).reshape(-1, 3)
+                n_t = len(tris)
                 v0_parts.append(pos[tris[:, 0]])
                 v1_parts.append(pos[tris[:, 1]])
                 v2_parts.append(pos[tris[:, 2]])
-                bid_parts.append(np.full(len(tris), bid, dtype=np.int32))
+                bid_parts.append(np.full(n_t, bid, dtype=np.int32))
+                if return_zones:
+                    zidx_parts.append(np.full(n_t, local_zi, dtype=np.int32))
+                    zk = zone_kinds.get((bid, local_zi), 255) if zone_kinds is not None else 255
+                    zkind_parts.append(np.full(n_t, zk, dtype=np.uint8))
             off += rv_cnt * 16 + ri_cnt * 2 + cv_cnt * 16 + ci_cnt * 2
 
     if not v0_parts:
         e = np.empty((0, 3), dtype=np.float32)
+        if return_zones:
+            return e, e, e, e, np.empty(0, dtype=np.int32), np.empty(0, dtype=np.int32), np.empty(0, dtype=np.uint8)
         if return_bids:
             return e, e, e, e, np.empty(0, dtype=np.int32)
         return e, e, e, e
@@ -300,6 +354,10 @@ def _load_rcga_tile_tris_stream(
     valid = n_len[:, 0] > 1e-6
     v0, v1, v2, n, n_len, bids = v0[valid], v1[valid], v2[valid], n[valid], n_len[valid], bids[valid]
     n = (n / n_len).astype(np.float32)
+    if return_zones:
+        zidxs = np.concatenate(zidx_parts)[valid]
+        zkinds = np.concatenate(zkind_parts)[valid]
+        return v0, v1, v2, n, bids, zidxs, zkinds
     if return_bids:
         return v0, v1, v2, n, bids
     return v0, v1, v2, n
@@ -707,34 +765,29 @@ def _sample_triangles_area_weighted(
     return pts, tri_idx
 
 
-def _compute_building_topology(
+def _compute_slice_topology(
     v0: np.ndarray,
     v1: np.ndarray,
     v2: np.ndarray,
+    skirt_y_q: int,
 ) -> tuple[int, int]:
     """
-    Vectorized per-building watertightness & winding check on render triangles:
-      - `open_edge_count`: boundary edges (undirected count == 1), ignoring ground-skirt bottom edges
-        (both endpoints within 0.25m of building ymin).
+    Vectorized per-slice watertightness & winding check:
+      - `open_or_nonmanifold_edges`: boundary edges (count == 1, ignoring ground-skirt bottom edges)
+        PLUS non-manifold edges (count > 2).
       - `inward_tri_count`: triangles incident to same-direction 2-manifold edge conflicts, or all
-        triangles if total signed volume is significantly negative (< -1.0 m^3).
+        triangles in this slice if slice signed volume is significantly negative (< -0.5 m^3).
     """
     n_tris = len(v0)
     if n_tris == 0:
         return 0, 0
 
     all_v = np.stack([v0, v1, v2], axis=1)  # (N, 3, 3)
-    ymin = float(np.min(all_v[:, :, 1]))
-    skirt_y_q = int(round((ymin + 0.25) * 50.0))
-
-    # Quantize to 2cm grid for robust vertex welding across slices
     q = np.rint(all_v * 50.0).astype(np.int64)
-    # Shift coordinates to non-negative 21-bit buckets and pack into uint64 vertex key
     q_min = q.min(axis=(0, 1))
     qs = (q - q_min).astype(np.uint64)
     vkey = (qs[:, :, 0] << np.uint64(42)) | (qs[:, :, 1] << np.uint64(21)) | qs[:, :, 2]
 
-    # Directed edges (u -> v) for all 3 edges of each triangle
     u = np.concatenate([vkey[:, 0], vkey[:, 1], vkey[:, 2]])
     v = np.concatenate([vkey[:, 1], vkey[:, 2], vkey[:, 0]])
     uy = np.concatenate([q[:, 0, 1], q[:, 1, 1], q[:, 2, 1]])
@@ -746,7 +799,6 @@ def _compute_building_topology(
     if u.size == 0:
         return 0, 0
 
-    # Undirected edge keys (lo, hi) packed in a 2-column structured array
     lo = np.minimum(u, v)
     hi = np.maximum(u, v)
     is_fwd = u < v
@@ -770,14 +822,16 @@ def _compute_building_topology(
     ends = np.append(starts[1:], undir_s.size)
     counts = ends - starts
 
-    # 1) Open boundary edges (count == 1), ignoring ground-skirt bottom edges
+    # 1) Open boundary edges (count == 1, ignoring ground-skirt bottom) + non-manifold edges (count > 2)
     is_open = counts == 1
     if np.any(is_open):
         open_idx = starts[is_open]
         is_skirt_edge = (uy_s[open_idx] <= skirt_y_q) & (vy_s[open_idx] <= skirt_y_q)
-        open_edge_count = int(np.count_nonzero(~is_skirt_edge))
+        open_boundary = int(np.count_nonzero(~is_skirt_edge))
     else:
-        open_edge_count = 0
+        open_boundary = 0
+    non_manifold = int(np.count_nonzero(counts > 2))
+    open_edge_count = open_boundary + non_manifold
 
     # 2) Winding-inconsistent 2-manifold edges (count == 2 with both directed the same way)
     is_two = counts == 2
@@ -791,13 +845,43 @@ def _compute_building_topology(
             bad_tri_mask[ti_s[bad_s + 1]] = True
     inward_tri_count = int(np.count_nonzero(bad_tri_mask))
 
-    # Also check global signed volume relative to building centroid
-    bc = np.mean((v0 + v1 + v2) / 3.0, axis=0)
-    signed_vol = float(np.sum(np.einsum("ij,ij->i", v0 - bc, np.cross(v1 - bc, v2 - bc))) / 6.0)
-    if signed_vol < -1.0 and open_edge_count == 0:
+    # 3) Per-slice signed volume relative to slice centroid
+    sc = np.mean((v0 + v1 + v2) / 3.0, axis=0)
+    signed_vol = float(np.sum(np.einsum("ij,ij->i", v0 - sc, np.cross(v1 - sc, v2 - sc))) / 6.0)
+    if signed_vol < -0.5 and open_boundary == 0:
         inward_tri_count = max(inward_tri_count, n_tris)
 
     return open_edge_count, inward_tri_count
+
+
+def _compute_building_topology(
+    v0: np.ndarray,
+    v1: np.ndarray,
+    v2: np.ndarray,
+    z_idxs: np.ndarray | None = None,
+) -> tuple[int, int]:
+    """
+    Evaluate watertightness & winding per individual RCGA zone slice (so a small inverted
+    slice is never masked by a large outward slice) and sum across slices.
+    """
+    n_tris = len(v0)
+    if n_tris == 0:
+        return 0, 0
+
+    ymin = float(min(v0[:, 1].min(), v1[:, 1].min(), v2[:, 1].min()))
+    skirt_y_q = int(round((ymin + 0.25) * 50.0))
+
+    if z_idxs is None:
+        return _compute_slice_topology(v0, v1, v2, skirt_y_q)
+
+    total_open = 0
+    total_inward = 0
+    for zi in np.unique(z_idxs):
+        m = z_idxs == zi
+        oe, it = _compute_slice_topology(v0[m], v1[m], v2[m], skirt_y_q)
+        total_open += oe
+        total_inward += it
+    return total_open, total_inward
 
 
 class BuildingAccumulator:
@@ -978,7 +1062,7 @@ def _detect_dorito_tiles(
         tx, tz = key
         tn = np.cross(v1 - v0, v2 - v0)
         tl = np.linalg.norm(tn, axis=1)
-        good = (tl > 1e-6) & (t_surf != SURF_GRANITE_CURB)
+        good = (tl > 1e-6) & (~np.isin(t_surf, (SURF_GRANITE_CURB, SURF_RAIL_BALLAST, SURF_STEEL_RAIL_TIMBER)))
         good[good] &= np.abs(tn[good, 1] / tl[good]) >= 0.70
         if not np.any(good):
             continue
@@ -1062,6 +1146,15 @@ def run_audit(
             urban_mask_2048 = sm[..., 2] > 128
             water_mask_2048 = sm[..., 3] > 80
 
+    # Load zone_kind metadata from buildings_cga.bin (so roof_s2r strictly samples ZONE_ROOF_SEGMENT == 4)
+    cga_bin_path = sion_dir / "buildings_cga.bin"
+    zone_kinds: dict[tuple[int, int], int] | None = None
+    if cga_bin_path.exists():
+        zone_kinds, _ = load_buildings_cga_zone_kinds(cga_bin_path)
+        print(f"  Loaded {len(zone_kinds):,} zone kinds from {cga_bin_path.name}.", flush=True)
+    else:
+        print(f"  WARNING: {cga_bin_path} not found; falling back to normal-only roof filtering.", flush=True)
+
     # Pre-index RCGA tiles by (tx, tz)
     rcga_paths: dict[tuple[int, int], Path] = {}
     for p in (sion_dir / "tiles").glob("city_*_*.rcga"):
@@ -1083,7 +1176,9 @@ def run_audit(
     street_s2r_samples: dict[tuple[int, int], tuple[np.ndarray, np.ndarray]] = {}
 
     for key, rpath in sorted(rcga_paths.items()):
-        v0, v1, v2, tn, bids = load_rcga_tile_tris_with_bids(rpath)
+        v0, v1, v2, tn, bids, zidxs, zkinds = _load_rcga_tile_tris_stream(
+            rpath, use_col=False, return_bids=True, return_zones=True, zone_kinds=zone_kinds
+        )
         if len(v0) == 0:
             continue
 
@@ -1103,10 +1198,10 @@ def run_audit(
         for s, e in zip(starts.tolist(), ends.tolist()):
             bid = int(bids_s[s])
             idx = order[s:e]
-            bv0, bv1, bv2 = v0[idx], v1[idx], v2[idx]
+            bv0, bv1, bv2, bzi = v0[idx], v1[idx], v2[idx], zidxs[idx]
             bmin = np.minimum(bv0.min(axis=0), np.minimum(bv1.min(axis=0), bv2.min(axis=0)))
             bmax = np.maximum(bv0.max(axis=0), np.maximum(bv1.max(axis=0), bv2.max(axis=0)))
-            open_e, inward_t = _compute_building_topology(bv0, bv1, bv2)
+            open_e, inward_t = _compute_building_topology(bv0, bv1, bv2, z_idxs=bzi)
 
             acc = buildings.get(bid)
             if acc is None:
@@ -1129,8 +1224,11 @@ def run_audit(
                 np.vstack(t_max_list).astype(np.float32),
             )
 
-        # Sample upward-facing roof triangles at ~0.75m spacing for sim->real audit
-        m_roof = tn[:, 1] >= 0.35
+        # Sample upward-facing ZONE_ROOF_SEGMENT (z_kind == 4) triangles at ~0.75m spacing for sim->real audit
+        if zone_kinds is not None:
+            m_roof = (zkinds == ZONE_ROOF_SEGMENT) & (tn[:, 1] >= 0.35)
+        else:
+            m_roof = tn[:, 1] >= 0.35
         if np.any(m_roof):
             rv0, rv1, rv2, rbids = v0[m_roof], v1[m_roof], v2[m_roof], bids[m_roof]
             s_pts, s_tri = _sample_triangles_area_weighted(rv0, rv1, rv2, spacing_m=0.75, max_per_tri=64, seed=2026 + key[0] * 31 + key[1])

@@ -25,6 +25,8 @@ from capture_daemon_views import (
     build_building_360_plan,
     build_street_corridor_plan,
     invoke_render_batch,
+    load_all_building_aabbs,
+    load_heightmap_sampler,
     stitch_contact_sheet_3x2,
 )
 
@@ -75,17 +77,20 @@ def run_verify_loop(
     worst_buildings = audit.get("worst_buildings", [])[:max_buildings]
     worst_streets = audit.get("worst_street_tiles", [])[:max_streets]
 
-    # Collect all known building AABBs for neighbor collision clamping
-    all_aabbs = [b["world_aabb"] for b in audit.get("worst_buildings", []) if "world_aabb" in b]
+    # Load ALL building AABBs from buildings_cga.bin for full neighbor collision clamping
+    cga_bin_path = sion_dir / "buildings_cga.bin"
+    if cga_bin_path.exists():
+        all_bldg_entries = load_all_building_aabbs(cga_bin_path)
+    else:
+        all_bldg_entries = [
+            (int(b["building_id"]), b["world_aabb"])
+            for b in audit.get("worst_buildings", [])
+            if "world_aabb" in b
+        ]
 
-    # Load heightmap only if we need ground_y for street corridor plans
-    hm = None
-    hm_cell_m = 0.5
-    sample_hm_fn = None
-    if worst_streets:
-        from lidar_fit_audit import load_rdhm_v2, sample_heightmap_chunked
-        hm, hm_cell_m = load_rdhm_v2(sion_dir / "heightmap_05m.u16z")
-        sample_hm_fn = sample_heightmap_chunked
+    # Always load heightmap_05m.u16z so every building & street camera is clamped above terrain
+    hm_path = sion_dir / "heightmap_05m.u16z"
+    ground_y_fn = load_heightmap_sampler(hm_path) if hm_path.exists() else None
 
     # 2) Build camera plans and manifest
     all_poses: list[dict[str, Any]] = []
@@ -100,7 +105,11 @@ def run_verify_loop(
         frames_dir.mkdir(parents=True, exist_ok=True)
 
         my_aabb = b["world_aabb"]
-        neighbors = [nb for nb in all_aabbs if nb != my_aabb and _aabb_distance_xz(my_aabb, nb) <= 65.0]
+        neighbors = [
+            nb_aabb
+            for nb_id, nb_aabb in all_bldg_entries
+            if nb_id != bid and _aabb_distance_xz(my_aabb, nb_aabb) <= 65.0
+        ]
 
         poses = build_building_360_plan(
             target_id=f"bldg_{bid}",
@@ -109,6 +118,7 @@ def run_verify_loop(
             worst_face_normal=b.get("worst_face_normal", [0.0, 0.0, 1.0]),
             include_street_level=True,
             out_dir=frames_dir,
+            ground_y_fn=ground_y_fn,
         )
         all_poses.extend(poses)
         header = (
@@ -134,9 +144,7 @@ def run_verify_loop(
         frames_dir = pkt_dir / "frames"
         frames_dir.mkdir(parents=True, exist_ok=True)
 
-        gy = 0.0
-        if hm is not None and sample_hm_fn is not None:
-            gy = float(sample_hm_fn(hm, hm_cell_m, np.array([wx], dtype=np.float32), np.array([wz], dtype=np.float32))[0])
+        gy = float(ground_y_fn(wx, wz)) if ground_y_fn is not None else 0.0
 
         poses = build_street_corridor_plan(
             tile_xy=(tx, tz),

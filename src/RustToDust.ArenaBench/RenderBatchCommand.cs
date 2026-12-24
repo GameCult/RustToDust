@@ -351,7 +351,7 @@ namespace RustToDust.ArenaBench
                 Console.WriteLine($"[RenderBatch] Done: wrote {written}/{totalPoses} PNGs ({outputSpec.Width}x{outputSpec.Height}).");
                 return 0;
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException) when (cts.IsCancellationRequested)
             {
                 Console.Error.WriteLine("[RenderBatch] Cancelled.");
                 return 130;
