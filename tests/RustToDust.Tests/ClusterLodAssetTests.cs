@@ -762,5 +762,325 @@ namespace RustToDust.Tests
             Assert.True(skippedTile.ClusterCount < fullTile.ClusterCount,
                 $"Expected --skip-bids to reduce cluster count ({skippedTile.ClusterCount} < {fullTile.ClusterCount}).");
         }
+
+        // ====================================================================
+        // 4. Cut-VG4a: GPU evalResidentDagCut + ComputePrefixResidentGroups Equivalence
+        // ====================================================================
+        private static void RunGpuResidentDagCutMirror(
+            ClusterLodAsset asset,
+            ReadOnlySpan<bool> pageResident,
+            Vector3 camPos,
+            float pxPerM,
+            float nearM,
+            float budgetPx,
+            List<int> outClusters,
+            uint[] outRequestedGroupMask)
+        {
+            outClusters.Clear();
+            Array.Clear(outRequestedGroupMask);
+
+            uint[] groupResBits = new uint[asset.GroupBitsetWordCount];
+            asset.ComputePrefixResidentGroups(pageResident, groupResBits);
+
+            bool GroupCanRefine(uint gIdx)
+            {
+                if (gIdx == ClusterLodAsset.InvalidGroupIndex || gIdx >= (uint)asset.DagGroupCount)
+                {
+                    return false;
+                }
+                return ((groupResBits[gIdx >> 5] >> (int)(gIdx & 31u)) & 1u) != 0u;
+            }
+
+            ReadOnlySpan<uint> parentGroups = asset.ClusterParentGroupIndices;
+            ReadOnlySpan<uint> ownGroups = asset.ClusterOwnGroupIndices;
+
+            for (int i = 0; i < asset.ClusterCount; i++)
+            {
+                ref readonly var c = ref asset.GetCluster(i);
+                uint parentGroupIdx = parentGroups[i];
+                uint ownGroupIdx = ownGroups[i];
+
+                // Exact mirror of clod_cull_phase1.glsl::evalResidentDagCut
+                uint res;
+                if (!c.IsRoot)
+                {
+                    if (!GroupCanRefine(parentGroupIdx))
+                    {
+                        continue;
+                    }
+                    float parentErr = ClusterLodAsset.ProjectSphereErrorPx(
+                        c.ParentSphereCenter, c.ParentSphereRadius, c.ParentError, camPos, pxPerM, nearM);
+                    if (parentErr <= budgetPx)
+                    {
+                        continue;
+                    }
+                }
+
+                float ownErr = ClusterLodAsset.ProjectSphereErrorPx(
+                    c.SphereCenter, c.SphereRadius, c.Error, camPos, pxPerM, nearM);
+                bool wantsRefine = (ownErr > budgetPx) && (ownGroupIdx != ClusterLodAsset.InvalidGroupIndex);
+                if (!wantsRefine)
+                {
+                    res = 1u;
+                }
+                else if (GroupCanRefine(ownGroupIdx))
+                {
+                    res = 0u;
+                }
+                else
+                {
+                    res = 2u;
+                }
+
+                if (res != 0u)
+                {
+                    Assert.True(pageResident[c.PageId], $"GPU evalResidentDagCut emitted cluster {i} on non-resident page {c.PageId}!");
+                    outClusters.Add(i);
+                    if (res == 2u)
+                    {
+                        outRequestedGroupMask[ownGroupIdx >> 5] |= 1u << (int)(ownGroupIdx & 31u);
+                    }
+                }
+            }
+        }
+
+        private static byte[] BuildSyntheticThreeLevelMultiParentDag()
+        {
+            var bMin = new Vector3(-20f, 0f, -20f);
+            var bMax = new Vector3(20f, 20f, 20f);
+
+            // Minimal 1-triangle payload (64 bytes, 16-byte aligned)
+            byte[] tri64 = new byte[64];
+            tri64[48] = 0;
+            tri64[49] = 1;
+            tri64[50] = 2;
+
+            // 7 pages: page 0 pinned (2 roots), pages 1..6 dynamic
+            int pageCount = 7;
+            byte[][] pageBytes = new byte[pageCount][];
+            pageBytes[0] = new byte[128]; // 2 root clusters at offset 0 and 64
+            Buffer.BlockCopy(tri64, 0, pageBytes[0], 0, 64);
+            Buffer.BlockCopy(tri64, 0, pageBytes[0], 64, 64);
+            for (int p = 1; p < pageCount; p++)
+            {
+                pageBytes[p] = (byte[])tri64.Clone();
+            }
+
+            // Branch A (multi-parent DAG join):
+            //   c0 (LOD 2, root, page 0, err=10) -> c1 (LOD 1, page 1, err=3) & c2 (LOD 1, page 2, err=3)
+            //   {c1, c2} share identical LOD 1 sphere/err -> multi-parent group -> c3 (LOD 0, page 3, err=0) & c4 (LOD 0, page 4, err=0)
+            // Branch B (3-level chain for mid-missing / leaf-resident test):
+            //   c5 (LOD 2, root, page 0, err=10) -> c6 (LOD 1, page 5, err=3) -> c7 (LOD 0, page 6, err=0)
+            var sA2 = new Vector3(-5f, 5f, 0f);
+            var sA1 = new Vector3(-5f, 5f, 0f);
+            var sB2 = new Vector3(5f, 5f, 0f);
+            var sB1 = new Vector3(5f, 5f, 0f);
+
+            var clusters = new (ushort pageId, uint off, byte lod, Vector3 sc, float sr, float err, Vector3 psc, float psr, float perr)[]
+            {
+                (0,  0u, 2, sA2, 8f, 10f, sA2, 8f, float.PositiveInfinity), // c0: root A
+                (1,  0u, 1, sA1, 4f,  3f, sA2, 8f, 10f),                    // c1: mid A0
+                (2,  0u, 1, sA1, 4f,  3f, sA2, 8f, 10f),                    // c2: mid A1 (multi-parent join with c1)
+                (3,  0u, 0, new Vector3(-6f, 5f, 0f), 2f, 0f, sA1, 4f, 3f), // c3: leaf A0
+                (4,  0u, 0, new Vector3(-4f, 5f, 0f), 2f, 0f, sA1, 4f, 3f), // c4: leaf A1
+                (0, 64u, 2, sB2, 8f, 10f, sB2, 8f, float.PositiveInfinity), // c5: root B
+                (5,  0u, 1, sB1, 4f,  3f, sB2, 8f, 10f),                    // c6: mid B
+                (6,  0u, 0, new Vector3(5f, 5f, 0f), 2f, 0f, sB1, 4f, 3f),  // c7: leaf B
+            };
+
+            uint pageTableOff = (uint)ClusterLodAsset.HeaderBytes;
+            uint clusterTableOff = pageTableOff + (uint)(pageCount * ClusterLodAsset.PageEntryBytes);
+            uint dataOff = clusterTableOff + (uint)(clusters.Length * ClusterLodAsset.ClusterEntryBytes);
+
+            using var ms = new MemoryStream();
+            using var bw = new BinaryWriter(ms);
+
+            // Header (64B exact)
+            bw.Write(ClusterLodAsset.Magic);
+            bw.Write(ClusterLodAsset.FormatVersion);
+            bw.Write(0u); // uncompressed
+            bw.Write((uint)clusters.Length);
+            bw.Write((uint)pageCount);
+            bw.Write(1u); // pinnedPageCount = 1
+            bw.Write(65536u);
+            bw.Write((ushort)64);
+            bw.Write((ushort)124);
+            bw.Write(bMin.X); bw.Write(bMin.Y); bw.Write(bMin.Z);
+            bw.Write(bMax.X); bw.Write(bMax.Y); bw.Write(bMax.Z);
+            bw.Write(2u); // rootClusterCount = 2
+            bw.Write((byte)2); // maxLodLevel = 2
+            bw.Write((byte)0);
+            bw.Write((ushort)1); // materialCount = 1
+
+            // PageTable (pageCount * 32B)
+            ulong curOff = dataOff;
+            for (int p = 0; p < pageCount; p++)
+            {
+                byte[] pb = pageBytes[p];
+                bw.Write(curOff);
+                bw.Write((uint)pb.Length);
+                bw.Write((uint)pb.Length);
+                bw.Write(0u);
+                bw.Write((ushort)(p == 0 ? 2 : 1));
+                bw.Write(p == 0 ? ClusterLodAsset.PageFlagPinnedRoot : (ushort)0);
+                bw.Write(ClusterLodAsset.ComputeCrc32(pb));
+                bw.Write(p == 0 ? 2u : 1u);
+                curOff += (ulong)pb.Length;
+            }
+
+            // ClusterTable (clusters.Length * 48B)
+            foreach (var c in clusters)
+            {
+                bw.Write(c.sc.X); bw.Write(c.sc.Y); bw.Write(c.sc.Z); bw.Write(c.sr);
+                bw.Write(c.err);
+                bw.Write(c.perr);
+                bw.Write(c.psc.X); bw.Write(c.psc.Y); bw.Write(c.psc.Z); bw.Write(c.psr);
+                bw.Write(c.pageId);
+                bw.Write((ushort)c.off);
+                bw.Write((byte)3);
+                bw.Write((byte)1);
+                bw.Write(c.lod);
+                bw.Write((byte)0);
+            }
+
+            for (int p = 0; p < pageCount; p++)
+            {
+                bw.Write(pageBytes[p]);
+            }
+
+            return ms.ToArray();
+        }
+
+        [Fact]
+        public void GpuEvalResidentDagCut_MatchesSelectResidentCut_OnSyntheticThreeLevelAndMultiParentDag()
+        {
+            byte[] bytes = BuildSyntheticThreeLevelMultiParentDag();
+            using var ms = new MemoryStream(bytes, writable: false);
+            ClusterLodAsset asset = ClusterLodAsset.Open(ms, "<synthetic-dag>", retainBytesForPaging: true);
+
+            Assert.Equal(4, asset.DagGroupCount); // rootA->midA, midA->leafA, rootB->midB, midB->leafB
+
+            var camPos = new Vector3(0f, 5f, 12f);
+            float pxPerM = 720f;
+            float nearM = 0.05f;
+            float budgetPx = 1.0f;
+
+            var cpuCut = new List<int>();
+            var cpuMissing = new List<ushort>();
+            var gpuCut = new List<int>();
+            var gpuMissing = new List<ushort>();
+            uint[] gpuReqMask = new uint[asset.GroupBitsetWordCount];
+            bool[] pageRes = new bool[asset.PageCount];
+            pageRes[0] = true; // pinned roots always resident
+
+            // Exhaustively test all 2^6 = 64 partial residency subsets (includes mid-missing/leaf-resident & partial multi-parent joins!)
+            for (int mask = 0; mask < 64; mask++)
+            {
+                for (int p = 1; p < asset.PageCount; p++)
+                {
+                    pageRes[p] = ((mask >> (p - 1)) & 1) != 0;
+                }
+
+                asset.SelectResidentCut(camPos, pxPerM, budgetPx, pid => pageRes[pid], cpuCut, cpuMissing, nearM);
+                RunGpuResidentDagCutMirror(asset, pageRes, camPos, pxPerM, nearM, budgetPx, gpuCut, gpuReqMask);
+                asset.CollectMissingPagesForRequestedGroups(gpuReqMask, pageRes, gpuMissing);
+
+                cpuCut.Sort();
+                gpuCut.Sort();
+                Assert.Equal(cpuCut, gpuCut);
+
+                // GPU feedback requests every page needed by SelectResidentCut (and may prefetch
+                // children of partially-reachable multi-parent groups one round-trip earlier).
+                Assert.All(gpuMissing, p => Assert.False(pageRes[p]));
+                var gpuMissingSet = new HashSet<ushort>(gpuMissing);
+                foreach (ushort m in cpuMissing)
+                {
+                    Assert.Contains(m, gpuMissingSet);
+                }
+            }
+        }
+
+        [Fact]
+        public void GpuEvalResidentDagCut_MatchesSelectResidentCut_OnBakedValereTourbillonCliffs()
+        {
+            string repoRoot = FindRepoRoot();
+            string clodPath = Path.Combine(repoRoot, "assets", "maps", "sion", "valere_tourbillon_cliffs.clod");
+            Assert.True(File.Exists(clodPath), $"Expected baked cliff .clod at '{clodPath}'.");
+
+            ClusterLodAsset cliffs = ClusterLodAsset.Open(clodPath);
+            Assert.True(cliffs.DagGroupCount > 100);
+
+            Vector3 center = (cliffs.Header.BoundsMin + cliffs.Header.BoundsMax) * 0.5f;
+            var cameras = new[]
+            {
+                center + new Vector3(0f, 40f, 120f),
+                center + new Vector3(-90f, 15f, -60f),
+                center + new Vector3(260f, 140f, 220f),
+            };
+
+            var rng = new Random(unchecked((int)0xC10D_4A01u));
+            var cpuCut = new List<int>(4096);
+            var cpuMissing = new List<ushort>(256);
+            var gpuCut = new List<int>(4096);
+            var gpuMissing = new List<ushort>(256);
+            uint[] gpuReqMask = new uint[cliffs.GroupBitsetWordCount];
+            bool[] pageRes = new bool[cliffs.PageCount];
+
+            // Pre-identify pages containing LOD 1 vs LOD 0 clusters for forced mid-missing/leaf-resident case
+            var lod1Pages = new HashSet<ushort>();
+            var lod0Pages = new HashSet<ushort>();
+            for (int i = 0; i < cliffs.ClusterCount; i++)
+            {
+                ref readonly var c = ref cliffs.GetCluster(i);
+                if (c.PageId < cliffs.PinnedPageCount) continue;
+                if (c.LodLevel == 1) lod1Pages.Add(c.PageId);
+                if (c.LodLevel == 0) lod0Pages.Add(c.PageId);
+            }
+
+            // 20 subsets: 0 = pinned-only, 1 = forced mid-missing/leaf-resident, 2..19 = random partial residency
+            for (int trial = 0; trial < 20; trial++)
+            {
+                Array.Clear(pageRes);
+                for (int p = 0; p < cliffs.PinnedPageCount; p++)
+                {
+                    pageRes[p] = true;
+                }
+
+                if (trial == 1)
+                {
+                    foreach (ushort p in lod0Pages) pageRes[p] = true;
+                    foreach (ushort p in lod1Pages) pageRes[p] = false;
+                }
+                else if (trial >= 2)
+                {
+                    double prob = 0.05 + (trial - 2) * 0.05;
+                    for (int p = cliffs.PinnedPageCount; p < cliffs.PageCount; p++)
+                    {
+                        pageRes[p] = rng.NextDouble() < prob;
+                    }
+                }
+
+                Vector3 camPos = cameras[trial % cameras.Length];
+                float budgetPx = (trial % 3 == 0) ? 1.0f : 2.5f;
+
+                cliffs.SelectResidentCut(camPos, 720f, budgetPx, pid => pageRes[pid], cpuCut, cpuMissing, 0.05f);
+                RunGpuResidentDagCutMirror(cliffs, pageRes, camPos, 720f, 0.05f, budgetPx, gpuCut, gpuReqMask);
+                cliffs.CollectMissingPagesForRequestedGroups(gpuReqMask, pageRes, gpuMissing);
+
+                cpuCut.Sort();
+                gpuCut.Sort();
+                Assert.True(cpuCut.Count > 0);
+                Assert.Equal(cpuCut, gpuCut);
+
+                // GPU feedback requests every page needed by SelectResidentCut (and may prefetch
+                // children of partially-reachable multi-parent groups one round-trip earlier).
+                Assert.All(gpuMissing, p => Assert.False(pageRes[p]));
+                var gpuMissingSet = new HashSet<ushort>(gpuMissing);
+                foreach (ushort m in cpuMissing)
+                {
+                    Assert.Contains(m, gpuMissingSet);
+                }
+            }
+        }
     }
 }

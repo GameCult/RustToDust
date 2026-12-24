@@ -6,11 +6,12 @@ struct GpuClodCluster {
     vec4 sphere;        // xyz = center, w = radius
     vec4 parentSphere;  // xyz = parentCenter, w = parentRadius
     vec4 errors;        // x = error, y = parentError (1e35 for root), z = isRoot (1.0/0.0), w = lodLevel
-    uvec4 meta;         // x = pageSlot, y = pageDataOffsetTexels, z = triCount, w = matId | (vertCount << 8) | (clodFlags << 16)
+    uvec4 meta;         // x = pageId, y = pageDataOffsetTexels, z = triCount, w = matId | (vertCount << 8) | (clodFlags << 16)
+    uvec4 dagGroups;    // x = parentGroupIdx (0xFFFFFFFF if root), y = ownGroupIdx (0xFFFFFFFF if leaf), z = pad0, w = pad1
 };
 
 layout(push_constant) uniform PushConstants {
-    uint u_mode; // 0 = reset indirect commands & candidate counter, 1 = cull clusters
+    uint u_mode; // 0 = reset indirect commands & candidate counter, 1 = cull clusters, 2 = clamp indirect counters
     uint _pad0;
     uint _pad1;
     uint _pad2;
@@ -24,6 +25,7 @@ layout(set = 0, binding = 0, std140) uniform CullPhase1Ubo {
     uvec4 counts;        // x = clusterCount, y = maxMainInstances, z = maxShadowInstances, w = maxCandidateOccluded
     uvec4 hiZParams;     // x = hasPrevHiZ (0/1), y = hiZWidth, z = hiZHeight, w = hiZMipCount
     vec4 prevCamPos;     // xyz = prevCamPos, w = unused
+    uvec4 cacheParams;   // x = pageCount, y = groupCount, z = feedbackGroupOffsetWords, w = feedbackEnabled (0/1)
 } u_cull;
 
 layout(set = 0, binding = 1, std430) readonly buffer ClusterDescBuf {
@@ -53,6 +55,18 @@ layout(set = 0, binding = 6, std430) buffer CandidateBuf {
 
 layout(set = 0, binding = 7) uniform sampler2D u_prevHiZ;
 
+layout(set = 0, binding = 8, std430) readonly buffer PageResidentBuf {
+    uint slots[];
+} b_pageResident;
+
+layout(set = 0, binding = 9, std430) readonly buffer GroupResidentBuf {
+    uint bits[];
+} b_groupResident;
+
+layout(set = 0, binding = 10, std430) buffer FeedbackBuf {
+    uint words[];
+} b_feedback;
+
 float projectErrorPx(vec3 center, float radius, float err, vec3 camPos, float pxPerM, float nearM) {
     if (err <= 0.0) {
         return 0.0;
@@ -64,16 +78,34 @@ float projectErrorPx(vec3 center, float radius, float err, vec3 camPos, float px
     return (err / dist) * pxPerM;
 }
 
-bool isOnDagCut(GpuClodCluster c, vec3 camPos, float pxPerM, float nearM, float budgetPx) {
-    float ownErr = projectErrorPx(c.sphere.xyz, c.sphere.w, c.errors.x, camPos, pxPerM, nearM);
-    if (ownErr > budgetPx) {
+bool groupCanRefine(uint gIdx) {
+    if (gIdx == 0xFFFFFFFFu || gIdx >= u_cull.cacheParams.y) {
         return false;
     }
-    if (c.errors.z > 0.5) {
-        return true;
+    return ((b_groupResident.bits[gIdx >> 5u] >> (gIdx & 31u)) & 1u) != 0u;
+}
+
+// Returns: 0 = skip, 1 = draw (cut satisfied or leaf), 2 = draw (resident-parent fallback; request ownGroupIdx)
+uint evalResidentDagCut(GpuClodCluster c, vec3 camPos, float pxPerM, float nearM, float budgetPx) {
+    if (c.errors.z <= 0.5) {
+        if (!groupCanRefine(c.dagGroups.x)) {
+            return 0u;
+        }
+        float parentErr = projectErrorPx(c.parentSphere.xyz, c.parentSphere.w, c.errors.y, camPos, pxPerM, nearM);
+        if (parentErr <= budgetPx) {
+            return 0u;
+        }
     }
-    float parentErr = projectErrorPx(c.parentSphere.xyz, c.parentSphere.w, c.errors.y, camPos, pxPerM, nearM);
-    return parentErr > budgetPx;
+
+    float ownErr = projectErrorPx(c.sphere.xyz, c.sphere.w, c.errors.x, camPos, pxPerM, nearM);
+    bool wantsRefine = (ownErr > budgetPx) && (c.dagGroups.y != 0xFFFFFFFFu);
+    if (!wantsRefine) {
+        return 1u;
+    }
+    if (groupCanRefine(c.dagGroups.y)) {
+        return 0u;
+    }
+    return 2u;
 }
 
 bool sphereInFrustum(vec3 center, float radius) {
@@ -183,6 +215,15 @@ void main() {
         return;
     }
 
+    if (pc.u_mode == 2u) {
+        if (idx == 0u) {
+            b_mainCmd.mainCmd[1] = min(b_mainCmd.mainCmd[1], u_cull.counts.y);
+            b_shadowCmd.shadowCmd[1] = min(b_shadowCmd.shadowCmd[1], u_cull.counts.z);
+            b_cand.candCount = min(b_cand.candCount, u_cull.counts.w);
+        }
+        return;
+    }
+
     if (idx >= u_cull.counts.x) {
         return;
     }
@@ -192,30 +233,52 @@ void main() {
     float nearM = max(0.01, u_cull.camPosAndNear.w);
     float pxPerM = u_cull.lodParams.x;
 
-    // 1. Main view Phase 1 (DAG cut + frustum + previous-frame Hi-Z)
-    if (isOnDagCut(c, camPos, pxPerM, nearM, u_cull.lodParams.y)) {
+    // 1. Main view Phase 1 (resident DAG cut + frustum + previous-frame Hi-Z)
+    uint mainRes = evalResidentDagCut(c, camPos, pxPerM, nearM, u_cull.lodParams.y);
+    if (mainRes != 0u) {
         if (sphereInFrustum(c.sphere.xyz, c.sphere.w)) {
-            if (isOccludedByPrevHiZ(c.sphere.xyz, c.sphere.w)) {
-                uint cSlot = atomicAdd(b_cand.candCount, 1u);
-                if (cSlot < u_cull.counts.w) {
-                    b_cand.candIndices[cSlot] = idx;
+            uint pageId = c.meta.x;
+            uint atlasSlot = (pageId < u_cull.cacheParams.x) ? b_pageResident.slots[pageId] : 0xFFFFFFFFu;
+            if (atlasSlot != 0xFFFFFFFFu) {
+                if (u_cull.cacheParams.w != 0u) {
+                    atomicOr(b_feedback.words[pageId >> 5u], 1u << (pageId & 31u));
+                    if (mainRes == 2u && c.dagGroups.y < u_cull.cacheParams.y) {
+                        atomicOr(b_feedback.words[u_cull.cacheParams.z + (c.dagGroups.y >> 5u)], 1u << (c.dagGroups.y & 31u));
+                    }
                 }
-            } else {
-                uint mSlot = atomicAdd(b_mainCmd.mainCmd[1], 1u);
-                if (mSlot < u_cull.counts.y) {
-                    writeMainInstance(mSlot, c.meta);
+                if (isOccludedByPrevHiZ(c.sphere.xyz, c.sphere.w)) {
+                    uint cSlot = atomicAdd(b_cand.candCount, 1u);
+                    if (cSlot < u_cull.counts.w) {
+                        b_cand.candIndices[cSlot] = idx;
+                    }
+                } else {
+                    uint mSlot = atomicAdd(b_mainCmd.mainCmd[1], 1u);
+                    if (mSlot < u_cull.counts.y) {
+                        writeMainInstance(mSlot, uvec4(atlasSlot, c.meta.y, c.meta.z, c.meta.w));
+                    }
                 }
             }
         }
     }
 
-    // 2. Directional shadow cascade pass (coarser DAG cut + shadow max distance)
+    // 2. Directional shadow cascade pass (coarser resident DAG cut + shadow max distance)
     float shadowDist = distance(camPos, c.sphere.xyz) - c.sphere.w;
     if (shadowDist <= u_cull.lodParams.w) {
-        if (isOnDagCut(c, camPos, pxPerM, nearM, u_cull.lodParams.z)) {
-            uint sSlot = atomicAdd(b_shadowCmd.shadowCmd[1], 1u);
-            if (sSlot < u_cull.counts.z) {
-                writeShadowInstance(sSlot, c.meta);
+        uint shadowRes = evalResidentDagCut(c, camPos, pxPerM, nearM, u_cull.lodParams.z);
+        if (shadowRes != 0u) {
+            uint pageId = c.meta.x;
+            uint atlasSlot = (pageId < u_cull.cacheParams.x) ? b_pageResident.slots[pageId] : 0xFFFFFFFFu;
+            if (atlasSlot != 0xFFFFFFFFu) {
+                if (u_cull.cacheParams.w != 0u) {
+                    atomicOr(b_feedback.words[pageId >> 5u], 1u << (pageId & 31u));
+                    if (shadowRes == 2u && c.dagGroups.y < u_cull.cacheParams.y) {
+                        atomicOr(b_feedback.words[u_cull.cacheParams.z + (c.dagGroups.y >> 5u)], 1u << (c.dagGroups.y & 31u));
+                    }
+                }
+                uint sSlot = atomicAdd(b_shadowCmd.shadowCmd[1], 1u);
+                if (sSlot < u_cull.counts.z) {
+                    writeShadowInstance(sSlot, uvec4(atlasSlot, c.meta.y, c.meta.z, c.meta.w));
+                }
             }
         }
     }

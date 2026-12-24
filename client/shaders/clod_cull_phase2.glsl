@@ -7,10 +7,11 @@ struct GpuClodCluster {
     vec4 parentSphere;
     vec4 errors;
     uvec4 meta;
+    uvec4 dagGroups;
 };
 
 layout(push_constant) uniform PushConstants {
-    uint u_mode; // 0 = reset phase2Cmd, 1 = re-test candidate occluded clusters against Frame N Hi-Z
+    uint u_mode; // 0 = reset phase2Cmd, 1 = re-test candidate occluded clusters against Frame N Hi-Z, 2 = clamp phase2Cmd[1]
     uint _pad0;
     uint _pad1;
     uint _pad2;
@@ -20,7 +21,7 @@ layout(set = 0, binding = 0, std140) uniform CullPhase2Ubo {
     mat4 currViewProj;
     vec4 camPosAndNear; // xyz = camPos, w = nearPlaneM
     uvec4 hiZParams;    // x = maxCandidateOccluded, y = hiZWidth, z = hiZHeight, w = hiZMipCount
-    uvec4 limits;       // x = maxPhase2Instances, y = clusterCount, z = 0, w = 0
+    uvec4 limits;       // x = maxPhase2Instances, y = clusterCount, z = pageCount, w = 0
 } u_p2;
 
 layout(set = 0, binding = 1, std430) readonly buffer ClusterDescBuf {
@@ -41,6 +42,10 @@ layout(set = 0, binding = 4, std430) writeonly buffer Phase2InstBuf {
 } b_p2Inst;
 
 layout(set = 0, binding = 5) uniform sampler2D u_currHiZ;
+
+layout(set = 0, binding = 6, std430) readonly buffer PageResidentBuf {
+    uint slots[];
+} b_pageResident;
 
 bool isOccludedByCurrHiZ(vec3 center, float radius) {
     float nearM = max(0.01, u_p2.camPosAndNear.w);
@@ -108,6 +113,13 @@ void main() {
         return;
     }
 
+    if (pc.u_mode == 2u) {
+        if (idx == 0u) {
+            b_p2Cmd.phase2Cmd[1] = min(b_p2Cmd.phase2Cmd[1], u_p2.limits.x);
+        }
+        return;
+    }
+
     uint totalCand = min(b_cand.candCount, u_p2.hiZParams.x);
     if (idx >= totalCand) {
         return;
@@ -119,10 +131,16 @@ void main() {
     }
 
     GpuClodCluster c = b_clusters.clusters[clusterIdx];
+    uint pageId = c.meta.x;
+    uint atlasSlot = (pageId < u_p2.limits.z) ? b_pageResident.slots[pageId] : 0xFFFFFFFFu;
+    if (atlasSlot == 0xFFFFFFFFu) {
+        return;
+    }
+
     if (!isOccludedByCurrHiZ(c.sphere.xyz, c.sphere.w)) {
         uint slot = atomicAdd(b_p2Cmd.phase2Cmd[1], 1u);
         if (slot < u_p2.limits.x) {
-            b_p2Inst.phase2Meta[slot] = c.meta;
+            b_p2Inst.phase2Meta[slot] = uvec4(atlasSlot, c.meta.y, c.meta.z, c.meta.w);
         }
     }
 }

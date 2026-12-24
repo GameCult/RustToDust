@@ -1,4 +1,5 @@
 using System;
+using System.Buffers;
 using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.IO;
@@ -91,6 +92,7 @@ namespace RustToDust.Core
 
         public const ushort PageFlagPinnedRoot = 0x0001;
         public const ushort PageFlagCompressed = 0x0002;
+        public const uint InvalidGroupIndex = 0xFFFFFFFFu;
 
         private readonly ClodPageDesc[] _pages;
         private readonly ClodCluster[] _clusters;
@@ -98,6 +100,8 @@ namespace RustToDust.Core
         private readonly string? _sourcePath;
         private readonly byte[]? _retainedFileBytes;
         private readonly DagGroup[] _groupsTopDown;
+        private readonly uint[] _clusterParentGroupIdx;
+        private readonly uint[] _clusterOwnGroupIdx;
 
         private static readonly uint[] Crc32Table = BuildCrc32Table();
 
@@ -170,7 +174,9 @@ namespace RustToDust.Core
             byte[][] pinnedPages,
             string? sourcePath,
             byte[]? retainedFileBytes,
-            DagGroup[] groupsTopDown)
+            DagGroup[] groupsTopDown,
+            uint[] clusterParentGroupIdx,
+            uint[] clusterOwnGroupIdx)
         {
             Header = header;
             _pages = pages;
@@ -179,6 +185,8 @@ namespace RustToDust.Core
             _sourcePath = sourcePath;
             _retainedFileBytes = retainedFileBytes;
             _groupsTopDown = groupsTopDown;
+            _clusterParentGroupIdx = clusterParentGroupIdx;
+            _clusterOwnGroupIdx = clusterOwnGroupIdx;
         }
 
         public ClodHeader Header { get; }
@@ -187,6 +195,11 @@ namespace RustToDust.Core
         public int PageCount => _pages.Length;
         public int ClusterCount => _clusters.Length;
         public int PinnedPageCount => _pinnedPages.Length;
+        public int DagGroupCount => _groupsTopDown.Length;
+        public int PageBitsetWordCount => Math.Max(1, (_pages.Length + 31) >> 5);
+        public int GroupBitsetWordCount => Math.Max(1, (_groupsTopDown.Length + 31) >> 5);
+        public ReadOnlySpan<uint> ClusterParentGroupIndices => _clusterParentGroupIdx;
+        public ReadOnlySpan<uint> ClusterOwnGroupIndices => _clusterOwnGroupIdx;
         public string? SourcePath => _sourcePath;
 
         public ref readonly ClodPageDesc GetPageDesc(int pageId) => ref _pages[pageId];
@@ -451,7 +464,7 @@ namespace RustToDust.Core
                     pinnedPages[pi] = ReadAndVerifyPage(src, in pages[pi], pi, sourceName);
                 }
 
-                DagGroup[] groupsTopDown = BuildDagGroups(clusters);
+                DagGroup[] groupsTopDown = BuildDagGroups(clusters, out uint[] clusterParentGroupIdx, out uint[] clusterOwnGroupIdx);
 
                 return new ClusterLodAsset(
                     header,
@@ -460,7 +473,9 @@ namespace RustToDust.Core
                     pinnedPages,
                     retainAllBytes ? null : sourceName,
                     retained,
-                    groupsTopDown);
+                    groupsTopDown,
+                    clusterParentGroupIdx,
+                    clusterOwnGroupIdx);
             }
             finally
             {
@@ -765,7 +780,148 @@ namespace RustToDust.Core
             return crc ^ 0xFFFFFFFFu;
         }
 
-        private static DagGroup[] BuildDagGroups(ClodCluster[] clusters)
+        /// <summary>
+        /// Walks the top-down DAG groups and computes the prefix-resident group bitset consumed by the GPU
+        /// <c>evalResidentDagCut</c> predicate. A group can refine iff all of its parents are reachable from
+        /// root clusters via prefix-resident ancestor groups AND all of its child clusters reside in resident pages.
+        /// </summary>
+        public void ComputePrefixResidentGroups(ReadOnlySpan<bool> pageResident, Span<uint> outGroupResidentBitset)
+        {
+            if (pageResident.Length < _pages.Length)
+            {
+                throw new ArgumentException($"pageResident length ({pageResident.Length}) < PageCount ({_pages.Length}).", nameof(pageResident));
+            }
+            int requiredWords = GroupBitsetWordCount;
+            if (outGroupResidentBitset.Length < requiredWords)
+            {
+                throw new ArgumentException($"outGroupResidentBitset length ({outGroupResidentBitset.Length}) < GroupBitsetWordCount ({requiredWords}).", nameof(outGroupResidentBitset));
+            }
+
+            outGroupResidentBitset.Clear();
+            if (_groupsTopDown.Length == 0)
+            {
+                return;
+            }
+
+            bool[] clusterReachable = ArrayPool<bool>.Shared.Rent(_clusters.Length);
+            try
+            {
+                Array.Clear(clusterReachable, 0, _clusters.Length);
+                for (int i = 0; i < _clusters.Length; i++)
+                {
+                    if (_clusters[i].IsRoot && pageResident[_clusters[i].PageId])
+                    {
+                        clusterReachable[i] = true;
+                    }
+                }
+
+                for (int gi = 0; gi < _groupsTopDown.Length; gi++)
+                {
+                    ref readonly var g = ref _groupsTopDown[gi];
+
+                    bool allParentsReachable = true;
+                    for (int pi = 0; pi < g.Parents.Length; pi++)
+                    {
+                        if (!clusterReachable[g.Parents[pi]])
+                        {
+                            allParentsReachable = false;
+                            break;
+                        }
+                    }
+                    if (!allParentsReachable)
+                    {
+                        continue;
+                    }
+
+                    bool allChildrenResident = true;
+                    for (int ci = 0; ci < g.Children.Length; ci++)
+                    {
+                        if (!pageResident[_clusters[g.Children[ci]].PageId])
+                        {
+                            allChildrenResident = false;
+                            break;
+                        }
+                    }
+                    if (!allChildrenResident)
+                    {
+                        continue;
+                    }
+
+                    outGroupResidentBitset[gi >> 5] |= 1u << (gi & 31);
+                    for (int ci = 0; ci < g.Children.Length; ci++)
+                    {
+                        clusterReachable[g.Children[ci]] = true;
+                    }
+                }
+            }
+            finally
+            {
+                ArrayPool<bool>.Shared.Return(clusterReachable);
+            }
+        }
+
+        /// <summary>
+        /// Expands a GPU-populated <paramref name="requestedGroupBitset"/> into the deduplicated list of
+        /// non-resident child page IDs required to refine those groups.
+        /// </summary>
+        public void CollectMissingPagesForRequestedGroups(
+            ReadOnlySpan<uint> requestedGroupBitset,
+            ReadOnlySpan<bool> pageResident,
+            List<ushort> outMissingPages)
+        {
+            if (outMissingPages is null) throw new ArgumentNullException(nameof(outMissingPages));
+            if (pageResident.Length < _pages.Length)
+            {
+                throw new ArgumentException($"pageResident length ({pageResident.Length}) < PageCount ({_pages.Length}).", nameof(pageResident));
+            }
+
+            outMissingPages.Clear();
+            if (_groupsTopDown.Length == 0 || requestedGroupBitset.Length == 0)
+            {
+                return;
+            }
+
+            bool[] missingMarked = ArrayPool<bool>.Shared.Rent(_pages.Length);
+            try
+            {
+                Array.Clear(missingMarked, 0, _pages.Length);
+                int wordCount = Math.Min(requestedGroupBitset.Length, GroupBitsetWordCount);
+                for (int w = 0; w < wordCount; w++)
+                {
+                    uint bits = requestedGroupBitset[w];
+                    while (bits != 0u)
+                    {
+                        int bit = BitOperations.TrailingZeroCount(bits);
+                        bits &= bits - 1u;
+                        int gi = (w << 5) | bit;
+                        if (gi >= _groupsTopDown.Length)
+                        {
+                            break;
+                        }
+
+                        int[] children = _groupsTopDown[gi].Children;
+                        for (int ci = 0; ci < children.Length; ci++)
+                        {
+                            ushort pid = _clusters[children[ci]].PageId;
+                            if (!pageResident[pid] && !missingMarked[pid])
+                            {
+                                missingMarked[pid] = true;
+                                outMissingPages.Add(pid);
+                            }
+                        }
+                    }
+                }
+            }
+            finally
+            {
+                ArrayPool<bool>.Shared.Return(missingMarked);
+            }
+        }
+
+        private static DagGroup[] BuildDagGroups(
+            ClodCluster[] clusters,
+            out uint[] clusterParentGroupIdx,
+            out uint[] clusterOwnGroupIdx)
         {
             var childrenByKey = new Dictionary<DagGroupKey, List<int>>();
             var parentsByKey = new Dictionary<DagGroupKey, List<int>>();
@@ -821,7 +977,28 @@ namespace RustToDust.Core
                 return a.Parents[0].CompareTo(b.Parents[0]);
             });
 
-            return groups.ToArray();
+            var result = groups.ToArray();
+            clusterParentGroupIdx = new uint[clusters.Length];
+            clusterOwnGroupIdx = new uint[clusters.Length];
+            Array.Fill(clusterParentGroupIdx, InvalidGroupIndex);
+            Array.Fill(clusterOwnGroupIdx, InvalidGroupIndex);
+
+            for (int gi = 0; gi < result.Length; gi++)
+            {
+                uint gu = (uint)gi;
+                int[] parents = result[gi].Parents;
+                for (int pi = 0; pi < parents.Length; pi++)
+                {
+                    clusterOwnGroupIdx[parents[pi]] = gu;
+                }
+                int[] children = result[gi].Children;
+                for (int ci = 0; ci < children.Length; ci++)
+                {
+                    clusterParentGroupIdx[children[ci]] = gu;
+                }
+            }
+
+            return result;
         }
 
         private static byte[] ReadAndVerifyPage(Stream src, in ClodPageDesc page, int pageId, string sourceName)

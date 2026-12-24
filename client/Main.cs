@@ -819,10 +819,6 @@ public partial class Main : Node3D
 
         if ((_perfTargetFrames > 0 && ArenaSession.PerfEnabled) || _tourPerfEnabled || HasTourRun)
         {
-            if (_atmosphere.HeroCliffEffect is not null)
-            {
-                _atmosphere.HeroCliffEffect.ProfilingEnabled = true;
-            }
             if (_atmosphere.VolumetricEffect is not null)
             {
                 _atmosphere.VolumetricEffect.ProfilingEnabled = true;
@@ -1819,12 +1815,11 @@ public partial class Main : Node3D
             double prims = Performance.GetMonitor(Performance.Monitor.RenderTotalPrimitivesInFrame);
             double objs = Performance.GetMonitor(Performance.Monitor.RenderTotalObjectsInFrame);
             var volFx = _atmosphere.VolumetricEffect;
-            var hcFx = _atmosphere.HeroCliffEffect;
             var gcFx = _atmosphere.GroundCoverEffect;
             var csFx = _atmosphere.ContactShadowsEffect;
             GD.Print(string.Format(
                 CultureInfo.InvariantCulture,
-                "TOUR_PERF id={0} q={1} pitch={2:F1} frameMs={3:F2} vpGpuMs={4:F2} vpCpuMs={5:F2} dc={6:F0} prims={7:F0} objs={8:F0} rcga={9} kit={10} culled={11} volTot={12:F3} clouds={13:F3} godrays={14:F3} volMarch={15:F3} volComp={16:F3} hcMs={17:F3} gcTot={18:F3} csMs={19:F3} cloudSize={20}x{21}",
+                "TOUR_PERF id={0} q={1} pitch={2:F1} frameMs={3:F2} vpGpuMs={4:F2} vpCpuMs={5:F2} dc={6:F0} prims={7:F0} objs={8:F0} rcga={9} kit={10} culled={11} volTot={12:F3} clouds={13:F3} godrays={14:F3} volMarch={15:F3} volComp={16:F3} gcTot={17:F3} csMs={18:F3} cloudSize={19}x{20}",
                 pose.Id,
                 _graphicsSettings.TerrainQuality,
                 pose.PitchDeg,
@@ -1842,7 +1837,6 @@ public partial class Main : Node3D
                 volFx?.LastGodrayGpuMs ?? 0.0,
                 volFx?.LastMarchGpuMs ?? 0.0,
                 volFx?.LastCompGpuMs ?? 0.0,
-                hcFx?.LastDrawGpuMs ?? 0.0,
                 gcFx?.LastTotalGpuMs ?? 0.0,
                 csFx?.LastGpuMs ?? 0.0,
                 volFx?.LastCloudSize.X ?? 0,
@@ -2269,12 +2263,9 @@ public partial class Main : Node3D
         }
         _foliage.SyncBackdrop(_menuSionData, _camera.GlobalPosition);
         _props.SyncBackdrop(_menuSionData, _camera.GlobalPosition);
-        SyncHeroCliffEffect(_menuSionData);
+        _rig.SyncClusterLod(_menuSionData, _elapsedSeconds, flushSync: false);
         _groundCover.Sync(_terrain, _menuSionData, _atmosphere, _camera.GlobalPosition, _elapsedSeconds);
     }
-
-    private void SyncHeroCliffEffect(SionMapData? sionMap) =>
-        _rig.SyncHeroCliffEffect(sionMap, _rig.WorldViewport, _graphicsSettings, _elapsedSeconds);
 
     private void EnsureMenuSionBackdrop()
     {
@@ -5427,10 +5418,6 @@ public partial class Main : Node3D
         int ticks = Math.Max(1, _perfPhysicsTicks);
         GD.Print($"StepBreakdownMs/tick: ring={ArenaSession.PerfRingMs / ticks:F2} nav={ArenaSession.PerfNavMs / ticks:F2} ai={ArenaSession.PerfAiMs / ticks:F2} drive={ArenaSession.PerfDriveMs / ticks:F2} world={ArenaSession.PerfWorldMs / ticks:F2} sync={ArenaSession.PerfBodySyncMs / ticks:F2} detect={ArenaSession.PerfDetectMs / ticks:F2} weapons={ArenaSession.PerfWeaponsMs / ticks:F2} drones={ArenaSession.PerfDronesMs / ticks:F2}");
         GD.Print($"CombatProbes: syncDamageHeatMsTotal={VehicleVisualInstance.PerfDamageHeatMs:F2} matDups={VehicleVisualInstance.PerfMaterialDupCount} bakeTileMsTotal={TerrainRenderer.PerfBakeTileMs:F2} bakeTileCalls={TerrainRenderer.PerfBakeTileCalls} debrisActive={_arena.Debris.ActiveCount} gpuSparksEmitted={_arena.GpuSparks.TotalEmittedCount} volEmitters={_arena.Volumetrics.ActiveEmitterCount} volImpulses={_arena.Volumetrics.ActiveImpulseCount} flashLightsPeak={_arena.Particles.PeakFlashLightCount} tracers={_session?.ViewState.Tracers.Count ?? 0}");
-        if (_atmosphere.HeroCliffEffect is { } hcFx)
-        {
-            GD.Print($"Cut75bHeroCliffGpuMs: draw={hcFx.LastDrawGpuMs:F3} active={hcFx.IsActiveThisFrame}");
-        }
         if (_atmosphere.GroundCoverEffect is { } gcFx)
         {
             GD.Print($"Cut13f3bGroundCoverGpuMs: total={gcFx.LastTotalGpuMs:F3} cull={gcFx.LastCullGpuMs:F3} draw={gcFx.LastDrawGpuMs:F3} active={gcFx.GroundCoverActive}");

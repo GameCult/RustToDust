@@ -28,10 +28,14 @@ public sealed partial class ClusterLodRenderer : Node3D
         public Vector4 Sphere;       // xyz = center, w = radius
         public Vector4 ParentSphere; // xyz = parentCenter, w = parentRadius
         public Vector4 Errors;       // x = error, y = parentError (1e35 for root), z = isRoot, w = lodLevel
-        public uint PageSlot;
+        public uint PageId;          // logical page ID (translated to atlasSlot via PageResidentBuf)
         public uint PageDataOffsetTexels;
         public uint TriCount;
         public uint PackedMetaW;     // materialId | (vertCount << 8) | (clodFlags << 16)
+        public uint ParentGroupIdx;  // 0xFFFFFFFF if root
+        public uint OwnGroupIdx;     // 0xFFFFFFFF if leaf
+        public uint Pad0;
+        public uint Pad1;
     }
 
     [StructLayout(LayoutKind.Sequential, Pack = 4)]
@@ -50,6 +54,10 @@ public sealed partial class ClusterLodRenderer : Node3D
         public uint HiZHeight;
         public uint HiZMipCount;
         public Vector4 PrevCamPos;
+        public uint PageCount;
+        public uint GroupCount;
+        public uint FeedbackGroupOffsetWords;
+        public uint FeedbackEnabled;
     }
 
     private readonly struct FrameDispatchParams
@@ -83,6 +91,8 @@ public sealed partial class ClusterLodRenderer : Node3D
     private readonly byte[] _cullUboBytes = new byte[CullPhase1UboBytes];
     private readonly byte[] _mode0PushBytes = new byte[16];
     private readonly byte[] _mode1PushBytes = new byte[16];
+    private readonly byte[] _mode2PushBytes = new byte[16];
+    private readonly ClusterPageCache _pageCache = new();
 
     private Camera3D? _camera;
     private Viewport? _viewport;
@@ -116,8 +126,9 @@ public sealed partial class ClusterLodRenderer : Node3D
 
     private Rid _clusterDescSsboRd;
     private Rid _candidateOccludedSsboRd;
-    private Rid _pageAtlasTexRd;
     private int _uploadedClusterCount;
+    private int _uploadedPageCount;
+    private int _uploadedGroupCount;
 
     private ClusterLodAsset? _asset;
     private string? _loadedClodPath;
@@ -130,12 +141,50 @@ public sealed partial class ClusterLodRenderer : Node3D
     public bool IsActive => _isActive && _asset is not null && !_rdFailed && !_isHeadless;
     public int LoadedClusterCount => _asset?.ClusterCount ?? 0;
     public int LoadedPageCount => _asset?.PageCount ?? 0;
+    public int PinnedPageCount => _pageCache.PinnedPageCount;
+    public int ResidentPageCount => _pageCache.ResidentPageCount;
+    public int PendingIoCount => _pageCache.PendingIoCount;
+    public int EvictionCount => _pageCache.EvictionCount;
+    public int MaxAtlasSlots => _pageCache.MaxAtlasSlots;
+    public bool SynchronousStreaming { get; set; }
 
     public ClusterLodRenderer()
     {
         _isHeadless = string.Equals(DisplayServer.GetName(), "headless", StringComparison.OrdinalIgnoreCase);
         BitConverter.TryWriteBytes(_mode0PushBytes.AsSpan(0, 4), 0u);
         BitConverter.TryWriteBytes(_mode1PushBytes.AsSpan(0, 4), 1u);
+        BitConverter.TryWriteBytes(_mode2PushBytes.AsSpan(0, 4), 2u);
+    }
+
+    public void ConfigureCacheBudgetForTest(int maxAtlasSlots)
+    {
+        _pageCache.ConfigureCacheBudgetForTest(maxAtlasSlots);
+        if (_asset is not null && !_isHeadless && !_rdFailed && RenderingServer.GetRenderingDevice() is not null)
+        {
+            UploadAssetToGpu(_asset);
+            RenderingServer.ForceSync();
+        }
+    }
+
+    public void FlushPendingPagesSync()
+    {
+        if (!_isActive || _asset is null || _rdFailed || _isHeadless || RenderingServer.GetRenderingDevice() is null)
+        {
+            return;
+        }
+        if (!TryComputeCameraCutParams(out System.Numerics.Vector3 camPos, out float pxPerM, out float nearM))
+        {
+            return;
+        }
+        float budgetPx = _mainErrorBudgetPx;
+        RenderingServer.CallOnRenderThread(Callable.From(() =>
+        {
+            if (_rdInitialized && !_rdFailed && _rd is not null && _pageCache.IsMounted)
+            {
+                _pageCache.FlushPagesForCameraSync(_rd, camPos, pxPerM, nearM, budgetPx);
+            }
+        }));
+        RenderingServer.ForceSync();
     }
 
     public void Bind(Camera3D camera, Viewport? viewport, ClusterHiZCompositorEffect? hiZEffect)
@@ -435,11 +484,13 @@ public sealed partial class ClusterLodRenderer : Node3D
             _cliffMat.SetShaderParameter("u_bounds_size", bSize);
         }
 
-        // Pack cluster descriptors
+        // Pack 80-byte cluster descriptors (logical PageId + DAG group indices; dynamic pages stream on demand)
         int clusterCount = asset.ClusterCount;
         var gpuClusters = new GpuClodCluster[clusterCount];
         uint clodFlagsByte = asset.Header.Flags & 0xFFu;
         ReadOnlySpan<ClodCluster> srcClusters = asset.Clusters;
+        ReadOnlySpan<uint> parentGroups = asset.ClusterParentGroupIndices;
+        ReadOnlySpan<uint> ownGroups = asset.ClusterOwnGroupIndices;
         for (int i = 0; i < clusterCount; i++)
         {
             ref readonly ClodCluster c = ref srcClusters[i];
@@ -450,27 +501,49 @@ public sealed partial class ClusterLodRenderer : Node3D
                 Sphere = new Vector4(c.SphereCenter.X, c.SphereCenter.Y, c.SphereCenter.Z, c.SphereRadius),
                 ParentSphere = new Vector4(c.ParentSphereCenter.X, c.ParentSphereCenter.Y, c.ParentSphereCenter.Z, c.ParentSphereRadius),
                 Errors = new Vector4(c.Error, parentErr, c.IsRoot ? 1f : 0f, c.LodLevel),
-                PageSlot = c.PageId,
+                PageId = c.PageId,
                 PageDataOffsetTexels = (uint)(c.PageDataOffset >> 3),
                 TriCount = c.TriangleCount,
-                PackedMetaW = packedMetaW
+                PackedMetaW = packedMetaW,
+                ParentGroupIdx = parentGroups[i],
+                OwnGroupIdx = ownGroups[i],
+                Pad0 = 0u,
+                Pad1 = 0u
             };
         }
         byte[] clusterBytes = new byte[clusterCount * GpuClusterBytes];
         MemoryMarshal.AsBytes(gpuClusters.AsSpan()).CopyTo(clusterBytes);
 
-        // Decode all pages into contiguous 8192 x pageCount RGBA16UI byte buffer (65536B per row)
-        int pageCount = asset.PageCount;
-        const int rowBytes = PageAtlasWidthTexels * 8;
-        byte[] atlasBytes = new byte[pageCount * rowBytes];
-        for (int p = 0; p < pageCount; p++)
-        {
-            byte[] pageData = asset.ReadPage((ushort)p);
-            int copyLen = Math.Min(pageData.Length, rowBytes);
-            Buffer.BlockCopy(pageData, 0, atlasBytes, p * rowBytes, copyLen);
-        }
+        RenderingServer.CallOnRenderThread(Callable.From(() => RenderThreadUploadAsset(asset, clusterBytes, clusterCount)));
+    }
 
-        RenderingServer.CallOnRenderThread(Callable.From(() => RenderThreadUploadAsset(clusterBytes, clusterCount, atlasBytes, pageCount)));
+    private bool TryComputeCameraCutParams(out System.Numerics.Vector3 camPos, out float pxPerM, out float nearM)
+    {
+        camPos = default;
+        pxPerM = 720f;
+        nearM = 0.05f;
+        if (_camera is null || !GodotObject.IsInstanceValid(_camera) || !_camera.IsInsideTree())
+        {
+            return false;
+        }
+        Viewport? vp = _viewport;
+        if (vp is null || !GodotObject.IsInstanceValid(vp))
+        {
+            return false;
+        }
+        Vector2I vpSize = vp is SubViewport subVp
+            ? subVp.Size
+            : (Vector2I)vp.GetVisibleRect().Size;
+        if (vpSize.X < 2 || vpSize.Y < 2)
+        {
+            return false;
+        }
+        Vector3 gp = _camera.GlobalPosition;
+        camPos = new System.Numerics.Vector3(gp.X, gp.Y, gp.Z);
+        nearM = MathF.Max(0.01f, _camera.Near);
+        float tanHalfFov = MathF.Tan(Mathf.DegToRad(_camera.Fov) * 0.5f);
+        pxPerM = (vpSize.Y * 0.5f) / MathF.Max(1e-4f, tanHalfFov);
+        return true;
     }
 
     private void OnFramePreDraw()
@@ -620,7 +693,7 @@ public sealed partial class ClusterLodRenderer : Node3D
         _rdInitialized = true;
     }
 
-    private void RenderThreadUploadAsset(byte[] clusterBytes, int clusterCount, byte[] atlasBytes, int pageCount)
+    private void RenderThreadUploadAsset(ClusterLodAsset asset, byte[] clusterBytes, int clusterCount)
     {
         if (!_rdInitialized)
         {
@@ -636,54 +709,42 @@ public sealed partial class ClusterLodRenderer : Node3D
             _rd.FreeRid(_clusterDescSsboRd);
             _clusterDescSsboRd = new Rid();
         }
-        if (_pageAtlasTexRd.IsValid)
+        if (_pageAtlasTex2dRd is not null && _dummyPageAtlasRd.IsValid)
         {
-            if (_pageAtlasTex2dRd is not null && _dummyPageAtlasRd.IsValid)
-            {
-                _pageAtlasTex2dRd.TextureRdRid = _dummyPageAtlasRd;
-            }
-            _rd.FreeRid(_pageAtlasTexRd);
-            _pageAtlasTexRd = new Rid();
+            _pageAtlasTex2dRd.TextureRdRid = _dummyPageAtlasRd;
         }
 
         _clusterDescSsboRd = _rd.StorageBufferCreate((uint)clusterBytes.Length, clusterBytes);
-
-        var atlasFmt = new RDTextureFormat
+        bool cacheOk = _pageCache.MountAsset(_rd, asset);
+        if (!_clusterDescSsboRd.IsValid || !cacheOk || !_pageCache.PageAtlasTexRd.IsValid)
         {
-            TextureType = RenderingDevice.TextureType.Type2D,
-            Format = RenderingDevice.DataFormat.R16G16B16A16Uint,
-            Width = PageAtlasWidthTexels,
-            Height = (uint)Math.Max(1, pageCount),
-            Depth = 1,
-            Mipmaps = 1,
-            ArrayLayers = 1,
-            Samples = RenderingDevice.TextureSamples.Samples1,
-            UsageBits = RenderingDevice.TextureUsageBits.SamplingBit | RenderingDevice.TextureUsageBits.CanUpdateBit
-        };
-        _pageAtlasTexRd = _rd.TextureCreate(atlasFmt, new RDTextureView(), new Godot.Collections.Array<byte[]> { atlasBytes });
-        if (!_clusterDescSsboRd.IsValid || !_pageAtlasTexRd.IsValid)
-        {
-            GD.PrintErr("ClusterLodRenderer: failed to upload cluster descriptors or page atlas to RenderingDevice.");
+            GD.PrintErr("ClusterLodRenderer: failed to upload cluster descriptors or mount ClusterPageCache.");
             _rdFailed = true;
             return;
         }
 
         if (_pageAtlasTex2dRd is not null)
         {
-            _pageAtlasTex2dRd.TextureRdRid = _pageAtlasTexRd;
+            _pageAtlasTex2dRd.TextureRdRid = _pageCache.PageAtlasTexRd;
         }
         _uploadedClusterCount = clusterCount;
+        _uploadedPageCount = asset.PageCount;
+        _uploadedGroupCount = asset.DagGroupCount;
 
         if (_hiZEffect is not null)
         {
             Rid descRd = _clusterDescSsboRd;
             Rid candRd = _candidateOccludedSsboRd;
-            Rid atlasRd = _pageAtlasTexRd;
+            Rid atlasRd = _pageCache.PageAtlasTexRd;
+            Rid pageResRd = _pageCache.PageResidentSsboRd;
+            int pageCount = asset.PageCount;
             _hiZEffect.UpdateClusterBinding(b =>
             {
                 b.ClusterDescSsboRd = descRd;
                 b.CandidateOccludedSsboRd = candRd;
                 b.PageAtlasTexRd = atlasRd;
+                b.PageResidentSsboRd = pageResRd;
+                b.PageCount = pageCount;
             });
             _hiZEffect.ResetTemporalHistory();
         }
@@ -691,11 +752,27 @@ public sealed partial class ClusterLodRenderer : Node3D
 
     private void RenderThreadDispatchPhase1(FrameDispatchParams p)
     {
-        if (!_rdInitialized || _rdFailed || _rd is null || _uploadedClusterCount <= 0)
+        if (!_rdInitialized || _rdFailed || _rd is null || _uploadedClusterCount <= 0 || !_pageCache.IsMounted)
         {
             return;
         }
         if (!_clusterDescSsboRd.IsValid || !_mainCmdRd.IsValid || !_mainBufRd.IsValid || !_shadowCmdRd.IsValid || !_shadowBufRd.IsValid)
+        {
+            return;
+        }
+
+        if (SynchronousStreaming)
+        {
+            _pageCache.FlushPagesForCameraSync(
+                _rd,
+                new System.Numerics.Vector3(p.CamPos.X, p.CamPos.Y, p.CamPos.Z),
+                p.PxPerMeterAtUnitDist,
+                p.NearM,
+                p.MainErrorBudgetPx);
+        }
+
+        _pageCache.BeginFrame(_rd, out Rid feedbackSsboRd, out int ringIdx, out bool feedbackEnabled);
+        if (!feedbackSsboRd.IsValid)
         {
             return;
         }
@@ -741,7 +818,11 @@ public sealed partial class ClusterLodRenderer : Node3D
             HiZWidth = (uint)hiZSize.X,
             HiZHeight = (uint)hiZSize.Y,
             HiZMipCount = (uint)hiZMips,
-            PrevCamPos = new Vector4(prevCamPos.X, prevCamPos.Y, prevCamPos.Z, 0f)
+            PrevCamPos = new Vector4(prevCamPos.X, prevCamPos.Y, prevCamPos.Z, 0f),
+            PageCount = (uint)_uploadedPageCount,
+            GroupCount = (uint)_uploadedGroupCount,
+            FeedbackGroupOffsetWords = (uint)_pageCache.PageBitsetWordCount,
+            FeedbackEnabled = feedbackEnabled ? 1u : 0u
         };
         MemoryMarshal.Write(_cullUboBytes.AsSpan(0, (int)CullPhase1UboBytes), in ubo);
         _rd.BufferUpdate(_cullUboRid, 0u, CullPhase1UboBytes, _cullUboBytes);
@@ -763,11 +844,17 @@ public sealed partial class ClusterLodRenderer : Node3D
         var u7 = new RDUniform { UniformType = RenderingDevice.UniformType.SamplerWithTexture, Binding = 7 };
         u7.AddId(_nearestMipSamplerRid);
         u7.AddId(prevHiZRd);
+        var u8 = new RDUniform { UniformType = RenderingDevice.UniformType.StorageBuffer, Binding = 8 };
+        u8.AddId(_pageCache.PageResidentSsboRd);
+        var u9 = new RDUniform { UniformType = RenderingDevice.UniformType.StorageBuffer, Binding = 9 };
+        u9.AddId(_pageCache.GroupResidentSsboRd);
+        var u10 = new RDUniform { UniformType = RenderingDevice.UniformType.StorageBuffer, Binding = 10 };
+        u10.AddId(feedbackSsboRd);
 
         Rid uSet = UniformSetCacheRD.GetCache(
             _cullShaderRid,
             0,
-            new Godot.Collections.Array<RDUniform> { u0, u1, u2, u3, u4, u5, u6, u7 });
+            new Godot.Collections.Array<RDUniform> { u0, u1, u2, u3, u4, u5, u6, u7, u8, u9, u10 });
 
         uint groups = (uint)((_uploadedClusterCount + 63) / 64);
 
@@ -781,10 +868,21 @@ public sealed partial class ClusterLodRenderer : Node3D
 
         _rd.ComputeListAddBarrier(cl);
 
-        // Mode 1: evaluate DAG cut + frustum + previous-frame Hi-Z + shadow distance
+        // Mode 1: evaluate resident DAG cut + frustum + previous-frame Hi-Z + shadow distance + feedback
         _rd.ComputeListSetPushConstant(cl, _mode1PushBytes, (uint)_mode1PushBytes.Length);
         _rd.ComputeListDispatch(cl, Math.Max(1u, groups), 1u, 1u);
+
+        _rd.ComputeListAddBarrier(cl);
+
+        // Mode 2: clamp mainCmd[1], shadowCmd[1], and candCount to hard buffer capacities
+        _rd.ComputeListSetPushConstant(cl, _mode2PushBytes, (uint)_mode2PushBytes.Length);
+        _rd.ComputeListDispatch(cl, 1u, 1u, 1u);
         _rd.ComputeListEnd();
+
+        if (feedbackEnabled)
+        {
+            _pageCache.SubmitFeedbackReadback(_rd, ringIdx);
+        }
     }
 
     private static void ExtractFrustumPlanes(
@@ -878,6 +976,7 @@ public sealed partial class ClusterLodRenderer : Node3D
             return;
         }
 
+        _pageCache.DisposeRdResources(rd);
         if (_cullPipeRid.IsValid) { rd.FreeRid(_cullPipeRid); _cullPipeRid = new Rid(); }
         if (_cullShaderRid.IsValid) { rd.FreeRid(_cullShaderRid); _cullShaderRid = new Rid(); }
         if (_cullUboRid.IsValid) { rd.FreeRid(_cullUboRid); _cullUboRid = new Rid(); }
@@ -885,7 +984,6 @@ public sealed partial class ClusterLodRenderer : Node3D
         if (_fallbackHiZRid.IsValid) { rd.FreeRid(_fallbackHiZRid); _fallbackHiZRid = new Rid(); }
         if (_clusterDescSsboRd.IsValid) { rd.FreeRid(_clusterDescSsboRd); _clusterDescSsboRd = new Rid(); }
         if (_candidateOccludedSsboRd.IsValid) { rd.FreeRid(_candidateOccludedSsboRd); _candidateOccludedSsboRd = new Rid(); }
-        if (_pageAtlasTexRd.IsValid) { rd.FreeRid(_pageAtlasTexRd); _pageAtlasTexRd = new Rid(); }
         if (_dummyPageAtlasRd.IsValid) { rd.FreeRid(_dummyPageAtlasRd); _dummyPageAtlasRd = new Rid(); }
     }
 }

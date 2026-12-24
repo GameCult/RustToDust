@@ -139,7 +139,7 @@ void main() {
     vec2 uv = (corner == 0u) ? uv0 : ((corner == 1u) ? uv1 : uv2);
     vec4 mask = (corner == 0u) ? m0 : ((corner == 1u) ? m1 : m2);
 
-    // Exact (T, B) Jacobian matching hero_cliff_tess_tes.glsl:57-95
+    // Exact (T, B) Jacobian from triangle vertices/UVs
     vec3 dp1 = p1 - p0;
     vec3 dp2 = p2 - p0;
     vec2 duv1 = uv1 - uv0;

@@ -6,8 +6,8 @@ using Godot;
 namespace RustToDust.Client;
 
 /// <summary>
-/// PostOpaque Forward+ Vulkan compositor effect (cut-vg3) placed at index 1 in
-/// <see cref="AtmosphereSystem"/> (<c>[HeroCliffEffect, ClusterHiZEffect, GroundCoverEffect, ContactShadowsEffect, VolumetricEffect]</c>):
+/// PostOpaque Forward+ Vulkan compositor effect (cut-vg3) placed at index 0 in
+/// <see cref="AtmosphereSystem"/> (<c>[ClusterHiZEffect, GroundCoverEffect, ContactShadowsEffect, VolumetricEffect]</c>):
 /// <list type="bullet">
 /// <item>Pass 2a (<c>clod_hiz_downsample.glsl</c>): builds a full Reverse-Z conservative <c>min</c> Hi-Z pyramid
 /// (with odd-edge extra taps for non-PoT viewports) from the opaque depth buffer.</item>
@@ -37,7 +37,7 @@ public sealed partial class ClusterHiZCompositorEffect : CompositorEffect
         public uint HiZMipCount;
         public uint MaxPhase2Instances;
         public uint ClusterCount;
-        public uint Pad0;
+        public uint PageCount;
         public uint Pad1;
     }
 
@@ -66,12 +66,14 @@ public sealed partial class ClusterHiZCompositorEffect : CompositorEffect
     {
         public bool Active;
         public int ClusterCount;
+        public int PageCount;
         public int MaxCandidateOccluded;
         public Vector3 BoundsMin;
         public Vector3 BoundsSize;
         public Rid ClusterDescSsboRd;
         public Rid CandidateOccludedSsboRd;
         public Rid PageAtlasTexRd;
+        public Rid PageResidentSsboRd;
 
         public TerrainPbrAssets? PbrAssets;
         public Texture? SkyViewTex;
@@ -143,6 +145,7 @@ public sealed partial class ClusterHiZCompositorEffect : CompositorEffect
     private readonly byte[] _hiZPushBytes = new byte[32];
     private readonly byte[] _mode0PushBytes = new byte[16];
     private readonly byte[] _mode1PushBytes = new byte[16];
+    private readonly byte[] _mode2PushBytes = new byte[16];
 
     private bool _hasPrevHiZ;
     private Rid _prevHiZTexRd;
@@ -166,6 +169,7 @@ public sealed partial class ClusterHiZCompositorEffect : CompositorEffect
 
         BitConverter.TryWriteBytes(_mode0PushBytes.AsSpan(0, 4), 0u);
         BitConverter.TryWriteBytes(_mode1PushBytes.AsSpan(0, 4), 1u);
+        BitConverter.TryWriteBytes(_mode2PushBytes.AsSpan(0, 4), 2u);
     }
 
     public void UpdateClusterBinding(Action<ClusterSceneBinding> update)
@@ -271,12 +275,14 @@ public sealed partial class ClusterHiZCompositorEffect : CompositorEffect
             {
                 Active = _binding.Active,
                 ClusterCount = _binding.ClusterCount,
+                PageCount = _binding.PageCount,
                 MaxCandidateOccluded = _binding.MaxCandidateOccluded,
                 BoundsMin = _binding.BoundsMin,
                 BoundsSize = _binding.BoundsSize,
                 ClusterDescSsboRd = _binding.ClusterDescSsboRd,
                 CandidateOccludedSsboRd = _binding.CandidateOccludedSsboRd,
                 PageAtlasTexRd = _binding.PageAtlasTexRd,
+                PageResidentSsboRd = _binding.PageResidentSsboRd,
                 PbrAssets = _binding.PbrAssets,
                 SkyViewTex = _binding.SkyViewTex,
                 SurfaceTex = _binding.SurfaceTex,
@@ -311,6 +317,7 @@ public sealed partial class ClusterHiZCompositorEffect : CompositorEffect
 
         bool canRunPhase2 = snap.ClusterDescSsboRd.IsValid
             && snap.CandidateOccludedSsboRd.IsValid
+            && snap.PageResidentSsboRd.IsValid
             && snap.PageAtlasTexRd.IsValid
             && rd.TextureIsValid(snap.PageAtlasTexRd);
 
@@ -424,13 +431,14 @@ public sealed partial class ClusterHiZCompositorEffect : CompositorEffect
             HiZHeight = (uint)hiZ.Size.Y,
             HiZMipCount = (uint)hiZ.MipCount,
             MaxPhase2Instances = MaxPhase2Instances,
-            ClusterCount = (uint)snap.ClusterCount
+            ClusterCount = (uint)snap.ClusterCount,
+            PageCount = (uint)Math.Max(1, snap.PageCount)
         };
         WriteStructToBytes(in p2Ubo, _phase2UboBytes);
         rd.BufferUpdate(_phase2UboRid, 0u, Phase2UboBytes, _phase2UboBytes);
 
-        // Compute pass: reset phase2Cmd then re-test candidate occluded clusters against Frame N Hi-Z
-        Rid cullSet = GetPhase2CullUniformSet(snap.ClusterDescSsboRd, snap.CandidateOccludedSsboRd, hiZ.TexRid);
+        // Compute pass: reset phase2Cmd, re-test candidate occluded clusters against Frame N Hi-Z, then clamp phase2Cmd[1]
+        Rid cullSet = GetPhase2CullUniformSet(snap.ClusterDescSsboRd, snap.CandidateOccludedSsboRd, hiZ.TexRid, snap.PageResidentSsboRd);
         uint candGroups = (uint)((Math.Min(snap.ClusterCount, Math.Max(1, snap.MaxCandidateOccluded)) + 63) / 64);
 
         long cl = rd.ComputeListBegin();
@@ -442,6 +450,10 @@ public sealed partial class ClusterHiZCompositorEffect : CompositorEffect
         rd.ComputeListAddBarrier(cl);
         rd.ComputeListSetPushConstant(cl, _mode1PushBytes, (uint)_mode1PushBytes.Length);
         rd.ComputeListDispatch(cl, Math.Max(1u, candGroups), 1u, 1u);
+
+        rd.ComputeListAddBarrier(cl);
+        rd.ComputeListSetPushConstant(cl, _mode2PushBytes, (uint)_mode2PushBytes.Length);
+        rd.ComputeListDispatch(cl, 1u, 1u, 1u);
         rd.ComputeListEnd();
 
         // Graphics pass: DrawListDrawIndirect for newly disoccluded clusters
@@ -598,7 +610,7 @@ public sealed partial class ClusterHiZCompositorEffect : CompositorEffect
         return UniformSetCacheRD.GetCache(_hiZShaderRid, 0, new Godot.Collections.Array<RDUniform> { u0, u1 });
     }
 
-    private Rid GetPhase2CullUniformSet(Rid clusterDescSsbo, Rid candidateSsbo, Rid currHiZTex)
+    private Rid GetPhase2CullUniformSet(Rid clusterDescSsbo, Rid candidateSsbo, Rid currHiZTex, Rid pageResidentSsbo)
     {
         var u0 = new RDUniform { UniformType = RenderingDevice.UniformType.UniformBuffer, Binding = 0 };
         u0.AddId(_phase2UboRid);
@@ -613,10 +625,12 @@ public sealed partial class ClusterHiZCompositorEffect : CompositorEffect
         var u5 = new RDUniform { UniformType = RenderingDevice.UniformType.SamplerWithTexture, Binding = 5 };
         u5.AddId(_nearestMipClampSamplerRid);
         u5.AddId(currHiZTex);
+        var u6 = new RDUniform { UniformType = RenderingDevice.UniformType.StorageBuffer, Binding = 6 };
+        u6.AddId(pageResidentSsbo);
         return UniformSetCacheRD.GetCache(
             _cullPhase2ShaderRid,
             0,
-            new Godot.Collections.Array<RDUniform> { u0, u1, u2, u3, u4, u5 });
+            new Godot.Collections.Array<RDUniform> { u0, u1, u2, u3, u4, u5, u6 });
     }
 
     private Rid GetDisoccDrawUniformSet(

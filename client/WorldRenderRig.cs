@@ -14,8 +14,6 @@ public sealed class WorldRenderRig
 {
     private Node? _worldParent;
     private GraphicsSettings _graphicsSettings = new();
-    private SionHeroCliffMesh? _heroCliffMesh;
-    private string? _heroCliffLoadedDir;
     private bool _hasBoundMapKind;
     private ArenaMapKind _lastBoundMapKind = ArenaMapKind.Sion;
 
@@ -213,7 +211,7 @@ public sealed class WorldRenderRig
             Foliage.Sync(state, Camera.GlobalPosition);
             Props.Sync(state, Camera.GlobalPosition);
             SionWater.Sync(state, Camera.GlobalPosition);
-            SyncHeroCliffEffect(state.SionMap, WorldViewport, _graphicsSettings, elapsedSeconds);
+            SyncClusterLod(state.SionMap, elapsedSeconds, flushTilesSync);
             GroundCover.Sync(Terrain, state.SionMap, Atmosphere, Camera.GlobalPosition, elapsedSeconds);
         }
         else
@@ -229,7 +227,7 @@ public sealed class WorldRenderRig
             {
                 Arena.Sync(session, elapsedSeconds, 0f, 1f);
             }
-            SyncHeroCliffEffect(null, WorldViewport, _graphicsSettings, elapsedSeconds);
+            SyncClusterLod(null, elapsedSeconds, flushTilesSync);
             GroundCover.Sync(Terrain, null, Atmosphere, Camera.GlobalPosition, elapsedSeconds);
         }
     }
@@ -312,7 +310,7 @@ public sealed class WorldRenderRig
             SionWater.Sync(state, Camera.GlobalPosition);
             Foliage.Sync(state, Camera.GlobalPosition);
             Props.Sync(state, Camera.GlobalPosition);
-            SyncHeroCliffEffect(state.SionMap, WorldViewport, _graphicsSettings, elapsedSeconds);
+            SyncClusterLod(state.SionMap, elapsedSeconds, flushTilesSync);
             GroundCover.Sync(Terrain, state.SionMap, Atmosphere, Camera.GlobalPosition, elapsedSeconds);
         }
         else
@@ -320,91 +318,26 @@ public sealed class WorldRenderRig
             SionOccluders.Unload();
             FortressBreach.ClearVisuals();
             SionWater.HideWater();
-            SyncHeroCliffEffect(null, WorldViewport, _graphicsSettings, elapsedSeconds);
+            SyncClusterLod(null, elapsedSeconds, flushTilesSync);
             GroundCover.Sync(Terrain, null, Atmosphere, Camera.GlobalPosition, elapsedSeconds);
         }
     }
 
-    public void SyncHeroCliffEffect(SionMapData? sionMap, Viewport? viewport, GraphicsSettings settings, float elapsedSeconds)
+    public void SyncClusterLod(SionMapData? sionMap, float elapsedSeconds, bool flushSync)
     {
-        if (Atmosphere is null || Atmosphere.HeroCliffEffect is not { } hcFx)
-        {
-            Terrain?.SetHeroCliffActive(false);
-            return;
-        }
-        if (Terrain is null)
-        {
-            hcFx.SetActive(false);
-            return;
-        }
-
-        if (sionMap is null)
+        if (sionMap is null || Terrain is null || Atmosphere is null || ClusterLod is null)
         {
             ClusterLod?.SetActive(false);
-            hcFx.SetActive(false);
             Terrain?.SetHeroCliffActive(false);
             return;
         }
 
-        Viewport? effectiveViewport = viewport ?? WorldViewport;
         string clodPath = Path.Combine(sionMap.DirectoryPath, "valere_tourbillon_cliffs.clod");
-        bool clusterCliffActive = ClusterLod is not null
-            && ClusterLod.TryMountClodFile(clodPath, Terrain, Atmosphere, elapsedSeconds);
-        if (clusterCliffActive)
+        bool active = ClusterLod.TryMountClodFile(clodPath, Terrain, Atmosphere, elapsedSeconds);
+        if (active && flushSync)
         {
-            hcFx.SetActive(false);
-            Terrain.SetHeroCliffActive(clusterCliffActive || hcFx.CanRenderThisFrame(effectiveViewport));
-            return;
+            ClusterLod.FlushPendingPagesSync();
         }
-
-        if (!string.Equals(_heroCliffLoadedDir, sionMap.DirectoryPath, StringComparison.OrdinalIgnoreCase))
-        {
-            _heroCliffLoadedDir = sionMap.DirectoryPath;
-            string rclfPath = Path.Combine(sionMap.DirectoryPath, "valere_tourbillon_cliffs.rclf");
-            _heroCliffMesh = SionHeroCliffMesh.TryLoad(rclfPath, out SionHeroCliffMesh? loaded) ? loaded : null;
-            if (_heroCliffMesh is null)
-            {
-                GD.PrintErr($"HeroCliffTessCompositorEffect: could not load '{rclfPath}', keeping TerrainRenderer fallback.");
-            }
-        }
-
-        if (_heroCliffMesh is null)
-        {
-            hcFx.SetActive(false);
-            Terrain?.SetHeroCliffActive(false);
-            return;
-        }
-
-        AtmosphereLutBaker.BakedAtmosphere? baked = Atmosphere.CurrentBaked;
-        WeatherState weather = Atmosphere.CurrentVisualWeather;
-        Vector4 weatherSurface = new(
-            weather.SurfaceWetness,
-            weather.SnowCover,
-            weather.GetSnowLineWorldY(),
-            elapsedSeconds);
-
-        hcFx.SetQualityTier((int)settings.TerrainQuality);
-        hcFx.UpdateSnapshot(snap =>
-        {
-            snap.Active = true;
-            snap.IsSion = true;
-            snap.ElapsedTime = elapsedSeconds;
-            snap.QualityTier = (int)settings.TerrainQuality;
-            snap.CliffMesh = _heroCliffMesh;
-            snap.PbrAssets = Terrain.PbrAssets;
-            snap.SkyViewTex = baked?.SkyViewTexture;
-            snap.SurfaceTex = Terrain.SionSurfaceTex;
-            snap.BaseMaskTex = Terrain.SionMaskTex;
-            snap.SunDir = Atmosphere.LiveSunDirection;
-            snap.SunEnergy = Atmosphere.LiveSunEnergy;
-            snap.SunColor = Atmosphere.LiveSunColor;
-            snap.HorizonElevRad = baked?.HorizonElevationRad ?? -0.0124f;
-            snap.SkyExposure = Atmosphere.LiveSkyExposure;
-            snap.NightFactor = Atmosphere.NightFactor;
-            snap.WeatherSurface = weatherSurface;
-            snap.MapSizeMeters = Terrain.MapSizeMeters;
-        });
-
-        Terrain.SetHeroCliffActive(clusterCliffActive || hcFx.CanRenderThisFrame(effectiveViewport));
+        Terrain.SetHeroCliffActive(active);
     }
 }
