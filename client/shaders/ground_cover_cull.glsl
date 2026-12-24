@@ -3,10 +3,10 @@
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 
 #define CMD0_FIRST_INSTANCE 0u
-#define CMD0_MAX_INSTANCES 49152u
-#define CMD1_FIRST_INSTANCE 49152u
+#define CMD0_MAX_INSTANCES 131072u
+#define CMD1_FIRST_INSTANCE 131072u
 #define CMD1_MAX_INSTANCES 81920u
-#define CMD2_FIRST_INSTANCE 131072u
+#define CMD2_FIRST_INSTANCE 212992u
 #define CMD2_MAX_INSTANCES 8192u
 
 struct IndirectIndexedCommand {
@@ -415,32 +415,62 @@ void main() {
                 }
             }
 
-            // Ring 1 (Cmd 0): Arched Valais Meadow & Rocky Steppe Tussock Cushions with Ecological Clustering
-            // Each 3-ribbon wider tussock spans ~0.80m; clustered keep + progressive mid-range thinning keeps 1080p <= 0.80ms
+            // Ring 1 (Cmd 0): 100% Opaque Valais Dry Steppe Grass, Shaggy Weeds & Sparse Patchy Floral Specks
+            // Feathered meadow-to-forest & road-verge transitions via u_vegDensityTex + u_baseMaskTex + 3-octave ecoPatch fBm
             bool isRockySteppe = (mask.r > 0.20 || slopeNy < 0.80);
-            if (blockedForFoliage || slopeNy < 0.42 || (mask.g < 0.14 && !(mask.r > 0.20 && slopeNy >= 0.48))) {
+            bool isRoadVerge = (mask.b > 0.06 && mask.b < 0.28);
+            float vegFeather = smoothstep(0.08, 0.32, mask.g + (ecoPatch - 0.5) * 0.16);
+            float rockFeather = smoothstep(0.16, 0.42, mask.r + (ecoPatch - 0.5) * 0.12) * smoothstep(0.42, 0.62, slopeNy);
+            float surfaceFeather = max(vegFeather, rockFeather);
+            float roadVergeFeather = smoothstep(0.28, 0.10, mask.b);
+            float forestFeather = hasLidarVeg ? mix(1.0, 0.34, smoothstep(0.45, 0.88, vegDens.r)) : 1.0;
+            if (blockedForFoliage || slopeNy < 0.42 || surfaceFeather <= 0.02 || roadVergeFeather <= 0.02) {
                 return;
             }
-            float nearBoost = mix(0.88, 0.56, smoothstep(18.0, 48.0, camDist));
+
+            // Dense continuous near-field turf (0.60m spacing) with smooth mid-range thinning inside 131,072 Cmd 0 budget
+            float nearBoost = mix(0.95, 0.62, smoothstep(22.0, 56.0, camDist));
             float driftWeight = isRockySteppe
-                ? smoothstep(0.32, 0.76, ecoPatch)
-                : smoothstep(0.30, 0.72, ecoPatch);
+                ? smoothstep(0.26, 0.74, ecoPatch)
+                : smoothstep(0.22, 0.70, ecoPatch);
             float patchFactor = isRockySteppe
-                ? mix(0.08, 0.96, driftWeight)
-                : mix(0.05, 1.00, driftWeight);
+                ? mix(0.18, 0.96, driftWeight)
+                : mix(0.22, 1.00, driftWeight);
             float slopeKeep = mix(0.45, 1.0, smoothstep(0.42, 0.68, slopeNy));
-            float distKeep = mix(1.0, 0.20, smoothstep(38.0, maxR, camDist));
-            float keepProb = min(1.0, nearBoost * patchFactor * slopeKeep * distKeep * u_push.ringExtents.z);
+            float distKeep = mix(1.0, 0.14, smoothstep(34.0, maxR, camDist));
+            float keepProb = min(1.0, nearBoost * patchFactor * surfaceFeather * roadVergeFeather * forestFeather * slopeKeep * distKeep * u_push.ringExtents.z);
             if (rndKeep > keepProb) {
                 return;
             }
-            float edgeTaper = mix(1.0, 0.60, smoothstep(maxR * 0.82, maxR, camDist));
-            float patchScale = mix(0.55, 1.42, driftWeight);
-            float slopeScale = isRockySteppe
-                ? mix(0.66, 1.18, rndScale)
-                : mix(0.84, 1.36, rndScale);
-            biomeKind = (isRockySteppe ? 0.30 : 0.0) + atlasVar;
-            finalScale = u_push.ringExtents.y * slopeScale * patchScale * mix(1.0, 1.32, smoothstep(55.0, maxR * 0.90, camDist)) * edgeTaper;
+
+            // Deterministic Valais Steppe Species Prevalence (mirrors GroundCoverLayout.ClassifyValaisSteppeSpecies):
+            // 80-85% coarse dry steppe fescue/brome grass, 12-16% shaggy weeds & dry seed stalks, <= 1-2% localized faint floral specks.
+            float speciesRnd = hash21(cellId + vec2(157.3, 83.1));
+            float floraPatch = valueNoise(worldXz * 0.032 + vec2(4.7, -8.3)) * 0.65
+                             + valueNoise(worldXz * 0.110 + vec2(-3.1, 6.2)) * 0.35;
+            bool isRoadOrRockyVerge = isRockySteppe || isRoadVerge;
+            float weedThresh = 0.145 + (isRoadOrRockyVerge ? 0.030 : 0.0);
+
+            float speciesScale = 1.0;
+            if (floraPatch > 0.68 && speciesRnd < 0.10) {
+                // <= 1-2% localized faint floral specks: 0.36 = dusty off-white yarrow, 0.42 = dull faded hawkweed
+                biomeKind = (hash21(cellId + vec2(211.7, 97.3)) < 0.60) ? 0.36 : 0.42;
+                speciesScale = mix(0.95, 1.28, rndScale);
+            } else if (speciesRnd < weedThresh) {
+                // 12-16% shaggy weeds & dry seed stalks (mugwort/thistle/dock/plantain)
+                biomeKind = isRoadOrRockyVerge ? 0.26 : 0.22;
+                speciesScale = mix(1.12, 1.52, rndScale);
+            } else {
+                // 80-85% coarse dry steppe fescue/brome tussocks
+                biomeKind = isRockySteppe ? 0.12 : 0.02;
+                speciesScale = isRockySteppe
+                    ? mix(0.66, 1.18, rndScale)
+                    : mix(0.78, 1.32, rndScale);
+            }
+
+            float edgeTaper = mix(1.0, 0.58, smoothstep(maxR * 0.80, maxR, camDist));
+            float patchScale = mix(0.68, 1.34, driftWeight) * mix(0.72, 1.0, surfaceFeather);
+            finalScale = u_push.ringExtents.y * speciesScale * patchScale * mix(1.0, 1.28, smoothstep(50.0, maxR * 0.90, camDist)) * edgeTaper;
             // Extra slope sink (vertex shader adds base 0.03m) so cliff-shelf tussocks hug steep rock without floating
             groundY -= (1.0 - slopeNy) * 0.16;
         } else {

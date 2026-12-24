@@ -251,14 +251,16 @@ void main() {
         farFogT = mix(1.0, rawT, farFogStrength);
     }
 
-    // (b) Option A: Screen-space depth-normal sun modulation (combat MBOIT smoke + Nubis cloud ground shadows)
+    // (b) SINGLE AUTHORITY for world-space drifting cloud shadows + combat MBOIT smoke shadows.
+    // Zero duplication in terrain, .clod cliff/city/foliage, curated prop, or ground-cover shaders (zero double-darkening).
+    // Strictly respects sky-depth cutoff (centerDepth > 1e-6 && dFull < zFar * 0.985) so sky/clouds are never shadowed.
     float smokeT = 1.0;
-    float cloudT = 1.0;
-    float combinedShadowT = 1.0;
+    float cloudOcc = 0.0;
     float sunFacing = 1.0;
-    bool checkCloudShadow = cloudsEnabled && cloudShadowStrength > 0.002 && u_frame.cloudParams0.x >= 0.05;
+    bool isSurfacePixel = (centerDepth > 1e-6 && dFull < u_frame.viewportInfo.z * 0.985);
+    bool checkCloudShadow = isSurfacePixel && cloudsEnabled && cloudShadowStrength > 0.002 && u_frame.cloudParams0.x >= 0.05;
 
-    if (centerDepth > 0.0 && (emitterCount > 0u || checkCloudShadow)) {
+    if (isSurfacePixel && (emitterCount > 0u || checkCloudShadow)) {
         if (!hasWorldPos) {
             worldPos = reconstructWorldPos(fullUv, centerDepth);
             hasWorldPos = true;
@@ -269,13 +271,20 @@ void main() {
         if (checkCloudShadow) {
             vec3 sunDir = normalize(u_frame.sunDirIntensity.xyz);
             vec2 cloudShadowXz = worldPos.xz + sunDir.xz * max(0.0, u_frame.cloudParams1.x - worldPos.y) / max(0.18, sunDir.y);
-            vec2 cw = textureLod(u_cloudWeatherTex, cloudShadowXz * (1.0 / 32768.0), 0.0).rg;
-            cloudT = mix(1.0, 0.36, smoothstep(0.30, 0.82, cw.r) * (0.62 + 0.38 * cw.g) * cloudShadowStrength);
+            vec2 cwUv = cloudShadowXz * (1.0 / 32768.0);
+            // Soft 5-tap atmospheric penumbra filter (±1.5 weather texels = ±192m) prevents blocky 256x256 shadow edges
+            const float kPenumbra = 1.5 / 256.0;
+            vec2 cw = textureLod(u_cloudWeatherTex, cwUv, 0.0).rg * 0.40
+                    + textureLod(u_cloudWeatherTex, cwUv + vec2( kPenumbra,  kPenumbra), 0.0).rg * 0.15
+                    + textureLod(u_cloudWeatherTex, cwUv + vec2(-kPenumbra,  kPenumbra), 0.0).rg * 0.15
+                    + textureLod(u_cloudWeatherTex, cwUv + vec2( kPenumbra, -kPenumbra), 0.0).rg * 0.15
+                    + textureLod(u_cloudWeatherTex, cwUv + vec2(-kPenumbra, -kPenumbra), 0.0).rg * 0.15;
+            cloudOcc = smoothstep(0.14, 0.76, cw.r) * (0.78 + 0.22 * cw.g) * cloudShadowStrength;
         }
 
-        combinedShadowT = min(smokeT, cloudT);
-        if (combinedShadowT < 0.985) {
-            if (dFull <= 1400.0) {
+        float maxShadowCheck = max(1.0 - smokeT, cloudOcc);
+        if (maxShadowCheck > 0.015) {
+            if (dFull <= 2400.0) {
                 ivec2 pxR = min(px + ivec2(1, 0), fullRes - ivec2(1));
                 ivec2 pxL = max(px - ivec2(1, 0), ivec2(0));
                 ivec2 pxD = min(px + ivec2(0, 1), fullRes - ivec2(1));
@@ -488,21 +497,26 @@ void main() {
         }
     }
 
-    float shadowDelta = 1.0 - combinedShadowT;
+    float smokeDelta = 1.0 - smokeT;
+    bool hasShadow = (smokeDelta > 0.002 || cloudOcc > 0.002);
     bool hasFog = farFogT < 0.9995;
     bool hasVol = !(vol.a > 0.999 && dot(vol.rgb, vol.rgb) < 1e-7);
-    if (!hasFog && shadowDelta <= 0.002 && !hasCloud && !hasGodray && !hasVol) {
+    if (!hasFog && !hasShadow && !hasCloud && !hasGodray && !hasVol) {
         return;
     }
 
     vec4 scene = imageLoad(u_colorImg, px);
-    if (shadowDelta > 0.002) {
+    if (hasShadow) {
         float lum = dot(scene.rgb, vec3(0.2126, 0.7152, 0.0722));
         float hdrProtect = 1.0 - smoothstep(2.8, 6.0, lum);
         float shadowStrength = clamp(u_frame.smokeShadowParams.z, 0.0, 1.0);
         float ambientFloor = clamp(u_frame.smokeShadowParams.w, 0.05, 1.0);
-        float surfaceMul = 1.0 - shadowDelta * shadowStrength * sunFacing * hdrProtect * (1.0 - ambientFloor);
-        scene.rgb *= surfaceMul;
+        // Cool sky-tinted cloud shadow attenuation: removes warm direct sun while preserving cool sky ambient
+        // (avoids muddy flat-black darkening); combined with MBOIT smoke via min() so they never double-darken.
+        float cloudLoss = clamp(cloudOcc * sunFacing * hdrProtect, 0.0, 1.0);
+        vec3 cloudMul = mix(vec3(1.0), vec3(0.42, 0.48, 0.58), cloudLoss);
+        vec3 smokeMul = vec3(1.0 - smokeDelta * shadowStrength * sunFacing * hdrProtect * (1.0 - ambientFloor));
+        scene.rgb *= min(cloudMul, smokeMul);
     }
     if (hasFog) {
         float nightFactor = clamp(u_frame.camFwdNearFar.w, 0.0, 1.0);

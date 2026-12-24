@@ -30,7 +30,8 @@ public sealed class GroundCoverLayoutTests
     public void IndirectCommandsAndBuffers_HaveZeroOverlap_BetweenCmd0Cmd1AndCmd2()
     {
         Assert.True(GroundCoverLayout.ValidateNonOverlappingLayout());
-        Assert.Equal(139_264, GroundCoverLayout.MaxVisibleInstances);
+        Assert.Equal(221_184, GroundCoverLayout.MaxVisibleInstances);
+        Assert.Equal(131_072, GroundCoverLayout.Cmd0MaxInstances);
         Assert.Equal(8_192, GroundCoverLayout.Cmd2MaxInstances);
         Assert.Equal(3, GroundCoverLayout.IndirectCommandCount);
         Assert.Equal(60, GroundCoverLayout.IndirectBufferBytes);
@@ -45,24 +46,25 @@ public sealed class GroundCoverLayoutTests
         Assert.Equal(32, GroundCoverLayout.InstanceStrideBytes);
         Assert.Equal(4, GroundCoverLayout.DeltaNeighborhoodCount);
 
-        // Cut 19a-2 mesh partitions: Cmd0 3-ribbon wider arched tussock (24v/54i), Cmd1 5-card woody crown (20v/30i), Cmd2 scree rock (8v/36i)
+        // cut-nat2 mesh partitions: Cmd0 5-blade opaque curved tapered tuft (35v/75i), Cmd1 5-card woody crown (20v/30i), Cmd2 scree rock (8v/36i)
         Assert.Equal(0, GroundCoverLayout.Cmd0VertexOffset);
-        Assert.Equal(24, GroundCoverLayout.Cmd0VertexCount);
+        Assert.Equal(35, GroundCoverLayout.Cmd0VertexCount);
         Assert.Equal(0, GroundCoverLayout.Cmd0FirstIndex);
-        Assert.Equal(54, GroundCoverLayout.Cmd0IndexCount);
+        Assert.Equal(75, GroundCoverLayout.Cmd0IndexCount);
 
-        Assert.Equal(24, GroundCoverLayout.Cmd1VertexOffset);
+        Assert.Equal(35, GroundCoverLayout.Cmd1VertexOffset);
         Assert.Equal(20, GroundCoverLayout.Cmd1VertexCount);
-        Assert.Equal(54, GroundCoverLayout.Cmd1FirstIndex);
+        Assert.Equal(75, GroundCoverLayout.Cmd1FirstIndex);
         Assert.Equal(30, GroundCoverLayout.Cmd1IndexCount);
 
-        Assert.Equal(44, GroundCoverLayout.Cmd2VertexOffset);
+        Assert.Equal(55, GroundCoverLayout.Cmd2VertexOffset);
         Assert.Equal(8, GroundCoverLayout.Cmd2VertexCount);
-        Assert.Equal(84, GroundCoverLayout.Cmd2FirstIndex);
+        Assert.Equal(105, GroundCoverLayout.Cmd2FirstIndex);
         Assert.Equal(36, GroundCoverLayout.Cmd2IndexCount);
 
-        Assert.Equal(52, GroundCoverLayout.TotalVertexCount);
-        Assert.Equal(120, GroundCoverLayout.TotalIndexCount);
+        Assert.Equal(63, GroundCoverLayout.TotalVertexCount);
+        Assert.Equal(141, GroundCoverLayout.TotalIndexCount);
+        Assert.InRange(GroundCoverLayout.Ring1SpacingMeters, 0.55f, 0.65f);
 
         byte[] raw = GroundCoverLayout.BuildInitialIndirectBufferBytes();
         Assert.Equal(GroundCoverLayout.IndirectBufferBytes, raw.Length);
@@ -190,9 +192,11 @@ public sealed class GroundCoverLayoutTests
         string obsoleteShader = Path.Combine(clientDir, "ground_cover.gdshader");
         Assert.False(File.Exists(obsoleteShader), $"Obsolete shader still exists: {obsoleteShader}");
 
-        // Negative check: obsolete procedural shrub blob cutout must be deleted; 8-layer botanical Texture2DArray must be bound
+        // Negative check: obsolete procedural shrub blob cutout must be deleted; Cmd 0 opaque blades never invoke discard (only isShrub branch)
         string fragText = File.ReadAllText(Path.Combine(clientDir, "shaders", "ground_cover_indirect_frag.glsl"));
         Assert.DoesNotContain("evalShrubAlpha", fragText, StringComparison.Ordinal);
+        Assert.Contains("if (isShrub)", fragText, StringComparison.Ordinal);
+        Assert.Contains("isOpaqueBlade", fragText, StringComparison.Ordinal);
         Assert.Contains("sampler2DArray u_foliageAlbedoArr", fragText, StringComparison.Ordinal);
         Assert.Contains("sampler2DArray u_foliageNormalArr", fragText, StringComparison.Ordinal);
         Assert.Contains("sampler2DArray u_foliageOrmtArr", fragText, StringComparison.Ordinal);
@@ -317,5 +321,67 @@ public sealed class GroundCoverLayoutTests
         bool changed = GroundCoverLayout.RescaleRgba8MipChainAlphaCoverage(mipBytes, 4, 4, 3, 0.44f);
         Assert.True(changed);
         Assert.True(mipBytes[mip1Off + 3] >= 112, $"Expected rescaled mip-1 blade texel >= 112, got {mipBytes[mip1Off + 3]}");
+    }
+
+    [Fact]
+    public void ValaisSteppeSpeciesPrevalence_MatchesOperatorBotanicalRuling()
+    {
+        int grass = 0;
+        int weeds = 0;
+        int floral = 0;
+        const int n = 10_000;
+        var rng = new Random(20261224);
+
+        for (int i = 0; i < n; i++)
+        {
+            float speciesRnd = (float)rng.NextDouble();
+            // Simulate 2-octave valueNoise distribution (~mean 0.50, std ~0.16): ~12% above 0.68
+            float floraPatch = ((float)rng.NextDouble() + (float)rng.NextDouble() + (float)rng.NextDouble()) / 3.0f;
+            bool isVerge = (i % 5 == 0); // 20% rocky/roadside verge
+            var sp = GroundCoverLayout.ClassifyValaisSteppeSpecies(speciesRnd, floraPatch, isVerge);
+            switch (sp)
+            {
+                case GroundCoverLayout.ValaisSteppeSpecies.DrySteppeGrass: grass++; break;
+                case GroundCoverLayout.ValaisSteppeSpecies.ShaggyWeedStalk: weeds++; break;
+                case GroundCoverLayout.ValaisSteppeSpecies.FaintFloralSpeck: floral++; break;
+            }
+        }
+
+        double grassPct = grass * 100.0 / n;
+        double weedPct = weeds * 100.0 / n;
+        double floralPct = floral * 100.0 / n;
+
+        Assert.InRange(grassPct, 80.0, 86.0);
+        Assert.InRange(weedPct, 12.0, 16.5);
+        Assert.InRange(floralPct, 0.3, 2.0);
+    }
+
+    [Fact]
+    public void CuratedFoliageMaterialTaming_TargetsOnlyBotanicalMaterials_AndClampsToValaisRange()
+    {
+        // Botanical foliage materials MUST match
+        Assert.True(GroundCoverLayout.IsCuratedFoliageMaterial("MidiPlaneLeaf"));
+        Assert.True(GroundCoverLayout.IsCuratedFoliageMaterial("WeepingBirchTip"));
+        Assert.True(GroundCoverLayout.IsCuratedFoliageMaterial("DeodarCedarMid"));
+        Assert.True(GroundCoverLayout.IsCuratedFoliageMaterial("VissigenLindenLeaf"));
+        Assert.True(GroundCoverLayout.IsCuratedFoliageMaterial("BoxwoodHedge"));
+        Assert.True(GroundCoverLayout.IsCuratedFoliageMaterial("foliage_shrub"));
+        Assert.True(GroundCoverLayout.IsCuratedFoliageMaterial("ornamental_grass"));
+
+        // Non-foliage stone, bark, glass, metal, lamps, cars, gold leaf MUST NOT match
+        Assert.False(GroundCoverLayout.IsCuratedFoliageMaterial("hdv_gold_leaf"));
+        Assert.False(GroundCoverLayout.IsCuratedFoliageMaterial("CedarBark"));
+        Assert.False(GroundCoverLayout.IsCuratedFoliageMaterial("ValaisGranite"));
+        Assert.False(GroundCoverLayout.IsCuratedFoliageMaterial("window_glass"));
+        Assert.False(GroundCoverLayout.IsCuratedFoliageMaterial("lamp_glow"));
+        Assert.False(GroundCoverLayout.IsCuratedFoliageMaterial("signal_green"));
+        Assert.False(GroundCoverLayout.IsCuratedFoliageMaterial("SwissWroughtIron"));
+        Assert.False(GroundCoverLayout.IsCuratedFoliageMaterial("gare_canopy_glass"));
+
+        // Bright neon WeepingBirchTip [0.34, 0.44, 0.068] must compress into dark matte Valais [0.014..0.055] linear
+        var (r, g, b) = GroundCoverLayout.TameValaisFoliageLinearColor(0.34f, 0.44f, 0.068f, hasEmbeddedAlbedoTexture: false);
+        Assert.InRange(r, 0.014f, 0.055f);
+        Assert.InRange(g, 0.014f, 0.055f);
+        Assert.InRange(b, 0.008f, 0.042f);
     }
 }

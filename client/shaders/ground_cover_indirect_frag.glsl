@@ -164,43 +164,35 @@ void main() {
     float camDist = length(camVec);
 
     bool isRock = (biomeKind >= 5.5);
+    bool isShrub = (biomeKind >= 0.5 && biomeKind < 4.5);
+    bool isOpaqueBlade = (!isRock && !isShrub);
     bool flipU = (rndSeed > 0.5);
     vec4 albA = vec4(1.0);
     vec2 normRg = vec2(0.5);
-    vec4 ormt = vec4(1.0, 0.72, 1.0, 0.75);
+    vec4 ormt = vec4(1.0, 0.92, 1.0, 0.22);
 
-    if (!isRock) {
-        // Early alpha test BEFORE normal/ORMT texture fetches & lighting math (cuts ~65% transparent-pixel bandwidth)
+    // 100% Opaque Cmd 0 grass/weed blades & Cmd 2 scree rocks NEVER invoke discard or sample alpha-tested card atlases.
+    // Only Cmd 1 woody shrubs/vineyards use the 8-layer botanical alpha-cutout Texture2DArray.
+    if (isShrub) {
+        // Early alpha test BEFORE normal/ORMT texture fetches & lighting math
         float frac10 = fract(biomeKind * 10.0);
         bool altVariant = (frac10 > 0.25 && frac10 < 0.75);
-        float atlasLayer = 0.0;
-        if (biomeKind < 0.15) {
-            atlasLayer = altVariant ? 1.0 : 0.0;       // Layers 0/1: Valais Meadow Tussock Fans
-        } else if (biomeKind < 0.50) {
-            atlasLayer = altVariant ? 3.0 : 2.0;       // Layers 2/3: Valais Rocky Steppe Bunchgrass
-        } else if (biomeKind < 1.50) {
+        float atlasLayer = 4.0;
+        if (biomeKind < 1.50) {
             atlasLayer = altVariant ? 5.0 : 4.0;       // Layers 4/5: Woody Cliff Scrub
         } else if (biomeKind < 2.50) {
             atlasLayer = 6.0;                          // Layer 6: Woodland Fern / Hazel Branchlet
         } else if (biomeKind < 3.50) {
             atlasLayer = 7.0;                          // Layer 7: Clavau Terraced Grapevine
-        } else if (biomeKind < 4.50) {
-            atlasLayer = altVariant ? 5.0 : 4.0;       // Layers 4/5: Embankment Woody Scrub
         } else {
-            atlasLayer = altVariant ? 3.0 : 2.0;       // Layers 2/3: Desert Dry Bunchgrass
+            atlasLayer = altVariant ? 5.0 : 4.0;       // Layers 4/5: Embankment Woody Scrub
         }
 
         vec2 sampleUv = vec2(flipU ? (1.0 - v_uv.x) : v_uv.x, v_uv.y);
         albA = texture(u_foliageAlbedoArr, vec3(sampleUv, atlasLayer));
-        // Castano mip-preserving alpha scissor keeps grass blades & shrub twigs full at 25..150m
-        // Smooth overhead-angle dissolve for grass tussocks so looking straight down blends cleanly into terrain turf
+        // Castano mip-preserving alpha scissor keeps shrub twigs full at 25..150m
         float mipBoost = 1.0 + smoothstep(10.0, 85.0, camDist) * 0.65;
-        float overheadFade = 1.0;
-        if (biomeKind < 0.50) {
-            vec3 toCam = -camVec / max(camDist, 1e-4);
-            overheadFade = 1.0 - smoothstep(0.76, 0.96, toCam.y) * 0.72;
-        }
-        if (albA.a * mipBoost * overheadFade < 0.44) {
+        if (albA.a * mipBoost < 0.44) {
             discard;
         }
         if (camDist < 42.0) {
@@ -209,56 +201,81 @@ void main() {
         if (camDist < 85.0) {
             ormt = texture(u_foliageOrmtArr, vec3(sampleUv, atlasLayer));
         } else {
-            ormt = vec4(0.82, 0.72, 0.90, 0.48);
+            ormt = vec4(0.82, 0.90, 0.90, 0.25);
         }
     }
 
     float tip = v_meta.x;
     float terrainSunTerm = v_meta.w;
     vec3 viewDir = camDist > 1e-4 ? (camVec / camDist) : vec3(0.0, 0.0, -1.0);
-    bool isShrub = (biomeKind >= 0.5 && biomeKind < 4.5);
     bool isCliffScrub = (biomeKind >= 0.5 && biomeKind < 1.5);
     bool isWildScrub = isCliffScrub || (biomeKind >= 1.5 && biomeKind < 2.5) || (biomeKind >= 3.5 && biomeKind < 4.5);
 
-    // Valais Alpine Steppe, Cultivated Chlorophyll & Limestone/Ironstone Scree Palette (linear HDR)
+    // Dark, Desaturated, Zero-Glow Valais Dry Steppe & Limestone/Ironstone Scree Palette (linear HDR: 0.014..0.055 foliage)
     vec3 baseAlbedo;
     vec3 tipAlbedo;
-    vec3 strawAlbedo = vec3(0.20, 0.16, 0.06);
-    if (biomeKind < 0.15) {
-        // Biome 0.0: Valley meadow & verge arched tussocks (warm Valais late-summer olive matching terrain turf)
-        baseAlbedo = vec3(0.055, 0.098, 0.024);
-        tipAlbedo = mix(vec3(0.115, 0.165, 0.038), vec3(0.165, 0.160, 0.052), rndSeed);
-        strawAlbedo = vec3(0.210, 0.175, 0.068);
-    } else if (biomeKind < 0.5) {
-        // Biome 0.3: Valais rocky-slope alpine steppe bunchgrass (muted olive-sage to warm dry straw)
-        baseAlbedo = vec3(0.048, 0.068, 0.022);
-        tipAlbedo = mix(vec3(0.095, 0.128, 0.038), vec3(0.185, 0.168, 0.062), rndSeed);
-        strawAlbedo = vec3(0.225, 0.185, 0.078);
+    vec3 strawAlbedo = vec3(0.054, 0.045, 0.022);
+    float bladePhase = v_uv.y;
+    float bladeHash = fract(rndSeed * 17.13 + bladePhase * 7.31);
+    bool isFlowerTip = false;
+    vec3 flowerTipCol = vec3(0.0);
+
+    if (biomeKind < 0.10) {
+        // Valais Meadow Dry Steppe Grass (fescue/brome): dark olive-sage base -> bent dry-ochre tips
+        baseAlbedo = vec3(0.018, 0.024, 0.012);
+        tipAlbedo = mix(vec3(0.032, 0.040, 0.019), vec3(0.052, 0.045, 0.022), bladeHash);
+        strawAlbedo = vec3(0.055, 0.046, 0.023);
+    } else if (biomeKind < 0.19) {
+        // Valais Rocky Steppe Bunchgrass: parched sage-brown to dry straw tips
+        baseAlbedo = vec3(0.017, 0.021, 0.011);
+        tipAlbedo = mix(vec3(0.034, 0.036, 0.018), vec3(0.054, 0.046, 0.023), bladeHash);
+        strawAlbedo = vec3(0.056, 0.047, 0.024);
+    } else if (biomeKind < 0.32) {
+        // Shaggy Weeds & Dry Seed Stalks (12-16%): dusty grey-green mugwort/thistle/dock -> dry tan seed plumes
+        bool isTallStalk = (bladePhase < 0.10 || (bladePhase > 0.30 && bladePhase < 0.50) || bladePhase > 0.70);
+        baseAlbedo = vec3(0.019, 0.023, 0.015);
+        tipAlbedo = isTallStalk
+            ? mix(vec3(0.046, 0.040, 0.025), vec3(0.055, 0.046, 0.026), bladeHash)
+            : mix(vec3(0.026, 0.033, 0.021), vec3(0.038, 0.041, 0.026), bladeHash);
+        strawAlbedo = vec3(0.054, 0.045, 0.026);
+    } else if (biomeKind < 0.50) {
+        // Sparse Localized Faint Floral Specks (<= 1-2%): dark olive-sage stem + tiny muted yarrow/hawkweed tip on 2 blades
+        baseAlbedo = vec3(0.018, 0.024, 0.013);
+        tipAlbedo = vec3(0.031, 0.038, 0.019);
+        strawAlbedo = vec3(0.048, 0.042, 0.022);
+        bool isFlowerStem = ((bladePhase > 0.12 && bladePhase < 0.28) || (bladePhase > 0.52 && bladePhase < 0.68));
+        if (isFlowerStem && tip > 0.76) {
+            isFlowerTip = true;
+            // 0.36 = faint dusty off-white yarrow, 0.42 = dull faded ochre hawkweed (strictly muted, never neon)
+            flowerTipCol = (biomeKind < 0.39)
+                ? vec3(0.092, 0.088, 0.074)
+                : vec3(0.082, 0.068, 0.028);
+        }
     } else if (biomeKind < 1.5) {
-        // Biome 1: Valere / Tourbillon compact twiggy cliff scrub (lifted sunlit Valais olive-sage & russet tips)
-        baseAlbedo = vec3(0.072, 0.098, 0.038);
-        tipAlbedo = mix(vec3(0.118, 0.162, 0.058), vec3(0.192, 0.166, 0.068), rndSeed);
-        strawAlbedo = vec3(0.215, 0.174, 0.078);
+        // Biome 1: Valere / Tourbillon compact twiggy cliff scrub (dark parched olive-sage & dry russet)
+        baseAlbedo = vec3(0.022, 0.028, 0.014);
+        tipAlbedo = mix(vec3(0.034, 0.042, 0.020), vec3(0.052, 0.046, 0.024), rndSeed);
+        strawAlbedo = vec3(0.055, 0.046, 0.024);
     } else if (biomeKind < 2.5) {
-        // Biome 2: Valais woodland understory (calibrated olive-sage fern/hazel; resists crushing to charcoal in canopy shade)
-        baseAlbedo = vec3(0.056, 0.094, 0.034);
-        tipAlbedo = mix(vec3(0.094, 0.148, 0.048), vec3(0.142, 0.176, 0.058), rndSeed);
-        strawAlbedo = vec3(0.162, 0.138, 0.058);
+        // Biome 2: Valais woodland understory (dark desaturated olive-pine fern/hazel matching .clod trees)
+        baseAlbedo = vec3(0.018, 0.027, 0.013);
+        tipAlbedo = mix(vec3(0.028, 0.039, 0.017), vec3(0.038, 0.047, 0.021), rndSeed);
+        strawAlbedo = vec3(0.048, 0.041, 0.021);
     } else if (biomeKind < 3.5) {
-        // Biome 3: Clavau terraced vineyard canopy (lifted sunlit Valais olive-emerald & subtle late-summer russet)
-        baseAlbedo = vec3(0.068, 0.118, 0.030);
-        tipAlbedo = mix(vec3(0.115, 0.178, 0.044), vec3(0.185, 0.168, 0.052), rndSeed);
-        strawAlbedo = vec3(0.220, 0.162, 0.056);
+        // Biome 3: Clavau terraced vineyard canopy (dark muted Valais vine olive-green, zero neon)
+        baseAlbedo = vec3(0.022, 0.034, 0.014);
+        tipAlbedo = mix(vec3(0.034, 0.048, 0.019), vec3(0.050, 0.046, 0.022), rndSeed);
+        strawAlbedo = vec3(0.055, 0.044, 0.021);
     } else if (biomeKind < 4.5) {
-        // Biome 4: Valais highway / riverbank embankment scrub (natural olive-sage & woody twigs)
-        baseAlbedo = vec3(0.052, 0.090, 0.032);
-        tipAlbedo = mix(vec3(0.084, 0.142, 0.044), vec3(0.128, 0.168, 0.054), rndSeed);
-        strawAlbedo = vec3(0.162, 0.138, 0.060);
+        // Biome 4: Valais highway / riverbank embankment scrub (dark matte olive-sage & woody twigs)
+        baseAlbedo = vec3(0.018, 0.028, 0.013);
+        tipAlbedo = mix(vec3(0.028, 0.040, 0.018), vec3(0.040, 0.046, 0.021), rndSeed);
+        strawAlbedo = vec3(0.050, 0.042, 0.022);
     } else if (biomeKind < 5.5) {
-        // Biome 5: Desert dry bunchgrass (warm golden-ochre, zero green)
-        baseAlbedo = vec3(0.22, 0.15, 0.07);
-        tipAlbedo = mix(vec3(0.30, 0.22, 0.10), vec3(0.38, 0.28, 0.13), rndSeed);
-        strawAlbedo = vec3(0.36, 0.27, 0.12);
+        // Biome 5: Desert dry bunchgrass (warm dusty ochre, zero green)
+        baseAlbedo = vec3(0.085, 0.058, 0.026);
+        tipAlbedo = mix(vec3(0.125, 0.092, 0.042), vec3(0.165, 0.122, 0.056), rndSeed);
+        strawAlbedo = vec3(0.155, 0.115, 0.052);
     } else if (biomeKind < 6.5) {
         // Biome 6: Valais angular limestone/schist scree (linear HDR matched to Valere cliff & limestone talus)
         vec3 coolSchist = vec3(0.145, 0.148, 0.152);
@@ -280,25 +297,30 @@ void main() {
         tipAlbedo = rockCol * 1.06;
     }
 
-    float leafMask = isRock ? 0.0 : smoothstep(0.25, 0.55, ormt.b);
-    float atlasAo = isRock ? 1.0 : clamp(ormt.r, 0.25, 1.0);
-    float atlasSss = isRock ? 0.0 : (clamp(ormt.a, 0.0, 1.0) * leafMask);
+    float leafMask = isRock ? 0.0 : (isOpaqueBlade ? 1.0 : smoothstep(0.25, 0.55, ormt.b));
+    float atlasAo = isShrub ? clamp(ormt.r, 0.25, 1.0) : 1.0;
+    float atlasSss = isRock ? 0.0 : (isOpaqueBlade ? (0.18 * smoothstep(0.25, 0.95, tip)) : (clamp(ormt.a, 0.0, 1.0) * leafMask * 0.35));
 
     vec3 albedo = mix(baseAlbedo, tipAlbedo, clamp(tip, 0.0, 1.0));
-    if (!isRock) {
-        // Differentiate woody bark/twigs (ormt.b < 0.4 -> natural matte bark) vs chlorophyll leaves/blades (ormt.b >= 0.4)
+    if (isOpaqueBlade) {
+        // Procedural blade-vein & dry-tip variation for opaque steppe blades (zero texture fetch)
+        float midrib = 1.0 - abs(v_uv.x - 0.5) * 2.0;
+        float dryTip = smoothstep(0.54, 0.96, tip) * mix(0.28, 0.82, bladeHash);
+        albedo = mix(albedo, strawAlbedo, dryTip);
+        albedo *= mix(0.88, 1.08, midrib);
+        if (isFlowerTip) {
+            albedo = mix(albedo, flowerTipCol, smoothstep(0.76, 0.90, tip));
+        }
+    } else if (isShrub) {
+        // Differentiate woody bark/twigs (ormt.b < 0.4 -> natural matte bark) vs chlorophyll leaves (ormt.b >= 0.4)
         float atlasLum = dot(albA.rgb, vec3(0.299, 0.587, 0.114));
         float strawW = clamp((albA.r - albA.g * 0.88) * 4.2, 0.0, 1.0);
-        float lumMax = isShrub ? 1.32 : 1.55;
-        vec3 leafCol = mix(albedo, strawAlbedo, strawW * (isShrub ? 0.30 : 0.85)) * clamp(atlasLum / 0.24, 0.48, lumMax);
-        vec3 barkCol = (biomeKind >= 4.5 && biomeKind < 5.5)
-            ? (vec3(0.20, 0.14, 0.08) * clamp(atlasLum / 0.08, 0.65, 1.35))
-            : max(albA.rgb * 0.85, vec3(0.055, 0.048, 0.038));
+        vec3 leafCol = mix(albedo, strawAlbedo, strawW * 0.35) * clamp(atlasLum / 0.24, 0.52, 1.18);
+        vec3 barkCol = max(albA.rgb * 0.32, vec3(0.022, 0.019, 0.016));
         albedo = mix(barkCol, leafCol, leafMask);
     }
 
-    // Root-mat terrain ground-contact tinting on Sion (blends basal meadow blades seamlessly into terrain turf,
-    // while normalizing dark baked ortho canopy-shadow pixels so understory shrubs never crush to charcoal-black)
+    // Root-mat terrain ground-contact tinting on Sion (blends basal steppe roots into terrain turf while keeping dark matte Valais range)
     if (u_frame.modeParams.x != 0u) {
         float mapSize = max(1.0, u_frame.demParams.w);
         float halfArena = mapSize * 0.5;
@@ -306,19 +328,17 @@ void main() {
         vec3 surfSrgb = textureLod(u_surfaceTex, worldUv, 1.0).rgb;
         vec3 surfLin = pow(max(surfSrgb, vec3(0.0)), vec3(2.2));
         bool isTurf = (!isRock && biomeKind < 0.50);
+        // Clamp ortho surface sample to dark matte Valais range so bright ortho patches never make grass glow
         float surfLum = dot(surfLin, vec3(0.2126, 0.7152, 0.0722));
-        float minSurfLum = isTurf ? 0.042 : 0.068;
-        vec3 safeSurfLin = (surfLum < minSurfLum)
-            ? ((surfLum > 1e-4) ? (surfLin * (minSurfLum / surfLum)) : vec3(0.055, 0.078, 0.036))
-            : surfLin;
+        vec3 clampedSurf = (surfLum > 0.065) ? (surfLin * (0.065 / surfLum)) : surfLin;
         if (isTurf) {
-            float rootBlend = mix(0.88, 0.18, smoothstep(0.0, 0.65, tip)) * mix(0.45, 1.0, leafMask);
-            albedo = mix(albedo, safeSurfLin * 0.96, rootBlend);
+            float rootBlend = mix(0.55, 0.08, smoothstep(0.0, 0.55, tip));
+            albedo = mix(albedo, clampedSurf * 0.88, rootBlend);
         } else {
             float rootBlend = isRock
                 ? ((1.0 - tip) * 0.28)
-                : (pow(clamp(1.0 - tip, 0.0, 1.0), 1.5) * 0.34 * mix(0.35, 1.0, leafMask));
-            albedo = mix(albedo, safeSurfLin * 0.92, rootBlend);
+                : (pow(clamp(1.0 - tip, 0.0, 1.0), 1.5) * 0.28 * mix(0.35, 1.0, leafMask));
+            albedo = mix(albedo, clampedSurf * 0.86, rootBlend);
         }
     }
 
@@ -326,11 +346,11 @@ void main() {
     if (!isRock) {
         vec3 tanW = normalize(v_worldTangent);
         if (!gl_FrontFacing) {
-            // Flip only horizontal XZ normal on back-facing tussock/shrub cards; NEVER negate upward n.y
+            // Flip only horizontal XZ normal on back-facing blades/cards; NEVER negate upward n.y
             n = vec3(-n.x, n.y, -n.z);
             tanW = -tanW;
         }
-        if (camDist < 42.0) {
+        if (isShrub && camDist < 42.0) {
             vec3 bitanW = cross(n, tanW);
             float bLen = length(bitanW);
             bitanW = (bLen > 1e-4) ? (bitanW / bLen) : vec3(0.0, 1.0, 0.0);
@@ -369,11 +389,10 @@ void main() {
     vec3 sunColor = u_frame.sunColorHorizon.rgb;
     float horizonElev = u_frame.sunColorHorizon.w;
 
-    // Ground & botanical self-AO darkening near roots/interior: deep grounded grass roots (0.24 -> 1.0)
-    // prevent flat pastel-sticker look while lifted shrub floor resists charcoal blotches in understory shade.
-    float aoFloor = isRock ? 0.68 : (isShrub ? 0.54 : 0.24);
-    float aoRamp = isShrub ? smoothstep(0.0, 0.72, tip) : smoothstep(0.0, 0.65, tip);
-    float atlasAoFloor = isShrub ? 0.68 : 0.55;
+    // Deep root AO (0.15 -> 1.0 on steppe grass/weeds) prevents flat pastel-sticker look.
+    float aoFloor = isRock ? 0.68 : (isShrub ? 0.42 : 0.15);
+    float aoRamp = isShrub ? smoothstep(0.0, 0.72, tip) : smoothstep(0.0, 0.72, tip);
+    float atlasAoFloor = isShrub ? 0.62 : 1.0;
     float ao = mix(aoFloor, 1.0, aoRamp) * mix(atlasAoFloor, 1.0, atlasAo);
 
     // SkyView LUT hemisphere IBL scaled by live skyExposure + matching nocturnal ambient floor from AtmosphereSystem
@@ -384,43 +403,42 @@ void main() {
     float ssShadow = evalScreenSpaceGrassShadow(v_worldPos, sunDir, camDist, nightFactor);
     float directVis = max(0.18, terrainSunTerm) * ssShadow;
 
-    // Diffuse sun + terrain/screen-space shadow: tightened wrap (0.22 on grass) for crisp sunlit-vs-shaded 3D blade contrast
-    float wrapFloor = isShrub ? 0.30 : 0.22;
+    // Diffuse sun + terrain/screen-space shadow: tightened wrap (0.20 on grass) for crisp sunlit-vs-shaded 3D blade contrast
+    float wrapFloor = isShrub ? 0.26 : 0.20;
     float wrapNdotL = clamp(dot(n, sunDir) * (1.0 - wrapFloor) + wrapFloor, 0.0, 1.0);
     float lambert = max(dot(n, sunDir), 0.0);
     float diffTerm = isRock
         ? (lambert * 0.65 + 0.35 * wrapNdotL)
         : mix(lambert * 0.55 + 0.45 * wrapNdotL, wrapNdotL, leafMask);
     // Grounded basal self-shadowing: roots receive reduced direct sun so blades emerge from dark turf shadow
-    float rootSunOcc = isRock ? 1.0 : mix(isShrub ? 0.62 : 0.38, 1.0, smoothstep(0.0, 0.55, tip));
+    float rootSunOcc = isRock ? 1.0 : mix(isShrub ? 0.52 : 0.26, 1.0, smoothstep(0.0, 0.60, tip));
     vec3 directSun = sunColor * sunEnergy * (diffTerm * directVis * rootSunOcc);
 
-    // Chlorophyll subsurface translucency when backlit by the sun (modulated by ormt.a & ssShadow; ZERO on wood & scree rocks)
+    // Subtle dry-steppe backlit translucency (strictly muted warm olive-straw, zero glowing neon green)
     vec3 subsurface = vec3(0.0);
     if (!isRock && atlasSss > 0.01) {
         float backDot = pow(clamp(dot(viewDir, sunDir), 0.0, 1.0), 3.0);
-        bool isVineyard = (biomeKind >= 2.5 && biomeKind < 3.5);
-        vec3 sssTint = isWildScrub
-            ? vec3(0.19, 0.25, 0.07)
-            : (isVineyard ? vec3(0.26, 0.36, 0.06) : ((biomeKind < 4.5) ? vec3(0.18, 0.34, 0.05) : vec3(0.32, 0.24, 0.10)));
-        subsurface = sssTint * sunColor * sunEnergy * (backDot * 0.60 + 0.14 * wrapNdotL) * (0.35 + 0.65 * tip) * atlasSss * directVis;
+        vec3 sssTint = (biomeKind >= 4.5 && biomeKind < 5.5)
+            ? vec3(0.14, 0.10, 0.04)
+            : vec3(0.065, 0.072, 0.028);
+        subsurface = sssTint * sunColor * sunEnergy * (backDot * 0.42 + 0.08 * wrapNdotL) * (0.25 + 0.75 * tip) * atlasSss * directVis;
     }
 
-    // Sun-grazing waxy tip specular glint on upper chlorophyll blade cuticles (suppressed in shadow & beyond 82m)
+    // Matte Valais cuticle sheen (roughness 0.88..0.96, low specular 0.03..0.05 — zero plastic/wet gloss)
     vec3 waxyGlint = vec3(0.0);
-    if (!isRock && leafMask > 0.01 && camDist < 84.0 && nightFactor < 0.85) {
+    if (!isRock && leafMask > 0.01 && camDist < 65.0 && nightFactor < 0.85) {
         vec3 toCamV = -viewDir;
         vec3 halfV = normalize(sunDir + toCamV);
         float ndoth = max(dot(n, halfV), 0.0);
         float ndotv = max(dot(n, toCamV), 0.0);
-        float tipGlintMask = smoothstep(0.32, 0.96, tip) * leafMask;
-        float specSharp = pow(ndoth, isShrub ? 28.0 : 42.0);
+        float tipGlintMask = smoothstep(0.40, 0.96, tip) * leafMask;
+        float specSharp = pow(ndoth, 18.0);
         float fresnel = pow(max(1.0 - ndotv, 0.0), 3.0);
         float sunGrazing = smoothstep(-0.15, 0.65, sunDir.y + 0.25) * max(0.0, dot(n, sunDir) * 0.5 + 0.5);
-        float glintDistFade = 1.0 - smoothstep(38.0, 82.0, camDist);
-        vec3 glintTint = mix(sunColor, vec3(1.0, 0.96, 0.78), 0.35);
-        float glintStrength = isShrub ? 0.32 : 0.78;
-        waxyGlint = glintTint * sunEnergy * (specSharp * 1.05 + fresnel * sunGrazing * 0.40)
+        float glintDistFade = 1.0 - smoothstep(28.0, 65.0, camDist);
+        vec3 glintTint = mix(sunColor, vec3(0.92, 0.88, 0.74), 0.35);
+        float glintStrength = isShrub ? 0.04 : 0.045;
+        waxyGlint = glintTint * sunEnergy * (specSharp * 0.65 + fresnel * sunGrazing * 0.25)
             * tipGlintMask * glintStrength * (0.72 + 0.56 * rndSeed) * glintDistFade * directVis * (1.0 - nightFactor);
     }
 

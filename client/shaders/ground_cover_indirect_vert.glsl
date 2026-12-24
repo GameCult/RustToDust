@@ -1,6 +1,6 @@
 #version 450
 
-#define MAX_VISIBLE_INSTANCES 139264u
+#define MAX_VISIBLE_INSTANCES 221184u
 
 struct GroundCoverInstance {
     vec4 posScale;     // xyz = worldPos, w = scale
@@ -75,11 +75,52 @@ void main() {
     bool isTussock = (!isRock && isShrub < 0.5);
 
     float camDist = length(baseWorld - u_frame.camPosTime.xyz);
+    float tip = in_meta.x;
+    float cardPhase = in_meta.y;
     vec3 localP = in_pos * scale;
+    vec2 outUv = in_uv;
+
     if (isTussock) {
-        // Subtle width-preservation beyond 45m so arched mid-range tussocks never collapse into subpixel lines
-        float farWiden = 1.0 + 0.30 * smoothstep(45.0, 120.0, camDist);
+        // Per-blade irregular unkempt height & droop modulation for Valais steppe realism
+        float bladeJitter = fract(rndSeed * 13.37 + cardPhase * 5.71);
+        bool isShaggyWeed = (biomeKind >= 0.19 && biomeKind < 0.32);
+        bool isFloralSpeck = (biomeKind >= 0.32 && biomeKind < 0.48);
+
+        if (isShaggyWeed) {
+            // Shaggy weeds & dry seed stalks: 3 upright scraggly tall stalks (blades 0, 2, 4) + 2 coarse basal leaves
+            bool isTallStalk = (cardPhase < 0.10 || (cardPhase > 0.30 && cardPhase < 0.50) || cardPhase > 0.70);
+            if (isTallStalk) {
+                localP.y *= mix(1.38, 1.72, bladeJitter);
+                localP.xz *= mix(0.62, 0.78, tip);
+                // Irregular ragged seed-plume bulge along upper stem
+                float plume = sin(clamp((tip - 0.35) * 4.8, 0.0, 3.14159)) * 0.022 * scale;
+                localP.xz += normalize(localP.xz + vec2(1e-4, 0.0)) * plume * (in_uv.x - 0.5) * 2.0;
+            } else {
+                localP.y *= mix(0.68, 0.92, bladeJitter);
+                localP.xz *= 1.18;
+            }
+        } else if (isFloralSpeck) {
+            // Sparse localized floral specks: 2 slender stems (blades 1, 3) carry tiny muted flower heads at apex
+            bool isFlowerStem = ((cardPhase > 0.12 && cardPhase < 0.28) || (cardPhase > 0.52 && cardPhase < 0.68));
+            if (isFlowerStem) {
+                localP.y *= mix(1.18, 1.38, bladeJitter);
+                localP.xz *= mix(0.70, 0.58, tip);
+            } else {
+                localP.y *= mix(0.75, 1.02, bladeJitter);
+            }
+        } else {
+            // Coarse dry steppe fescue/brome: uneven unkempt blade heights & arched droop
+            localP.y *= mix(0.76, 1.24, bladeJitter);
+            float extraDroop = tip * tip * (0.04 + 0.08 * bladeJitter) * scale;
+            localP.y = max(0.0, localP.y - extraDroop * 0.45);
+            localP.xz *= (1.0 + extraDroop * 0.85);
+        }
+
+        // Subtle width-preservation beyond 22m so opaque blades stay dense and anti-aliased at mid-range
+        float farWiden = 1.0 + 0.55 * smoothstep(22.0, 110.0, camDist);
         localP.xz *= farWiden;
+        // Pass bladePhase in outUv.y for Cmd 0 opaque blades (no atlas V needed)
+        outUv.y = cardPhase;
     } else if (isWildScrub) {
         // Low hugging cushion silhouette on steep Valais rock shelves & embankments
         localP.y *= isCliffScrub ? 0.78 : 0.84;
@@ -107,8 +148,6 @@ void main() {
     vec3 worldPos = baseWorld + rotPos;
 
     // TAA-crisp wind sway strictly clamped <= 0.12 m and damped in mid/far rings (zero sway on scree rocks)
-    float tip = in_meta.x;
-    float cardPhase = in_meta.y;
     vec2 bendXz = vec2(0.0);
     if (!isRock) {
         float windDamp = 1.0 - smoothstep(45.0, 150.0, camDist);
@@ -148,7 +187,7 @@ void main() {
 
     v_worldPos = worldPos;
     v_worldNormal = rotNorm;
-    v_uv = in_uv;
+    v_uv = outUv;
     v_meta = vec4(tip, biomeKind, rndSeed, terrainSunTerm);
     v_worldTangent = rotTan;
 

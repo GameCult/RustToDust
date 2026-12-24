@@ -128,6 +128,7 @@ public sealed partial class GroundCoverCompositorEffect : CompositorEffect
         public Texture? SkyViewTex;
         public Texture? VegDensityTex;
         public bool HasVegDensity;
+        public bool FoliageOwnedByClod;
         public int QualityTier = 1;
     }
 
@@ -345,6 +346,7 @@ public sealed partial class GroundCoverCompositorEffect : CompositorEffect
                 SkyViewTex = _snapshot.SkyViewTex,
                 VegDensityTex = _snapshot.VegDensityTex,
                 HasVegDensity = _snapshot.HasVegDensity,
+                FoliageOwnedByClod = _snapshot.FoliageOwnedByClod,
                 QualityTier = _snapshot.QualityTier
             };
         }
@@ -491,12 +493,16 @@ public sealed partial class GroundCoverCompositorEffect : CompositorEffect
             DispatchCullStage(rd, cl, stage: 0u, ringId: 0u, snapX: 0f, snapZ: 0f, spacing: 1f, minR: 0f, maxR: 0f, bladeScale: 1f, densityKeep: 1f, cullR: 1f, gridSide: 1u);
             rd.ComputeListAddBarrier(cl);
 
-            DispatchRing(rd, cl, ringId: 0u, camPos, GroundCoverLayout.Ring1SpacingMeters, 0f, ring1MaxM, bladeScale: 1.12f, densityKeep: tierDensity, cullR: 1.9f);
+            DispatchRing(rd, cl, ringId: 0u, camPos, GroundCoverLayout.Ring1SpacingMeters, 0f, ring1MaxM, bladeScale: 1.05f, densityKeep: tierDensity, cullR: 1.4f);
 
             if (snap.IsSion)
             {
                 DispatchRing(rd, cl, ringId: 1u, camPos, GroundCoverLayout.Ring2SpacingMeters, 0f, ring2MaxM, bladeScale: 1.45f, densityKeep: tierDensity, cullR: 3.2f);
-                DispatchRing(rd, cl, ringId: 2u, camPos, GroundCoverLayout.Ring3SpacingMeters, ring3MinM, ring3MaxM, bladeScale: 2.85f, densityKeep: tierDensity, cullR: 5.5f);
+                // Retire Ring 3 panoramic canopy cards whenever .clod ClusterStreamId.Foliage owns standing trees (zero double-canopy overdraw)
+                if (!snap.FoliageOwnedByClod)
+                {
+                    DispatchRing(rd, cl, ringId: 2u, camPos, GroundCoverLayout.Ring3SpacingMeters, ring3MinM, ring3MaxM, bladeScale: 2.85f, densityKeep: tierDensity, cullR: 5.5f);
+                }
             }
 
             rd.ComputeListAddBarrier(cl);
@@ -867,66 +873,79 @@ public sealed partial class GroundCoverCompositorEffect : CompositorEffect
         var verts = new GroundCoverVertex[GroundCoverLayout.TotalVertexCount];
         var indices = new uint[GroundCoverLayout.TotalIndexCount];
 
-        // Cmd 0 (vertices 0..23, indices 0..53): 3 wider overlapping curved 4-row parabolic arched Valais tussock ribbons
-        // Splayed outward at 0, 120, 240 deg with staggered radial tilt and height (r ~ 0.40m, h ~ 0.45m)
-        float[] ribbonAzJitter = { 0.00f, 0.10f, -0.08f };
-        float[] ribbonHeightMul = { 0.96f, 1.09f, 0.93f };
-        float[] ribbonArchMul = { 0.96f, 1.10f, 1.04f };
-        float[] rowT = { 0.00f, 0.33f, 0.67f, 1.00f };
-        float[] rowY = { 0.00f, 0.19f, 0.35f, 0.45f };
-        float[] rowR = { 0.020f, 0.115f, 0.245f, 0.395f };
-        float[] rowHalfW = { 0.32f, 0.37f, 0.40f, 0.38f };
-        float[] rowUpW = { 0.72f, 0.84f, 0.91f, 0.94f };
-        float[] rowOutW = { 0.69f, 0.54f, 0.41f, 0.34f };
+        // Cmd 0 (vertices 0..34, indices 0..74): 5 opaque 3-segment curved tapered Valais steppe grass/weed blades per tuft
+        // Zero alpha-test discard in Cmd 0; each blade has 3 left/right rows + 1 pointed apex tip = 7 verts, 5 tris (15 indices).
+        float[] bladeAz = { 0.05f, 1.31f, 2.55f, 3.84f, 5.10f };
+        float[] bladeCrownR = { 0.03f, 0.085f, 0.05f, 0.11f, 0.07f };
+        float[] bladeTangOff = { -0.02f, 0.03f, -0.03f, 0.02f, 0.015f };
+        float[] bladeHeightMul = { 0.84f, 1.08f, 0.95f, 1.18f, 0.88f };
+        float[] bladeArchReach = { 0.22f, 0.28f, 0.25f, 0.31f, 0.23f };
+        float[] bladeBaseHalfW = { 0.020f, 0.023f, 0.019f, 0.022f, 0.020f };
+        float[] segT = { 0.00f, 0.35f, 0.70f, 1.00f };
+        float[] segY = { 0.00f, 0.19f, 0.34f, 0.42f };
+        float[] segR = { 0.00f, 0.22f, 0.60f, 1.00f };
+        float[] segWidthMul = { 1.00f, 0.78f, 0.44f, 0.00f };
+        float[] segUpW = { 0.62f, 0.76f, 0.86f, 0.90f };
+        float[] segOutW = { 0.78f, 0.65f, 0.51f, 0.43f };
 
-        for (int r = 0; r < 3; r++)
+        for (int b = 0; b < GroundCoverLayout.Cmd0BladesPerTuft; b++)
         {
-            float az = r * (2.0f * MathF.PI / 3.0f) + ribbonAzJitter[r];
+            float az = bladeAz[b];
             Vector3 outDir = new(MathF.Cos(az), 0f, MathF.Sin(az));
-            // right = Up x outDir -> guarantees cross(Up, rotNorm) aligns strictly with +U right
             Vector3 right = Vector3.Up.Cross(outDir).Normalized();
-            float hMul = ribbonHeightMul[r];
-            float aMul = ribbonArchMul[r];
-            float phase = r / 3.0f;
-            int vBase = GroundCoverLayout.Cmd0VertexOffset + r * 8;
+            Vector3 crownBase = outDir * bladeCrownR[b] + right * bladeTangOff[b];
+            float hMul = bladeHeightMul[b];
+            float arch = bladeArchReach[b];
+            float bw = bladeBaseHalfW[b];
+            float bladePhase = b / (float)GroundCoverLayout.Cmd0BladesPerTuft;
+            int vBase = GroundCoverLayout.Cmd0VertexOffset + b * 7;
 
-            for (int row = 0; row < 4; row++)
+            for (int row = 0; row < 3; row++)
             {
-                float t = rowT[row];
-                float vCoord = 1.0f - t; // V=1 at basal crown (bottom of atlas cell), V=0 at tips (top)
-                float hw = rowHalfW[row];
-                Vector3 center = outDir * (rowR[row] * aMul) + new Vector3(0f, rowY[row] * hMul, 0f);
-                Vector3 n = (Vector3.Up * rowUpW[row] + outDir * rowOutW[row]).Normalized();
+                float t = segT[row];
+                float vCoord = 1.0f - t;
+                float hw = bw * segWidthMul[row];
+                Vector3 center = crownBase + outDir * (segR[row] * arch) + new Vector3(0f, segY[row] * hMul, 0f);
+                Vector3 nMid = (Vector3.Up * segUpW[row] + outDir * segOutW[row]).Normalized();
+                Vector3 nL = (nMid - right * 0.22f).Normalized();
+                Vector3 nR = (nMid + right * 0.22f).Normalized();
 
                 Vector3 pL = center - right * hw;
                 Vector3 pR = center + right * hw;
                 verts[vBase + row * 2 + 0] = new GroundCoverVertex
                 {
                     Px = pL.X, Py = pL.Y, Pz = pL.Z,
-                    Nx = n.X, Ny = n.Y, Nz = n.Z,
-                    U = 0.0f, V = vCoord, Tip = t, CardPhase = phase
+                    Nx = nL.X, Ny = nL.Y, Nz = nL.Z,
+                    U = 0.0f, V = vCoord, Tip = t, CardPhase = bladePhase
                 };
                 verts[vBase + row * 2 + 1] = new GroundCoverVertex
                 {
                     Px = pR.X, Py = pR.Y, Pz = pR.Z,
-                    Nx = n.X, Ny = n.Y, Nz = n.Z,
-                    U = 1.0f, V = vCoord, Tip = t, CardPhase = phase
+                    Nx = nR.X, Ny = nR.Y, Nz = nR.Z,
+                    U = 1.0f, V = vCoord, Tip = t, CardPhase = bladePhase
                 };
             }
 
-            int iBase = GroundCoverLayout.Cmd0FirstIndex + r * 18;
-            uint lv = (uint)(r * 8);
-            for (int q = 0; q < 3; q++)
+            // Pointed tapered apex vertex (row 3)
+            Vector3 tipCenter = crownBase + outDir * (segR[3] * arch) + new Vector3(0f, segY[3] * hMul, 0f);
+            Vector3 nTip = (Vector3.Up * segUpW[3] + outDir * segOutW[3]).Normalized();
+            verts[vBase + 6] = new GroundCoverVertex
             {
-                uint b = lv + (uint)(q * 2);
-                int qi = iBase + q * 6;
-                indices[qi + 0] = b + 0;
-                indices[qi + 1] = b + 1;
-                indices[qi + 2] = b + 2;
-                indices[qi + 3] = b + 1;
-                indices[qi + 4] = b + 3;
-                indices[qi + 5] = b + 2;
-            }
+                Px = tipCenter.X, Py = tipCenter.Y, Pz = tipCenter.Z,
+                Nx = nTip.X, Ny = nTip.Y, Nz = nTip.Z,
+                U = 0.5f, V = 0.0f, Tip = 1.0f, CardPhase = bladePhase
+            };
+
+            int iBase = GroundCoverLayout.Cmd0FirstIndex + b * 15;
+            uint lv = (uint)(b * 7);
+            // Lower quad (rows 0->1)
+            indices[iBase + 0] = lv + 0; indices[iBase + 1] = lv + 1; indices[iBase + 2] = lv + 2;
+            indices[iBase + 3] = lv + 1; indices[iBase + 4] = lv + 3; indices[iBase + 5] = lv + 2;
+            // Upper quad (rows 1->2)
+            indices[iBase + 6] = lv + 2; indices[iBase + 7] = lv + 3; indices[iBase + 8] = lv + 4;
+            indices[iBase + 9] = lv + 3; indices[iBase + 10] = lv + 5; indices[iBase + 11] = lv + 4;
+            // Pointed tip triangle (row 2 -> apex 6)
+            indices[iBase + 12] = lv + 4; indices[iBase + 13] = lv + 5; indices[iBase + 14] = lv + 6;
         }
 
         // Cmd 1 (vertices 24..43, local indices 0..19 with vertexOffset=24, indices 54..83):

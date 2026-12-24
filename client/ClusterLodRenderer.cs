@@ -17,7 +17,7 @@ public enum ClusterStreamId
 /// <summary>
 /// Multi-stream runtime GPU-driven cluster-LOD renderer (cut-vg3 / cut-vg4a / cut-vg4b2):
 /// Stock Godot 4.9 Indirect MultiMesh + shared <see cref="Texture2Drd"/> vertex pulling from a single
-/// 64 MiB <see cref="ClusterPageCache"/> + 2-phase Reverse-Z Hi-Z via <see cref="ClusterHiZCompositorEffect"/>
+/// 96 MiB <see cref="ClusterPageCache"/> + 2-phase Reverse-Z Hi-Z via <see cref="ClusterHiZCompositorEffect"/>
 /// (for <see cref="ClusterStreamId.ValereCliffs"/>) + native 4-cascade <see cref="DirectionalLight3D"/> shadows.
 /// </summary>
 public sealed partial class ClusterLodRenderer : Node3D

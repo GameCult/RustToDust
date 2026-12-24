@@ -74,8 +74,10 @@ void main() {
     }
 
     vec2 uv = (vec2(px) + 0.5) / 256.0;
-    // 32.768 km x 32.768 km world tile drifted by live Sion wind
-    vec2 windDriftUv = u_frame.weatherWindParams.xz * u_frame.camPosTime.w * (1.0 / 32768.0);
+    // 32.768 km x 32.768 km world tile drifted by upper-level Alpine cloud-deck wind (~3.5x surface wind)
+    vec2 rawWindXz = u_frame.weatherWindParams.xz;
+    vec2 deckWindXz = (dot(rawWindXz, rawWindXz) > 0.25) ? (rawWindXz * 3.5) : vec2(9.0, 4.5);
+    vec2 windDriftUv = deckWindXz * u_frame.camPosTime.w * (1.0 / 32768.0);
     vec2 advUv = fract(uv - windDriftUv);
 
     float cloudCover = clamp(u_frame.cloudParams0.x, 0.0, 1.0);
@@ -84,14 +86,18 @@ void main() {
     float cloudType = clamp(u_frame.cloudParams0.w, 0.0, 1.0);
     float precipAbs = clamp(u_frame.cloudParams1.z, 0.0, 1.0);
 
-    // Macro cloud clusters + mesoscale breaks (4x4 base cells = ~8 km monumental Alpine thunderheads)
+    // Macro cloud clusters (8 km) + mesoscale cumulus banks (4 km) + valley-scale Alpine cumulus cells (~2.7 km)
+    // Remapped from natural 4-octave fBm range [0.24..0.76] to [0..1] so fair-weather CloudCover (0.14..0.30)
+    // produces genuine scattered drifting Alpine cumulus patches & readable ground shadows across Sion's 3 km valley.
     float macroN = periodicFbm(advUv, 4);
     float mesoN = periodicFbm(advUv + vec2(0.29, 0.61), 8);
-    float covSignal = clamp(macroN * 0.68 + mesoN * 0.32, 0.0, 1.0);
+    float cellN = periodicFbm(advUv + vec2(0.63, 0.17), 12);
+    float rawSignal = macroN * 0.44 + mesoN * 0.32 + cellN * 0.24;
+    float covSignal = smoothstep(0.24, 0.76, rawSignal);
 
     float targetCov = clamp(mix(cloudCover, lowCover, 0.35), 0.0, 1.0);
-    float threshLo = clamp(1.0 - targetCov * 0.96 - 0.02, 0.05, 0.92);
-    float threshHi = clamp(threshLo + mix(0.24, 0.14, targetCov), threshLo + 0.06, 1.0);
+    float threshLo = clamp(1.0 - targetCov * 0.98 - 0.06, 0.05, 0.88);
+    float threshHi = clamp(threshLo + mix(0.22, 0.14, targetCov), threshLo + 0.06, 1.0);
     float coverage = targetCov <= 0.005 ? 0.0 : smoothstep(threshLo, threshHi, covSignal);
 
     // Boost overcast saturation smoothly when targetCov > 0.82

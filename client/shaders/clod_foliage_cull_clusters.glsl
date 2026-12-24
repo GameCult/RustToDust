@@ -230,7 +230,7 @@ void main() {
 
     if ((queueMask & 1u) != 0u) {
         if (evalResidentDagCutScaled(c, worldCenter, worldRadius, worldParentCenter, worldParentRadius,
-                                     scale, camPos, pxPerM, nearM, u_cull.lodParams.y * 1.5)) {
+                                     scale, camPos, pxPerM, nearM, u_cull.lodParams.y)) {
             if (sphereInFrustum(worldCenter, worldRadius)) {
                 uint mSlot = atomicAdd(b_mainCmd.mainCmd[1], 1u);
                 if (mSlot < u_cull.counts.y) {

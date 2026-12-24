@@ -12,7 +12,7 @@ using RustToDust.Core;
 namespace RustToDust.Client;
 
 /// <summary>
-/// Shared fixed-budget multi-stream GPU LRU page cache (default 64 MiB: 8192 x 1024 RGBA16UI = 1024 x 64 KiB pages)
+/// Shared fixed-budget multi-stream GPU LRU page cache (default 96 MiB: 8192 x 1536 RGBA16UI = 1536 x 64 KiB pages)
 /// with dynamic pinned root residency across concurrent streams, 4-frame eviction grace window, single-row
 /// <c>TextureCopy</c> uploads, per-stream 2-frame <c>BufferGetDataAsync</c> feedback rings, and background
 /// <c>.clod</c> page decompression.

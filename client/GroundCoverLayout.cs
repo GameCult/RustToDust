@@ -65,31 +65,33 @@ public static class GroundCoverLayout
     public const string IndirectVertexShaderPath = "res://shaders/ground_cover_indirect_vert.glsl";
     public const string IndirectFragmentShaderPath = "res://shaders/ground_cover_indirect_frag.glsl";
 
-    public const int MaxVisibleInstances = 139_264; // 136k (48k grass + 80k shrubs + 8k scree rocks)
+    public const int MaxVisibleInstances = 221_184; // 216k (128k opaque steppe grass/weeds + 80k shrubs + 8k scree rocks)
     public const int Cmd0FirstInstance = 0;
-    public const int Cmd0MaxInstances = 49_152;     // 48k (Ring 1 grass/crevice tufts)
-    public const int Cmd1FirstInstance = 49_152;
-    public const int Cmd1MaxInstances = 81_920;     // 80k (Ring 2 + Ring 3 shrubs/scrub/vineyard)
-    public const int Cmd2FirstInstance = 131_072;
+    public const int Cmd0MaxInstances = 131_072;    // 128k (Ring 1 opaque Valais steppe grass/weed/floral tufts)
+    public const int Cmd1FirstInstance = 131_072;
+    public const int Cmd1MaxInstances = 81_920;     // 80k (Ring 2 shrubs/scrub/vineyard; Ring 3 retired when .clod foliage active)
+    public const int Cmd2FirstInstance = 212_992;
     public const int Cmd2MaxInstances = 8_192;      // 8k (Ring 1 close 3D angular scree rocks)
 
+    // Cmd 0: 5 opaque 3-segment curved tapered grass/weed blades per tuft (7 verts, 5 tris = 15 indices per blade)
+    public const int Cmd0BladesPerTuft = 5;
     public const int Cmd0VertexOffset = 0;
-    public const int Cmd0VertexCount = 24;
+    public const int Cmd0VertexCount = 35;
     public const int Cmd0FirstIndex = 0;
-    public const int Cmd0IndexCount = 54;
+    public const int Cmd0IndexCount = 75;
 
-    public const int Cmd1VertexOffset = 24;
+    public const int Cmd1VertexOffset = 35;
     public const int Cmd1VertexCount = 20;
-    public const int Cmd1FirstIndex = 54;
+    public const int Cmd1FirstIndex = 75;
     public const int Cmd1IndexCount = 30;
 
-    public const int Cmd2VertexOffset = 44;
+    public const int Cmd2VertexOffset = 55;
     public const int Cmd2VertexCount = 8;
-    public const int Cmd2FirstIndex = 84;
+    public const int Cmd2FirstIndex = 105;
     public const int Cmd2IndexCount = 36;
 
-    public const int TotalVertexCount = Cmd0VertexCount + Cmd1VertexCount + Cmd2VertexCount; // 52
-    public const int TotalIndexCount = Cmd0IndexCount + Cmd1IndexCount + Cmd2IndexCount;    // 120
+    public const int TotalVertexCount = Cmd0VertexCount + Cmd1VertexCount + Cmd2VertexCount; // 63
+    public const int TotalIndexCount = Cmd0IndexCount + Cmd1IndexCount + Cmd2IndexCount;    // 141
 
     public const int VertexStrideBytes = 40;
     public const int InstanceStrideBytes = 32;
@@ -100,14 +102,140 @@ public static class GroundCoverLayout
     public const int CullPushConstantBytes = 48;
     public const int DeltaNeighborhoodCount = 4;
 
-    // Ring grid parameters (meters) — Ring 1 matched to ~0.80m wider arched 3-ribbon tussock footprint
-    public const float Ring1SpacingMeters = 1.00f;
+    // Ring grid parameters (meters) — Ring 1 tightened to 0.60m for dense continuous opaque Valais steppe turf
+    public const float Ring1SpacingMeters = 0.60f;
     public const float Ring1MaxRadiusMeters = 185.0f;
     public const float Ring2SpacingMeters = 2.20f;
     public const float Ring2MaxRadiusMeters = 600.0f;
     public const float Ring3SpacingMeters = 5.50f;
     public const float Ring3MinRadiusMeters = 540.0f;
     public const float Ring3MaxRadiusMeters = 1350.0f;
+
+    // Valais dry inner-alpine steppe prevalence thresholds (mirrored in ground_cover_cull.glsl):
+    // 80-85% coarse steppe fescue/brome grass, 12-16% shaggy weeds/dry seed stalks, <= 1-2% localized faint floral specks.
+    public const float FloraPatchThreshold = 0.68f;
+    public const float FloraInPatchChance = 0.10f;
+    public const float ShaggyWeedBaseThreshold = 0.145f;
+    public const float ShaggyWeedVergeBonus = 0.030f;
+
+    public enum ValaisSteppeSpecies
+    {
+        DrySteppeGrass = 0,
+        ShaggyWeedStalk = 1,
+        FaintFloralSpeck = 2
+    }
+
+    public static ValaisSteppeSpecies ClassifyValaisSteppeSpecies(float speciesRnd, float floraPatch, bool isRoadOrRockyVerge)
+    {
+        if (floraPatch > FloraPatchThreshold && speciesRnd < FloraInPatchChance)
+        {
+            return ValaisSteppeSpecies.FaintFloralSpeck;
+        }
+        float weedThresh = ShaggyWeedBaseThreshold + (isRoadOrRockyVerge ? ShaggyWeedVergeBonus : 0f);
+        if (speciesRnd < weedThresh)
+        {
+            return ValaisSteppeSpecies.ShaggyWeedStalk;
+        }
+        return ValaisSteppeSpecies.DrySteppeGrass;
+    }
+
+    /// <summary>
+    /// Identifies curated Sion prop materials representing botanical tree canopies, hedges, ivy,
+    /// shrubs, or ornamental grass (excluding bark, stone, concrete, metal, glass, shutters, cars,
+    /// lanterns, benches, and gilded <c>gold_leaf</c>) so they can be tamed to the dark, desaturated,
+    /// matte Valais PBR palette matching <c>.clod</c> foliage.
+    /// </summary>
+    public static bool IsCuratedFoliageMaterial(string? materialName)
+    {
+        if (string.IsNullOrWhiteSpace(materialName))
+        {
+            return false;
+        }
+        if (materialName.Contains("gold_leaf", StringComparison.OrdinalIgnoreCase) ||
+            materialName.Contains("bark", StringComparison.OrdinalIgnoreCase) ||
+            materialName.Contains("soil", StringComparison.OrdinalIgnoreCase) ||
+            materialName.Contains("stone", StringComparison.OrdinalIgnoreCase) ||
+            materialName.Contains("concrete", StringComparison.OrdinalIgnoreCase) ||
+            materialName.Contains("iron", StringComparison.OrdinalIgnoreCase) ||
+            materialName.Contains("metal", StringComparison.OrdinalIgnoreCase) ||
+            materialName.Contains("glass", StringComparison.OrdinalIgnoreCase) ||
+            materialName.Contains("water", StringComparison.OrdinalIgnoreCase) ||
+            materialName.Contains("shutter", StringComparison.OrdinalIgnoreCase) ||
+            materialName.Contains("copper", StringComparison.OrdinalIgnoreCase) ||
+            materialName.Contains("kiosk", StringComparison.OrdinalIgnoreCase) ||
+            materialName.Contains("signal", StringComparison.OrdinalIgnoreCase) ||
+            materialName.Contains("lamp", StringComparison.OrdinalIgnoreCase) ||
+            materialName.Contains("led", StringComparison.OrdinalIgnoreCase) ||
+            materialName.Contains("screen", StringComparison.OrdinalIgnoreCase) ||
+            materialName.Contains("book", StringComparison.OrdinalIgnoreCase) ||
+            materialName.Contains("bottle", StringComparison.OrdinalIgnoreCase) ||
+            materialName.Contains("fence", StringComparison.OrdinalIgnoreCase) ||
+            materialName.Contains("windscreen", StringComparison.OrdinalIgnoreCase) ||
+            materialName.Contains("thermos", StringComparison.OrdinalIgnoreCase) ||
+            materialName.Contains("bike", StringComparison.OrdinalIgnoreCase) ||
+            materialName.Contains("sign", StringComparison.OrdinalIgnoreCase) ||
+            materialName.Contains("awning", StringComparison.OrdinalIgnoreCase) ||
+            materialName.Contains("canopy", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+        return materialName.Contains("foliage", StringComparison.OrdinalIgnoreCase) ||
+               materialName.Contains("leaf", StringComparison.OrdinalIgnoreCase) ||
+               materialName.Contains("leaves", StringComparison.OrdinalIgnoreCase) ||
+               materialName.Contains("hedge", StringComparison.OrdinalIgnoreCase) ||
+               materialName.Contains("boxwood", StringComparison.OrdinalIgnoreCase) ||
+               materialName.Contains("ivy", StringComparison.OrdinalIgnoreCase) ||
+               materialName.Contains("sedge", StringComparison.OrdinalIgnoreCase) ||
+               materialName.Contains("grass", StringComparison.OrdinalIgnoreCase) ||
+               materialName.Contains("deodarcedar", StringComparison.OrdinalIgnoreCase) ||
+               materialName.Contains("weepingbirch", StringComparison.OrdinalIgnoreCase) ||
+               materialName.Contains("shrub", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// Desaturates and darkens linear RGB foliage albedo into the dry Valais matte linear target
+    /// (<c>~0.016..0.052</c> linear for untextured factors, or a <c>~0.26</c> desaturated linear
+    /// multiplier for embedded sRGB leaf textures) so curated boulevard/park prop trees blend
+    /// seamlessly with <c>.clod</c> Valais trees.
+    /// </summary>
+    public static (float R, float G, float B) TameValaisFoliageLinearColor(
+        float lr,
+        float lg,
+        float lb,
+        bool hasEmbeddedAlbedoTexture)
+    {
+        lr = Math.Clamp(lr, 0f, 1f);
+        lg = Math.Clamp(lg, 0f, 1f);
+        lb = Math.Clamp(lb, 0f, 1f);
+
+        if (hasEmbeddedAlbedoTexture)
+        {
+            return (lr * 0.28f, lg * 0.24f, lb * 0.22f);
+        }
+
+        float lum = lr * 0.2126f + lg * 0.7152f + lb * 0.0722f;
+        float dr = lr + (lum - lr) * 0.48f;
+        float dg = (lg + (lum - lg) * 0.48f) * 0.90f;
+        float db = (lb + (lum - lb) * 0.48f) * 0.84f;
+
+        float dLum = dr * 0.2126f + dg * 0.7152f + db * 0.0722f;
+        if (dLum > 1e-4f)
+        {
+            float targetLum = 0.018f + 0.030f * (dLum / (dLum + 0.10f));
+            float scale = targetLum / dLum;
+            dr *= scale;
+            dg *= scale;
+            db *= scale;
+        }
+        else
+        {
+            dr = 0.022f;
+            dg = 0.028f;
+            db = 0.015f;
+        }
+
+        return (Math.Clamp(dr, 0.010f, 0.055f), Math.Clamp(dg, 0.012f, 0.055f), Math.Clamp(db, 0.008f, 0.042f));
+    }
 
     public const float MaxWindAmplitudeMeters = 0.12f;
 

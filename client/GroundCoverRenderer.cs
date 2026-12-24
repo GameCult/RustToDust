@@ -22,6 +22,7 @@ public partial class GroundCoverRenderer : Node3D
     private string? _vegBuiltForDir;
     private int _qualityTier = 1;
     private bool _userActive = true;
+    private bool _treesOwnedByClod;
     private GroundCoverCompositorEffect? _boundEffect;
 
     public int MaxInstanceCount => GroundCoverLayout.MaxVisibleInstances;
@@ -52,6 +53,15 @@ public partial class GroundCoverRenderer : Node3D
         _userActive = active;
         Visible = active;
         _boundEffect?.SetActive(active);
+    }
+
+    /// <summary>
+    /// Marks whether standing Sion trees are owned by <see cref="ClusterStreamId.Foliage"/> (<c>.clod</c>),
+    /// retiring GroundCover Ring 3 panoramic canopy cards to prevent double-canopy overdraw.
+    /// </summary>
+    public void SetTreesOwnedByClod(bool ownedByClod)
+    {
+        _treesOwnedByClod = ownedByClod;
     }
 
     public void Sync(
@@ -189,6 +199,7 @@ public partial class GroundCoverRenderer : Node3D
             snap.BldgExclTex = isSion ? (_bldgExclTex ?? _blankExclTex) : _blankExclTex;
             snap.VegDensityTex = isSion ? (_vegDensityTex ?? _blankVegDensityTex) : _blankVegDensityTex;
             snap.HasVegDensity = isSion && _hasVegDensityTex;
+            snap.FoliageOwnedByClod = isSion && _treesOwnedByClod;
             snap.QualityTier = _qualityTier;
             snap.DeltaHeightTex0 = dTex0;
             snap.DeltaHeightTex1 = dTex1;

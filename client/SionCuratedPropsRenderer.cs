@@ -1291,6 +1291,16 @@ public sealed partial class SionCuratedPropsRenderer : Node3D
         return tex;
     }
 
+    public static bool IsCuratedFoliageMaterial(string? materialName) =>
+        GroundCoverLayout.IsCuratedFoliageMaterial(materialName);
+
+    public static (float R, float G, float B) TameValaisFoliageLinearColor(
+        float lr,
+        float lg,
+        float lb,
+        bool hasEmbeddedAlbedoTexture) =>
+        GroundCoverLayout.TameValaisFoliageLinearColor(lr, lg, lb, hasEmbeddedAlbedoTexture);
+
     private StandardMaterial3D BuildEmbeddedPbrMaterial(
         string name,
         JsonElement el,
@@ -1335,12 +1345,21 @@ public sealed partial class SionCuratedPropsRenderer : Node3D
             roughness = 0.85f;
         }
 
+        bool isFoliage = IsCuratedFoliageMaterial(name);
+        if (isFoliage)
+        {
+            (lr, lg, lb) = TameValaisFoliageLinearColor(lr, lg, lb, hasEmbeddedAlbedoTexture: baseColorTex is not null);
+            metallic = 0f;
+            roughness = mrTex is not null ? 0.96f : Math.Clamp(MathF.Max(roughness, 0.92f), 0.90f, 0.96f);
+        }
+
         var mat = new StandardMaterial3D
         {
             ResourceName = name,
             AlbedoColor = new Color(LinearToSrgb(lr), LinearToSrgb(lg), LinearToSrgb(lb), alpha),
             Metallic = metallic,
             Roughness = roughness,
+            MetallicSpecular = isFoliage ? 0.04f : 0.5f,
             CullMode = el.TryGetProperty("doubleSided", out var ds) && ds.GetBoolean()
                 ? BaseMaterial3D.CullModeEnum.Disabled
                 : BaseMaterial3D.CullModeEnum.Back,
@@ -1369,8 +1388,11 @@ public sealed partial class SionCuratedPropsRenderer : Node3D
         {
             mat.RoughnessTexture = mrTex;
             mat.RoughnessTextureChannel = BaseMaterial3D.TextureChannel.Green;
-            mat.MetallicTexture = mrTex;
-            mat.MetallicTextureChannel = BaseMaterial3D.TextureChannel.Blue;
+            if (!isFoliage)
+            {
+                mat.MetallicTexture = mrTex;
+                mat.MetallicTextureChannel = BaseMaterial3D.TextureChannel.Blue;
+            }
         }
         if (el.TryGetProperty("normalTexture", out var ntEl) && ntEl.TryGetProperty("index", out var ntIdx))
         {
@@ -1440,6 +1462,14 @@ public sealed partial class SionCuratedPropsRenderer : Node3D
             if (pbr.TryGetProperty("roughnessFactor", out var rp)) roughness = rp.GetSingle();
         }
 
+        bool isFoliage = IsCuratedFoliageMaterial(name);
+        if (isFoliage)
+        {
+            (lr, lg, lb) = TameValaisFoliageLinearColor(lr, lg, lb, hasEmbeddedAlbedoTexture: false);
+            metallic = 0f;
+            roughness = 0.92f;
+        }
+
         // Convert glTF linear baseColorFactor to Godot sRGB AlbedoColor (prevents double-linear darkening).
         var albedo = new Color(LinearToSrgb(lr), LinearToSrgb(lg), LinearToSrgb(lb), alpha);
         var mat = new StandardMaterial3D
@@ -1448,6 +1478,7 @@ public sealed partial class SionCuratedPropsRenderer : Node3D
             AlbedoColor = albedo,
             Metallic = metallic,
             Roughness = roughness,
+            MetallicSpecular = isFoliage ? 0.04f : 0.5f,
             CullMode = BaseMaterial3D.CullModeEnum.Back,
             TextureFilter = BaseMaterial3D.TextureFilterEnum.LinearWithMipmapsAnisotropic
         };
@@ -1662,14 +1693,24 @@ public sealed partial class SionCuratedPropsRenderer : Node3D
                 break;
             case "foliage_deep":
             case "foliage_shrub":
-                mat.Roughness = 1.0f;
+                mat.Roughness = 0.92f;
                 mat.Metallic = 0.0f;
-                mat.MetallicSpecular = 0.22f;
-                if (pack is not null) ApplyMetricPbr(mat, pack.FoliageStipple, 4.5f, 1.05f, 0f);
+                mat.MetallicSpecular = 0.04f;
+                if (pack is not null) ApplyMetricPbr(mat, pack.FoliageStipple, 4.5f, 0.95f, 0f, useAlbedo: false, useOrmh: false);
                 break;
             default:
-                mat.Roughness = 1.0f;
-                if (pack is not null) ApplyMetricPbr(mat, pack.PowderCoat, 3.2f, 0.42f, 0f);
+                if (isFoliage)
+                {
+                    mat.Roughness = 0.92f;
+                    mat.Metallic = 0.0f;
+                    mat.MetallicSpecular = 0.04f;
+                    if (pack is not null) ApplyMetricPbr(mat, pack.FoliageStipple, 4.5f, 0.95f, 0f, useAlbedo: false, useOrmh: false);
+                }
+                else
+                {
+                    mat.Roughness = 1.0f;
+                    if (pack is not null) ApplyMetricPbr(mat, pack.PowderCoat, 3.2f, 0.42f, 0f);
+                }
                 break;
         }
         return mat;
