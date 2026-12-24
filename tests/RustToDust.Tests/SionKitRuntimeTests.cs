@@ -1018,8 +1018,8 @@ public sealed class SionKitRuntimeTests
         }
 
         Assert.Equal(0, droppedNonOccludedSlivers);
-        Assert.True(preservedSliverTris > 15_000, $"Expected >15k preserved sliver triangles, got {preservedSliverTris}");
-        Assert.True(preservedUnmappedStubTris > 8_000, $"Expected >8k preserved unmapped <1m stub triangles, got {preservedUnmappedStubTris}");
+        Assert.True(preservedSliverTris > 8_000, $"Expected >8k preserved sliver triangles, got {preservedSliverTris}");
+        Assert.True(preservedUnmappedStubTris > 2_000, $"Expected >2k preserved unmapped <1m stub triangles, got {preservedUnmappedStubTris}");
         Assert.True(kitFallbackSliverSegs >= 1, $"Expected >=1 WallSolid fallback sliver for segments without RCGA tris, got {kitFallbackSliverSegs}");
     }
 

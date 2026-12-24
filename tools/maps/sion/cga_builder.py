@@ -3135,28 +3135,61 @@ def _solve_lidar_roof_planes(
                     best_dp = abs(dp)
                     best_n = en if dp >= 0.0 else -en
             d_vec = best_n
-            mid_xz = 0.5 * (seed_centroids[i] + seed_centroids[j])
-            d_l = -(float(d_vec[0]) * float(mid_xz[0]) + float(d_vec[1]) * float(mid_xz[1]))
+            # Optimal 1D split threshold along d_vec minimizing misclassified occupied cells
+            # between plane i and plane j (handles unequal-width stepped roof tiers accurately).
+            proj_a = seed_xzs[i][:, 0] * d_vec[0] + seed_xzs[i][:, 1] * d_vec[1]
+            proj_b = seed_xzs[j][:, 0] * d_vec[0] + seed_xzs[j][:, 1] * d_vec[1]
+            if float(proj_a.mean()) > float(proj_b.mean()):
+                d_vec = -d_vec
+                proj_a = -proj_a
+                proj_b = -proj_b
+            all_p = np.concatenate([proj_a, proj_b])
+            all_lbl = np.concatenate([
+                np.zeros(len(proj_a), dtype=np.int32),
+                np.ones(len(proj_b), dtype=np.int32),
+            ])
+            p_ord = np.argsort(all_p)
+            sp_vals = all_p[p_ord]
+            sp_lbl = all_lbl[p_ord]
+            err_left_1 = np.cumsum(sp_lbl == 1)
+            tot_0 = int(np.count_nonzero(sp_lbl == 0))
+            err_right_0 = tot_0 - np.cumsum(sp_lbl == 0)
+            tot_err = err_left_1[:-1] + err_right_0[:-1]
+            best_k = int(np.argmin(tot_err))
+            t_split = 0.5 * float(sp_vals[best_k] + sp_vals[best_k + 1])
+            d_l = -t_split
             ls = _clip_line_to_pad_bbox(float(d_vec[0]), float(d_vec[1]), d_l)
             if ls is not None and ls.intersects(clip_poly):
                 step_lines.append(ls)
 
-    cut_lines = (inter_lines + reflex_lines + step_lines)[:MAX_ARRANGEMENT_LINES]
+    all_cut_lines = (inter_lines + reflex_lines + step_lines)[:MAX_ARRANGEMENT_LINES]
 
-    # Watertight 2D planar arrangement
-    noded = unary_union([clip_poly.boundary] + cut_lines)
-    faces = [
-        f for f in polygonize(noded)
-        if isinstance(f, Polygon) and not f.is_empty and f.area >= 0.05 and clip_poly.contains(f.representative_point())
-    ]
+    # Watertight 2D planar arrangement with progressive line pruning on combinatorial blowup (> 800 faces)
+    faces: list[Polygon] = []
+    cap_schedule: list[int] = [len(all_cut_lines)]
+    for cap_c in (24, 16, 10, 6):
+        if cap_c < len(all_cut_lines):
+            cap_schedule.append(cap_c)
+    for cap_n in cap_schedule:
+        noded = unary_union([clip_poly.boundary] + all_cut_lines[:cap_n])
+        cand_faces = [
+            f for f in polygonize(noded)
+            if isinstance(f, Polygon) and not f.is_empty and f.area >= 0.05 and clip_poly.contains(f.representative_point())
+        ]
+        if cand_faces and len(cand_faces) <= 800:
+            faces = cand_faces
+            break
 
-    # Safety guard: degenerate or combinatorial blowup -> single dominant plane clipped to fp_clip
-    if not faces or len(faces) > 800:
-        po, pn, _ = merged_planes[0]
+    # Safety guard: if even minimal arrangement fails, emit a FLAT horizontal plane at median(y)
+    # — NEVER extrapolate a single tilted plane across an entire footprint!
+    if not faces:
         fp_c = _clean_polygon_2d(fp_clip, min_area=0.40)
         if fp_c is None:
             return []
-        res_p = _poly_xz_to_plane_uv(fp_c, po, pn, y_clamp_lo, y_clamp_hi, float(po[1]))
+        y_med_fb = float(np.median(u_med_y)) if len(u_med_y) > 0 else float(merged_planes[0][0][1])
+        po_flat = np.array([float(fp_c.centroid.x), y_med_fb, float(fp_c.centroid.y)], dtype=np.float64)
+        pn_flat = np.array([0.0, 1.0, 0.0], dtype=np.float64)
+        res_p = _poly_xz_to_plane_uv(fp_c, po_flat, pn_flat, y_clamp_lo, y_clamp_hi, y_med_fb)
         return [res_p] if res_p is not None else []
 
     n_faces = len(faces)
@@ -5212,7 +5245,7 @@ def build_cga_building(
         if perim_rstr_mins:
             plinth_top_y = min(eave_y - eave_margin, min(perim_all_mins) + 0.05)
         slope_delta = terrain_max_y - terrain_min_y
-        if slope_delta >= 4.0:
+        if (slope_delta >= 4.0 and not perim_rstr_mins) or slope_delta >= 7.5:
             if perim_rstr_mins:
                 habitable_base_y = max(float(np.median(perim_rstr_mins)), terrain_max_y - 4.5)
             else:

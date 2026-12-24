@@ -1093,6 +1093,47 @@ class TestSionBakerBudgetsAndKitWallBays(unittest.TestCase):
             roof_y = float(np.median(sub_pts[:, 1]))
             self.assertLessEqual(roof_y - g_y, 16.0)
 
+    def test_unequal_width_stepped_flat_roof_and_dense_arrangement_no_wedge_ramp(self) -> None:
+        """Cut B P0 fixes: unequal-width stepped flat roof splits at true step (not centroid midpoint),
+        and dense multi-plane roof never extrapolates a single tilted wedge ramp across the footprint."""
+        import shapely
+        from shapely.geometry import Polygon
+
+        # 1. Unequal-width stepped flat roof: 30m main roof [0..30] at y=14.0m + 6m terrace [30..36] at y=9.0m
+        # Centroid midpoint would wrongly place cut at x=24m (6m error); optimal 1D split must land at x=30m +/- 0.6m.
+        fp_u = Polygon([(0.0, 0.0), (36.0, 0.0), (36.0, 12.0), (0.0, 12.0)])
+        xs = np.arange(0.25, 35.8, 0.30, dtype=np.float64)
+        zs = np.arange(0.25, 11.8, 0.30, dtype=np.float64)
+        gx, gz = np.meshgrid(xs, zs)
+        fx, fz = gx.ravel(), gz.ravel()
+        fy = np.where(fx < 30.0, 14.0, 9.0)
+        pts_u = np.column_stack([fx, fy, fz]).astype(np.float32)
+
+        planes_u = cga_builder._solve_lidar_roof_planes(pts_u, fp_u, fp_u, min_y_floor=2.0, clip_to_footprint=True)
+        self.assertEqual(len(planes_u), 2)
+        hi_p = max(planes_u, key=lambda p: float(p[0][1]))
+        lo_p = min(planes_u, key=lambda p: float(p[0][1]))
+        # High roof area should be ~30*12 = 360 m^2, low terrace ~6*12 = 72 m^2 (centroid midpoint would give 288 vs 144)
+        self.assertGreater(float(hi_p[4].area), 340.0)
+        self.assertLess(float(lo_p[4].area), 90.0)
+        self.assertGreater(float(lo_p[4].area), 55.0)
+
+        # 2. Dense 10-plane pitched roof: must NOT extrapolate a single tilted plane across the whole footprint
+        fp_d = Polygon([(0.0, 0.0), (40.0, 0.0), (40.0, 20.0), (0.0, 20.0)])
+        xs2 = np.arange(0.25, 39.8, 0.35, dtype=np.float64)
+        zs2 = np.arange(0.25, 19.8, 0.35, dtype=np.float64)
+        gx2, gz2 = np.meshgrid(xs2, zs2)
+        fx2, fz2 = gx2.ravel(), gz2.ravel()
+        # 5 sawtooth gables across X (10 distinct tilted planes, peak-to-eave = 2.0m)
+        phase = np.mod(fx2, 8.0)
+        fy2 = 10.0 + 2.0 * (1.0 - np.abs(phase - 4.0) / 4.0)
+        pts_d = np.column_stack([fx2, fy2, fz2]).astype(np.float32)
+        planes_d = cga_builder._solve_lidar_roof_planes(pts_d, fp_d, fp_d, min_y_floor=2.0, clip_to_footprint=True)
+        self.assertGreaterEqual(len(planes_d), 1)
+        for o_p, u_p, v_p, _, g_uv in planes_d:
+            ys_v = [float((o_p + u * u_p + v * v_p)[1]) for u, v in g_uv.exterior.coords]
+            self.assertLessEqual(max(ys_v) - min(ys_v), 3.0, f"Giant extrapolated wedge ramp detected: dy={max(ys_v)-min(ys_v):.2f}m")
+
 
 if __name__ == "__main__":
     unittest.main()

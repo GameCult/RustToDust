@@ -1375,9 +1375,37 @@ public sealed class ConstructiveGrammarTests
     {
         var sion = SionMapLoader.Load();
         var catalog = sion.CityCatalog!;
-        var bldg246 = catalog.Buildings[246];
-        var zones246 = catalog.GetZonesForBuilding(246);
-        var topo246 = catalog.GetConstructiveTopology(246);
+        // Dynamically locate a Clavau multi-story building with a true 1-story (2.4..3.6m) procedural bay
+        ushort targetBid = ushort.MaxValue;
+        for (int bi = 0; bi < catalog.Buildings.Count && targetBid == ushort.MaxValue; bi++)
+        {
+            if (catalog.Buildings[bi].MicroZone != CgaMicroZone.Clavau) continue;
+            var zs = catalog.GetZonesForBuilding((ushort)bi);
+            var tp = catalog.GetConstructiveTopology((ushort)bi);
+            for (int zi = 0; zi < zs.Length && targetBid == ushort.MaxValue; zi++)
+            {
+                if (zs[zi].Kind != CgaZoneKind.WallBay || zs[zi].HasWindowOpenings ||
+                    zs[zi].MaterialClass == CgaMaterialClass.Concrete ||
+                    zs[zi].MaterialClass == CgaMaterialClass.Steel ||
+                    zs[zi].MaterialClass == CgaMaterialClass.FortressStone) continue;
+                if (!catalog.TryGetConstructiveZoneData((ushort)bi, zi, out var zd)) continue;
+                for (int si = 0; si < zd.Segments.Length; si++)
+                {
+                    ref readonly var seg = ref zd.Segments[si];
+                    var prof = catalog.ConstructiveProfiles[zd.ProfileIndices[si]];
+                    if (!tp.TryGetWinOverride((byte)zi, (byte)si, out _) && prof.ProcWinCols > 0 &&
+                        (seg.UMax - seg.UMin) >= 1.6f && (seg.YTop - seg.YBot) >= 2.4f && (seg.YTop - seg.YBot) <= 3.6f)
+                    {
+                        targetBid = (ushort)bi;
+                        break;
+                    }
+                }
+            }
+        }
+        Assert.NotEqual(ushort.MaxValue, targetBid);
+        var bldg246 = catalog.Buildings[targetBid];
+        var zones246 = catalog.GetZonesForBuilding(targetBid);
+        var topo246 = catalog.GetConstructiveTopology(targetBid);
 
         Span<WindowApertureSpec> apA = stackalloc WindowApertureSpec[128];
         Span<WindowApertureSpec> apB = stackalloc WindowApertureSpec[128];
@@ -1393,7 +1421,7 @@ public sealed class ConstructiveGrammarTests
             {
                 continue;
             }
-            if (!catalog.TryGetConstructiveZoneData(246, zi, out var zData))
+            if (!catalog.TryGetConstructiveZoneData(targetBid, zi, out var zData))
             {
                 continue;
             }
