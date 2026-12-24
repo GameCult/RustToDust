@@ -201,7 +201,7 @@ void fragment() {
 		vec3 hit_local = ro + rd * prefilt_hit_t;
 		vec3 hit_world = v_model_x * hit_local.x + v_model_y * hit_local.y + v_model_z * hit_local.z + v_model_t;
 		vec4 clip_pos = PROJECTION_MATRIX * VIEW_MATRIX * vec4(hit_world, 1.0);
-		DEPTH = clip_pos.z / clip_pos.w;
+		DEPTH = min(clip_pos.z / clip_pos.w, FRAGCOORD.z);
 
 		vec3 pal_wall, pal_shutter, pal_awning;
 		float m_wall, r_wall, m_shutter, r_shutter, m_awning, r_awning;
@@ -368,7 +368,7 @@ void fragment() {
 	vec3 hit_local = ro + rd * hit_t;
 	vec3 hit_world = v_model_x * hit_local.x + v_model_y * hit_local.y + v_model_z * hit_local.z + v_model_t;
 	vec4 clip_pos = PROJECTION_MATRIX * VIEW_MATRIX * vec4(hit_world, 1.0);
-	DEPTH = clip_pos.z / clip_pos.w;
+	DEPTH = min(clip_pos.z / clip_pos.w, FRAGCOORD.z);
 
 	if (is_ortho) {
 		ALBEDO = vec3(0.0);

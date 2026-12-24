@@ -430,12 +430,19 @@ $pCount = 0
 if (Test-Path $propsSrcDir) {
     $pCount = Copy-FilteredTree -SourceDir $propsSrcDir -DestDir (Join-Path $stagedAssetsDir "props") -IncludeExtensions @(".glb", ".json")
 }
-$mCount = Copy-FilteredTree -SourceDir (Join-Path $AssetsSrcDir "maps\sion") -DestDir (Join-Path $stagedAssetsDir "maps\sion") -IncludeExtensions @(".json", ".u16z", ".png", ".bin", ".glb", ".rcga", ".rclf", ".rstr", ".rdtk", ".rdpr")
+$mCount = Copy-FilteredTree -SourceDir (Join-Path $AssetsSrcDir "maps\sion") -DestDir (Join-Path $stagedAssetsDir "maps\sion") -IncludeExtensions @(".json", ".u16z", ".png", ".bin", ".glb", ".rcga", ".rclf", ".rstr", ".rdtk", ".rdpr", ".clod")
 $kCount = Copy-FilteredTree -SourceDir (Join-Path $AssetsSrcDir "kits") -DestDir (Join-Path $stagedAssetsDir "kits") -IncludeExtensions @(".glb", ".rbrk", ".json")
-foreach ($reqSionFile in @("valere_tourbillon_cliffs.rclf", "valere_tourbillon_cliff_mask.png")) {
+foreach ($reqSionFile in @(
+    "valere_tourbillon_cliffs.rclf",
+    "valere_tourbillon_cliff_mask.png",
+    "valere_tourbillon_cliffs.clod",
+    "city_rcga.clod",
+    "foliage_species.clod",
+    "foliage_species_meta.json"
+)) {
     $reqSionPath = Join-Path (Join-Path $stagedAssetsDir "maps\sion") $reqSionFile
     if (-not (Test-Path $reqSionPath)) {
-        throw "Required staged Sion hero-cliff asset missing: '$reqSionPath'."
+        throw "Required staged Sion asset missing: '$reqSionPath'."
     }
 }
 foreach ($reqFontFile in @("Krypton.ttf", "OFL-1.1.txt", "HARFBUZZ-COPYING.txt")) {

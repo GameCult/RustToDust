@@ -154,40 +154,40 @@ void fragment() {
 	vec3 albedo;
 	if (!is_leaf) {
 		// Weathered alpine grey-brown bark (linear), darkened on interior forks & char
-		vec3 bark_dark = vec3(0.022, 0.019, 0.016);
-		vec3 bark_light = vec3(0.038, 0.033, 0.028);
+		vec3 bark_dark = vec3(0.042, 0.036, 0.030);
+		vec3 bark_light = vec3(0.072, 0.062, 0.052);
 		albedo = mix(bark_dark, bark_light, clamp(v_attr.y * 1.8, 0.0, 1.0));
 		albedo *= mix(0.86, 1.12, branch_jit);
 		if (arch == 1u && v_attr.y > 0.25) {
-			// Subtle weathered Scots pine upper-trunk ochre-brown tint (still dark & desaturated)
-			albedo = mix(albedo, vec3(0.046, 0.030, 0.020), 0.35);
+			// Subtle weathered Scots pine upper-trunk ochre-brown tint
+			albedo = mix(albedo, vec3(0.088, 0.056, 0.036), 0.35);
 		}
 	} else {
-		// Calibrated desaturated Valais alpine foliage (linear, ZERO neon lime!) with sunlit crown contrast
+		// Calibrated sunlit Valais alpine foliage (linear, naturally desaturated & matte, zero neon or inkblot crush)
 		vec3 col_lo;
 		vec3 col_hi;
 		if (arch == 1u || arch == 2u) {
-			// Valais Spruce / Scots Pine: deep dusty alpine pine
-			col_lo = vec3(0.024, 0.036, 0.021);
-			col_hi = vec3(0.044, 0.058, 0.031);
+			// Valais Spruce / Scots Pine: natural alpine conifer green
+			col_lo = vec3(0.056, 0.080, 0.046);
+			col_hi = vec3(0.096, 0.124, 0.068);
 		} else if (arch == 4u) {
-			// Xeric Limestone Scrub: parched Valais grey-olive / dry sage-ochre
-			col_lo = vec3(0.044, 0.050, 0.029);
-			col_hi = vec3(0.082, 0.080, 0.046);
+			// Xeric Limestone Scrub: sunlit Valais dry olive-sage / warm ochre-green
+			col_lo = vec3(0.092, 0.104, 0.060);
+			col_hi = vec3(0.162, 0.158, 0.090);
 		} else {
-			// Downy Oak / Riparian Poplar / Orchard: dusty Valais olive-green
-			col_lo = vec3(0.036, 0.048, 0.025);
-			col_hi = vec3(0.068, 0.078, 0.040);
+			// Downy Oak / Riparian Poplar / Orchard: sunlit Valais olive-green
+			col_lo = vec3(0.080, 0.106, 0.056);
+			col_hi = vec3(0.144, 0.162, 0.084);
 		}
 
 		// Per-tree + per-branchlet natural muted variation + warm sunlit upper-tip shift
 		float mix_t = clamp(inst_tint * 0.50 + branch_jit * 0.30 + tip_grad * 0.20, 0.0, 1.0);
 		albedo = mix(col_lo, col_hi, mix_t);
-		float sun_crown_top = tip_grad * smoothstep(0.10, 0.75, v_world_ny);
-		albedo = mix(albedo, albedo * vec3(1.18, 1.13, 0.90), sun_crown_top * 0.45);
+		float sun_crown_top = tip_grad * smoothstep(0.08, 0.75, v_world_ny);
+		albedo = mix(albedo, albedo * vec3(1.22, 1.16, 0.90), sun_crown_top * 0.50);
 
-		// Subtle interior tint shift only (single-authority AO channel below carves shadow cavities)
-		albedo *= mix(0.76, 1.08, canopy_ao);
+		// Subtle interior tint shift only (single-authority AO channel below carves shadow cavities without inkblot crush)
+		albedo *= mix(0.88, 1.08, canopy_ao);
 	}
 
 	// Optional winter snow dusting on upper sunlit boughs when weather snowCover > 0
@@ -210,9 +210,9 @@ void fragment() {
 	vec3 n = FRONT_FACING ? NORMAL : -NORMAL;
 	NORMAL = normalize(n);
 
-	AO = mix(0.20, 1.0, canopy_ao);
-	AO_LIGHT_AFFECT = 0.72;
+	AO = mix(0.46, 1.0, canopy_ao);
+	AO_LIGHT_AFFECT = 0.45;
 
 	// Subtle sunlit outer-tip rim translucency ONLY on sunlit outer tips — zero lampshade glow
-	BACKLIGHT = is_leaf ? (albedo * 0.10 * canopy_ao * canopy_ao * (1.0 - charred)) : vec3(0.0);
+	BACKLIGHT = is_leaf ? (albedo * 0.18 * canopy_ao * (1.0 - charred)) : vec3(0.0);
 }

@@ -378,10 +378,10 @@ public sealed class GroundCoverLayoutTests
         Assert.False(GroundCoverLayout.IsCuratedFoliageMaterial("SwissWroughtIron"));
         Assert.False(GroundCoverLayout.IsCuratedFoliageMaterial("gare_canopy_glass"));
 
-        // Bright neon WeepingBirchTip [0.34, 0.44, 0.068] must compress into dark matte Valais [0.014..0.055] linear
+        // Bright neon WeepingBirchTip [0.34, 0.44, 0.068] must compress into sunlit matte Valais [0.038..0.145] linear
         var (r, g, b) = GroundCoverLayout.TameValaisFoliageLinearColor(0.34f, 0.44f, 0.068f, hasEmbeddedAlbedoTexture: false);
-        Assert.InRange(r, 0.014f, 0.055f);
-        Assert.InRange(g, 0.014f, 0.055f);
-        Assert.InRange(b, 0.008f, 0.042f);
+        Assert.InRange(r, 0.038f, 0.135f);
+        Assert.InRange(g, 0.048f, 0.145f);
+        Assert.InRange(b, 0.026f, 0.096f);
     }
 }

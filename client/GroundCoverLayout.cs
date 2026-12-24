@@ -193,8 +193,8 @@ public static class GroundCoverLayout
     }
 
     /// <summary>
-    /// Desaturates and darkens linear RGB foliage albedo into the dry Valais matte linear target
-    /// (<c>~0.016..0.052</c> linear for untextured factors, or a <c>~0.26</c> desaturated linear
+    /// Desaturates and calibrates linear RGB foliage albedo into the sunlit Valais matte linear target
+    /// (<c>~0.055..0.118</c> linear for untextured factors, or a <c>~0.50</c> desaturated linear
     /// multiplier for embedded sRGB leaf textures) so curated boulevard/park prop trees blend
     /// seamlessly with <c>.clod</c> Valais trees.
     /// </summary>
@@ -210,18 +210,18 @@ public static class GroundCoverLayout
 
         if (hasEmbeddedAlbedoTexture)
         {
-            return (lr * 0.28f, lg * 0.24f, lb * 0.22f);
+            return (lr * 0.62f, lg * 0.56f, lb * 0.50f);
         }
 
         float lum = lr * 0.2126f + lg * 0.7152f + lb * 0.0722f;
-        float dr = lr + (lum - lr) * 0.48f;
-        float dg = (lg + (lum - lg) * 0.48f) * 0.90f;
-        float db = (lb + (lum - lb) * 0.48f) * 0.84f;
+        float dr = lr + (lum - lr) * 0.44f;
+        float dg = (lg + (lum - lg) * 0.44f) * 0.93f;
+        float db = (lb + (lum - lb) * 0.44f) * 0.86f;
 
         float dLum = dr * 0.2126f + dg * 0.7152f + db * 0.0722f;
         if (dLum > 1e-4f)
         {
-            float targetLum = 0.018f + 0.030f * (dLum / (dLum + 0.10f));
+            float targetLum = 0.064f + 0.066f * (dLum / (dLum + 0.10f));
             float scale = targetLum / dLum;
             dr *= scale;
             dg *= scale;
@@ -229,12 +229,12 @@ public static class GroundCoverLayout
         }
         else
         {
-            dr = 0.022f;
-            dg = 0.028f;
-            db = 0.015f;
+            dr = 0.066f;
+            dg = 0.086f;
+            db = 0.046f;
         }
 
-        return (Math.Clamp(dr, 0.010f, 0.055f), Math.Clamp(dg, 0.012f, 0.055f), Math.Clamp(db, 0.008f, 0.042f));
+        return (Math.Clamp(dr, 0.038f, 0.135f), Math.Clamp(dg, 0.048f, 0.145f), Math.Clamp(db, 0.026f, 0.096f));
     }
 
     public const float MaxWindAmplitudeMeters = 0.12f;

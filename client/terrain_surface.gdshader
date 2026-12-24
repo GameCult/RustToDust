@@ -1782,11 +1782,11 @@ void fragment() {
 				crown_grad = vec2(c1 - c1_x, c1 - c1_z) * (c_aa1 * crown_dist_fade);
 			}
 
-			// Calibrated to match 3D Valais foliage canopy tone (dark desaturated olive/pine) so +-1536m treeline merges seamlessly
-			vec3 conifer_dark = vec3(0.022, 0.035, 0.020);
-			vec3 conifer_mid = vec3(0.048, 0.064, 0.033);
-			vec3 autumn_russet = mix(vec3(0.095, 0.072, 0.040), vec3(0.082, 0.076, 0.038), micro_patch);
-			vec3 autumn_ochre = mix(vec3(0.076, 0.078, 0.038), vec3(0.058, 0.068, 0.034), canopy_n);
+			// Calibrated to match 3D Valais foliage canopy tone (sunlit desaturated olive/pine) so +-1536m treeline merges seamlessly
+			vec3 conifer_dark = vec3(0.052, 0.074, 0.042);
+			vec3 conifer_mid = vec3(0.096, 0.118, 0.064);
+			vec3 autumn_russet = mix(vec3(0.118, 0.092, 0.050), vec3(0.104, 0.098, 0.048), micro_patch);
+			vec3 autumn_ochre = mix(vec3(0.098, 0.102, 0.050), vec3(0.078, 0.092, 0.046), canopy_n);
 			vec3 autumn_scrub = mix(autumn_ochre, autumn_russet, smoothstep(0.28, 0.74, macro_patch * 0.55 + (1.0 - crown_clump) * 0.45));
 			// Break foothill vegetation into distinct dark pine/spruce clusters vs sunlit olive-ochre broadleaf pockets
 			float conifer_cluster_w = smoothstep(0.24, 0.66, crown_clump * 0.74 + (1.0 - macro_patch) * 0.26);
