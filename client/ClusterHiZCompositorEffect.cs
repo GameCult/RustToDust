@@ -920,7 +920,7 @@ public sealed partial class ClusterHiZCompositorEffect : CompositorEffect
     {
         shaderRid = new Rid();
         pipeRid = new Rid();
-        string? src = ReadResText(resPath);
+        string src = ComputeShaderLoader.LoadGlslSource(resPath);
         if (string.IsNullOrEmpty(src))
         {
             GD.PrintErr($"ClusterHiZCompositorEffect: failed to read '{resPath}'.");
@@ -954,8 +954,8 @@ public sealed partial class ClusterHiZCompositorEffect : CompositorEffect
     private static bool TryCompileGraphicsFromFiles(RenderingDevice rd, string vertPath, string fragPath, string name, out Rid shaderRid)
     {
         shaderRid = new Rid();
-        string? vSrc = ReadResText(vertPath);
-        string? fSrc = ReadResText(fragPath);
+        string vSrc = ComputeShaderLoader.LoadGlslSource(vertPath);
+        string fSrc = ComputeShaderLoader.LoadGlslSource(fragPath);
         if (string.IsNullOrEmpty(vSrc) || string.IsNullOrEmpty(fSrc))
         {
             GD.PrintErr($"ClusterHiZCompositorEffect: failed to read graphics shaders '{vertPath}' / '{fragPath}'.");
@@ -985,12 +985,6 @@ public sealed partial class ClusterHiZCompositorEffect : CompositorEffect
             return false;
         }
         return true;
-    }
-
-    private static string? ReadResText(string resPath)
-    {
-        using Godot.FileAccess? f = Godot.FileAccess.Open(resPath, Godot.FileAccess.ModeFlags.Read);
-        return f?.GetAsText();
     }
 
     private static void WriteStructToBytes<T>(in T value, byte[] dst) where T : unmanaged

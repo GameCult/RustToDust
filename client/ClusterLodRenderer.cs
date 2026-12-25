@@ -3039,8 +3039,7 @@ public sealed partial class ClusterLodRenderer : Node3D
     {
         shaderRid = new Rid();
         pipeRid = new Rid();
-        using Godot.FileAccess? f = Godot.FileAccess.Open(resPath, Godot.FileAccess.ModeFlags.Read);
-        string? src = f?.GetAsText();
+        string src = ComputeShaderLoader.LoadGlslSource(resPath);
         if (string.IsNullOrEmpty(src))
         {
             GD.PrintErr($"ClusterLodRenderer: failed to read '{resPath}'.");

@@ -8,6 +8,7 @@ using System.Linq;
 using System.Numerics;
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Xml.Linq;
 using RustToDust.Core;
 using Xunit;
 
@@ -1893,6 +1894,90 @@ namespace RustToDust.Tests
             Assert.True(hidden.Count > 0, $"Expected breached cell on bldg={targetBid} zone={targetZone} to hide >=1 bay.");
             Assert.True(hidden.Count < zoneBayCount,
                 $"Expected surviving intact sibling bays in decomposed zone {targetZone} to remain alive (hidden={hidden.Count}, zoneBays={zoneBayCount}).");
+        }
+
+        [Fact]
+        public void ClientGlslShaders_LoadViaEmbeddedComputeShaderLoader_NotRawFileAccess()
+        {
+            string repoRoot = FindRepoRoot();
+            string clientDir = Path.Combine(repoRoot, "client");
+            string csprojPath = Path.Combine(clientDir, "RustToDust.Client.csproj");
+            Assert.True(File.Exists(csprojPath), $"Missing client csproj at '{csprojPath}'.");
+
+            // 1. Verify RustToDust.Client.csproj embeds **/*.glsl with LogicalName matching ComputeShaderLoader.LoadGlslSource
+            XDocument doc = XDocument.Load(csprojPath);
+            var embeddedGlsl = doc.Descendants("EmbeddedResource")
+                .Where(e =>
+                {
+                    string inc = (string?)e.Attribute("Include") ?? string.Empty;
+                    string normInc = inc.Replace('\\', '/');
+                    return string.Equals(normInc, "**/*.glsl", StringComparison.OrdinalIgnoreCase);
+                })
+                .ToList();
+            Assert.NotEmpty(embeddedGlsl);
+
+            XElement glslItem = embeddedGlsl[0];
+            string logicalName = (string?)glslItem.Attribute("LogicalName") ?? string.Empty;
+            Assert.Equal("%(RecursiveDir)%(Filename)%(Extension)", logicalName);
+
+            string excludeAttr = ((string?)glslItem.Attribute("Exclude") ?? string.Empty).Replace('\\', '/');
+            Assert.DoesNotContain("shaders", excludeAttr, StringComparison.OrdinalIgnoreCase);
+
+            string[] requiredShaders =
+            {
+                "shaders/clod_cull_phase1.glsl",
+                "shaders/clod_cull_phase2.glsl",
+                "shaders/clod_disocclusion_vert.glsl",
+                "shaders/clod_disocclusion_frag.glsl",
+                "shaders/clod_kit_cull_instances.glsl",
+                "shaders/clod_kit_cull_clusters.glsl",
+                "shaders/clod_foliage_cull_instances.glsl",
+                "shaders/clod_foliage_cull_clusters.glsl",
+                "shaders/clod_hiz_downsample.glsl",
+                "shaders/clod_rigid_cull_instances.glsl",
+                "shaders/clod_rigid_cull_clusters.glsl",
+            };
+            foreach (string relShader in requiredShaders)
+            {
+                string fullShaderPath = Path.Combine(clientDir, relShader.Replace('/', Path.DirectorySeparatorChar));
+                Assert.True(File.Exists(fullShaderPath), $"Required embedded GLSL shader missing: '{fullShaderPath}'.");
+            }
+
+            // 2. Verify zero client/*.cs files outside ComputeShaderLoader.cs call FileAccess.Open / GetFileAsString on .glsl shaders
+            static bool IsIgnoredBuildDir(string path, string root)
+            {
+                string rel = Path.GetRelativePath(root, path);
+                string[] parts = rel.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                return parts.Any(p =>
+                    string.Equals(p, "obj", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(p, "bin", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(p, ".godot", StringComparison.OrdinalIgnoreCase));
+            }
+
+            var offenders = new List<string>();
+            foreach (string csFile in Directory.EnumerateFiles(clientDir, "*.cs", SearchOption.AllDirectories))
+            {
+                if (IsIgnoredBuildDir(csFile, clientDir))
+                {
+                    continue;
+                }
+                string rel = Path.GetRelativePath(clientDir, csFile).Replace('\\', '/');
+                if (string.Equals(rel, "ComputeShaderLoader.cs", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+                string text = File.ReadAllText(csFile);
+                if (!text.Contains(".glsl", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+                if (text.Contains("FileAccess.Open", StringComparison.Ordinal) ||
+                    text.Contains("GetFileAsString", StringComparison.Ordinal))
+                {
+                    offenders.Add(rel);
+                }
+            }
+            Assert.Empty(offenders);
         }
     }
 }
