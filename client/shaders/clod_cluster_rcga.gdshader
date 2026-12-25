@@ -223,7 +223,7 @@ void fragment() {
 	vec3 emiss;
 	float terrain_y;
 
-	vec3 wn_geo = normalize(v_world_normal);
+	vec3 wn_geo = (length(v_world_normal) > 1e-4) ? normalize(v_world_normal) : vec3(0.0, 1.0, 0.0);
 	eval_sion_building_fragment(
 		v_world_pos,
 		wn_geo,
@@ -267,5 +267,6 @@ void fragment() {
 		v_world_pos, final_wn, albedo, terrain_y,
 		surf_ao, bldg_ao_affect,
 		AO, AO_LIGHT_AFFECT, bounce_gi);
-	EMISSION = emiss + bounce_gi;
+	// Unified with brickmap & kit shaders: suppress diffuse canyon-bounce glow on window glass (ARCH-V1)
+	EMISSION = emiss + bounce_gi * ((v_pal_id == 11) ? 0.15 : 1.0);
 }

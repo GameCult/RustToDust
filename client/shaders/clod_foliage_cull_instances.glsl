@@ -183,11 +183,13 @@ void main() {
     bool inFrustum = sphereInFrustum(worldCenter, worldRadius);
     uint queueMask = 0u;
 
-    // 1. Main view test: trees beyond 420m direct-emit roots (248 tris/tree > 10 tris/px at 420m)
-    // so Stage B worklist focuses on foreground + mid-distance trees without sub-pixel micro-triangle overdraw.
-    const float kStageBMaxDistM = 420.0;
+    // 1. Main view test: scale Stage B distance cutoff linearly with angular magnification
+    // (pxPerMeterAtUnitDist / 677.0, where 677 = 56deg @ 720p) so normal 56deg gameplay stays fast
+    // up to 520m while telephoto overlooks (20.5deg..15.9deg -> 1520m..1970m) never hit a hard
+    // distance wall that collapses midground/hillside trees into 2-cluster origami root pyramids.
+    float stageBMaxDistM = 520.0 * clamp(u_cull.lodParams.x / 677.0, 1.0, 4.5);
     if (inFrustum) {
-        if (rootErrPx <= u_cull.lodParams.y || dist > kStageBMaxDistM) {
+        if (rootErrPx <= u_cull.lodParams.y || dist > stageBMaxDistM) {
             for (uint r = 0u; r < arch.slices.y; ++r) {
                 GpuClodCluster c = b_clusters.clusters[arch.slices.x + r];
                 uint pageId = c.meta.x;

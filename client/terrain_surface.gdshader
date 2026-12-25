@@ -1207,9 +1207,13 @@ void fragment() {
 			vec4 veg_d = texture(veg_density_tex, world_uv);
 
 			// Kill baked horizontal green zebra contour stripes in terrain_surface.png on Clavau north-bank vineyards
-			// without touching assets/maps/sion/* or roads/plazas/buildings/rock.
+			// without touching assets/maps/sion/*, roads/plazas/buildings/rock, or Valere/Tourbillon castle hills!
+			float castle_hills_excl = smoothstep(-60.0, 20.0, wp.x)
+				* (1.0 - smoothstep(420.0, 500.0, wp.x))
+				* smoothstep(-650.0, -580.0, wp.z);
 			float inner_slope = clamp(1.0 - world_normal.y, 0.0, 1.0);
 			float inner_vine_mask = smoothstep(-180.0, -340.0, wp.z)
+				* (1.0 - castle_hills_excl)
 				* smoothstep(0.14, 0.38, cls.g)
 				* (1.0 - smoothstep(0.30, 0.50, cls.r))
 				* (1.0 - smoothstep(0.22, 0.36, cls.b))
@@ -1235,13 +1239,16 @@ void fragment() {
 				float p_break = smoothstep(0.30, 0.72, value_noise(v_rot * 0.022 + p_id * 11.3));
 				float v_det_fade = 1.0 - smoothstep(1100.0, 1900.0, cam_dist);
 
-				vec3 v_olive = mix(vec3(0.088, 0.118, 0.048), vec3(0.128, 0.136, 0.056), v_mic);
-				vec3 v_emerald = mix(vec3(0.074, 0.124, 0.044), vec3(0.114, 0.148, 0.052), v_mid);
-				vec3 v_russet = mix(vec3(0.172, 0.114, 0.064), vec3(0.140, 0.118, 0.062), v_mic);
-				vec3 v_parcel = mix(mix(v_olive, v_emerald, smoothstep(0.22, 0.78, p_id)), v_russet, smoothstep(0.40, 0.84, fract(p_id * 7.3) * 0.65 + v_mac * 0.35));
-				vec3 v_coh = mix(v_olive, v_russet, smoothstep(0.34, 0.78, v_mac * 0.65 + v_mid * 0.35));
-				vec3 v_stone = vec3(0.26, 0.245, 0.215) * mix(0.88, 1.10, v_mic);
-				vec3 v_det = mix(v_parcel, v_stone, p_wall * p_break * 0.30) * (1.0 - p_shd * p_break * 0.15);
+				vec3 v_olive = mix(vec3(0.072, 0.112, 0.044), vec3(0.112, 0.138, 0.054), v_mic);
+				vec3 v_emerald = mix(vec3(0.064, 0.118, 0.042), vec3(0.098, 0.144, 0.052), v_mid);
+				vec3 v_russet = mix(vec3(0.142, 0.104, 0.052), vec3(0.116, 0.114, 0.054), v_mic);
+				vec3 v_parcel = mix(mix(v_olive, v_emerald, smoothstep(0.20, 0.76, p_id)), v_russet, smoothstep(0.48, 0.88, fract(p_id * 7.3) * 0.65 + v_mac * 0.35));
+				// Continuous terraced vine-row canopy ribbing inside each dry-stone terrace
+				float vine_row_rib = (0.5 + 0.5 * sin(p_phase * 25.1327 + v_mic * 2.4)) * p_aa_keep;
+				v_parcel *= mix(0.84, 1.14, vine_row_rib);
+				vec3 v_coh = mix(v_emerald, v_olive, smoothstep(0.32, 0.78, v_mac * 0.65 + v_mid * 0.35));
+				vec3 v_stone = vec3(0.34, 0.325, 0.295) * mix(0.86, 1.12, v_mic);
+				vec3 v_det = mix(v_parcel, v_stone, p_wall * p_break * 0.68) * (1.0 - p_shd * p_break * 0.36);
 				vec3 v_final = mix(v_coh, v_det, v_det_fade);
 				base_col = mix(base_col, v_final, inner_vine_mask);
 			}
@@ -1286,17 +1293,46 @@ void fragment() {
 				}
 			}
 
-			// True slope normal y combining smoothed vertex/LEADR normal with geometric triangle slope
-			// so vertical cliff triangles spanning flatter shelf vertices never project top-down XZ.
-			float steep_ny = min(max(0.0, inner_wn.y), geom_ny);
+			// Smooth per-fragment central-difference DEM normal for near-field inner slopes (< 120m):
+			// eliminates coarse vertex-interpolated triangle-grid facets on Tourbillon/Valere slopes.
+			if (border_dist <= 0.001 && cam_dist < 120.0 && delta_mask < 0.08 && water_w < 0.5) {
+				float f_step = 1.5;
+				float f_max_idx = dem_grid_res - 1.0;
+				vec2 f_dem_uv = ((clamped_xz + half_arena) / map_size * f_max_idx + 0.5) / dem_grid_res;
+				float f_du = (f_step / map_size * f_max_idx) / dem_grid_res;
+				float hL = textureLod(base_dem_tex, f_dem_uv - vec2(f_du, 0.0), 0.0).r * dem_scale_span;
+				float hR = textureLod(base_dem_tex, f_dem_uv + vec2(f_du, 0.0), 0.0).r * dem_scale_span;
+				float hD = textureLod(base_dem_tex, f_dem_uv - vec2(0.0, f_du), 0.0).r * dem_scale_span;
+				float hU = textureLod(base_dem_tex, f_dem_uv + vec2(0.0, f_du), 0.0).r * dem_scale_span;
+				vec3 smooth_dem_wn = normalize(vec3(hL - hR, 2.0 * f_step, hD - hU));
+				float smooth_w = (1.0 - smoothstep(75.0, 120.0, cam_dist)) * (1.0 - smoothstep(0.02, 0.08, delta_mask)) * (1.0 - max(is_asphalt, is_paver) * 0.85);
+				inner_wn = normalize(mix(inner_wn, smooth_dem_wn, smooth_w * 0.96));
+			}
+
+			// True slope normal y: use smooth inner_wn on moderate slopes (kills flat per-triangle geom_ny faceting
+			// on Tourbillon left bank) while still catching near-vertical cliff triangles (geom_ny < 0.45).
+			float vert_cliff_catch = smoothstep(0.48, 0.28, geom_ny) * smoothstep(0.55, 0.75, inner_wn.y);
+			float steep_ny = mix(max(0.0, inner_wn.y), min(max(0.0, inner_wn.y), geom_ny), vert_cliff_catch);
 
 			// Compute 4 active biome weights: x=cliff(0), y=turf(1), z=scree/rubble(2), w=urban(3/4)/shingle(5)
+			// On rocky Valais hills (Tourbillon / Valere, y > 20m), expose weathered pale limestone scree & fractured
+			// calcareous gravel pockets even on moderate 6-30 deg path slopes so tourbillon_path matches Valais limestone.
+			// Screen-space derivative AA on high-frequency pebble octaves kills foreground dot-dithered noise on shaded slopes.
+			float hill_scree_macro = fbm3(wp.xz * 0.14 + vec2(3.7, -8.1));
+			float hill_scree_micro = fbm3(wp.xz * 0.68 + vec2(11.3, 4.9));
+			float peb_aa_lo = 1.0 - smoothstep(0.10, 0.36, px_m_xz);
+			float peb_aa_hi = 1.0 - smoothstep(0.035, 0.13, px_m_xz);
+			float peb_lo = mix(0.5, value_noise(wp.xz * 2.8 + vec2(-6.1, 14.3)), peb_aa_lo);
+			float peb_hi = mix(0.5, value_noise(wp.xz * 7.6 + vec2(9.4, -3.2)), peb_aa_hi);
+			float hill_scree_pebble = peb_lo * 0.62 + peb_hi * 0.38;
+			float hill_scree_patch = smoothstep(0.22, 0.62, hill_scree_macro * 0.50 + hill_scree_micro * 0.50);
+			float hill_scree_bias = smoothstep(32.0, 62.0, wp.y) * smoothstep(0.002, 0.036, 1.0 - steep_ny) * hill_scree_patch * (1.0 - is_paver - is_asphalt) * (1.0 - inner_vine_mask);
 			float w_rock = clamp(
-				max(cls.r, smoothstep(0.20, 0.44, 1.0 - steep_ny) * (1.0 - is_paver - is_asphalt)),
+				max(max(cls.r, smoothstep(0.14, 0.36, 1.0 - steep_ny) * (1.0 - is_paver - is_asphalt)), hill_scree_bias * 0.92),
 				0.0,
 				1.0
 			);
-			float w_rubble = clamp(delta_mask * (1.0 - crater_w * 0.35), 0.0, 1.0);
+			float w_rubble = clamp(max(delta_mask * (1.0 - crater_w * 0.35), hill_scree_bias * 0.72 * (1.0 - w_rock * 0.35)), 0.0, 1.0);
 			// Broaden river-shingle coverage onto damp shoreline banks (not just strictly flat bed pixels)
 			float bank_shingle_slope = smoothstep(0.60, 0.86, world_normal.y);
 			float w_shingle = clamp(smoothstep(0.05, 0.40, cls.a), 0.0, 1.0) * bank_shingle_slope;
@@ -1518,11 +1554,13 @@ void fragment() {
 					inner_alb = mix(inner_alb, river_tinted, hb.w * 0.76);
 				}
 
-				// Root-mat humic soil tinting in turf height lows + LiDAR woodland duff
+				// Root-mat calcareous soil tinting in turf height lows + LiDAR woodland duff
+				// Softened from 0.65 pitch-dark mud to 0.28 warm Valais calcareous loam so close-up slopes stay crisp, not speckled mud.
 				if (hb.y > 0.15 && is_paver < 0.25 && is_asphalt < 0.25) {
-					float root_w = smoothstep(0.42, 0.10, pbr_ormh.a) * hb.y * 0.65;
-					float duff_w = (veg_d.a > 0.5) ? clamp((veg_d.r * 0.45 + veg_d.b * 0.55) * hb.y * 0.35, 0.0, 0.38) : 0.0;
-					inner_alb = mix(inner_alb, vec3(0.036, 0.030, 0.018), clamp(root_w + duff_w, 0.0, 0.72));
+					float root_w = smoothstep(0.38, 0.08, pbr_ormh.a) * hb.y * 0.28;
+					float duff_w = (veg_d.a > 0.5) ? clamp((veg_d.r * 0.40 + veg_d.b * 0.50) * hb.y * 0.28, 0.0, 0.32) : 0.0;
+					vec3 valais_loam = mix(vec3(0.072, 0.068, 0.052), vec3(0.125, 0.118, 0.102), smoothstep(18.0, 55.0, wp.y));
+					inner_alb = mix(inner_alb, valais_loam, clamp(root_w + duff_w, 0.0, 0.48));
 				}
 
 				// Combat craters, tracks & rubble mounds modulated by Layer 2 scree photogrammetry
@@ -1542,11 +1580,263 @@ void fragment() {
 			float macro = (macro_n - 0.5) * 0.10 * macro_fade;
 			inner_alb = clamp(inner_alb * (1.0 + macro), 0.0, 1.0) * (1.0 - 0.34 * scorch);
 
+			// Valais dry alpine steppe / summer-to-autumn turf calibration:
+			// Desaturate bright neon summer Swisstopo lawn-green while keeping sunlit olive-green alpine fescue
+			// alive (never crushing into dark brown mud on Tourbillon or Valere hills).
+			float ortho_green = smoothstep(0.012, 0.042, inner_alb.g - max(inner_alb.r * 1.05, inner_alb.b * 1.12));
+			float turf_cal_w = clamp(max(w4.y * (1.0 - w_urban), ortho_green) * (1.0 - water_w) * (1.0 - delta_mask), 0.0, 1.0);
+			if (turf_cal_w > 0.02) {
+				float t_lum = dot(inner_alb, vec3(0.2126, 0.7152, 0.0722));
+				float g_excess = max(0.0, inner_alb.g - inner_alb.r * 1.04);
+				vec3 desat_turf = mix(inner_alb, vec3(t_lum * 0.96, t_lum * 1.04, t_lum * 0.70), 0.46);
+				desat_turf.g = max(0.018, desat_turf.g - g_excess * 0.28);
+				desat_turf.r += g_excess * 0.14;
+				float dry_patch = value_noise(wp.xz * 0.018 + vec2(4.1, 9.7)) * 0.60
+					+ value_noise(wp.xz * 0.075 + vec2(12.3, 2.8)) * 0.40;
+				vec3 valais_steppe = mix(vec3(0.076, 0.104, 0.044), vec3(0.132, 0.128, 0.062), smoothstep(0.24, 0.78, dry_patch));
+				float steppe_lum = max(0.02, dot(valais_steppe, vec3(0.2126, 0.7152, 0.0722)));
+				vec3 steppe_matched = valais_steppe * clamp(t_lum / steppe_lum, 0.56, 1.14);
+				vec3 cal_turf = mix(desat_turf * 0.96, steppe_matched, 0.48);
+				inner_alb = mix(inner_alb, clamp(cal_turf, vec3(0.018), vec3(0.210)), turf_cal_w * 0.82);
+			}
+
+			// Pale weathered Valais calcareous limestone scree, micro-gravel & natural dark-olive/russet scrub breakup on elevated hill slopes (Tourbillon/Valere).
+			// Strictly gated to elevated hills (wp.y > 32m) and gently sloped banks (gated OFF steep cliffs where true triplanar limestone takes over!).
+			float cliff_tri_w = smoothstep(0.70, 0.48, steep_ny) * (1.0 - is_paver - is_asphalt) * (1.0 - water_w) * (1.0 - delta_mask);
+			float hill_elev_w = smoothstep(32.0, 64.0, wp.y) * (1.0 - is_paver - is_asphalt) * (1.0 - inner_vine_mask) * (1.0 - water_w) * (1.0 - cliff_tri_w * 0.94);
+			if (hill_elev_w > 0.02 && delta_mask < 0.15) {
+				float scree_gravel = smoothstep(0.24, 0.74, hill_scree_pebble * 0.58 + hill_scree_micro * 0.42);
+				float scree_rib = smoothstep(0.36, 0.76, value_noise(wp.xz * 0.36 + vec2(wp.y * 0.25, -4.1)));
+				// Break up smooth olive-green matte turf on sunlit moderate Tourbillon banks with natural dark-olive/russet scrub,
+				// dry fescue tussock cushions & calcareous gravel veins (AA-safe, zero dot-dither noise).
+				float bank_scrub_macro = fbm3(wp.xz * 0.28 + vec2(-9.3, 5.7));
+				float bank_grit_aa = 1.0 - smoothstep(0.14, 0.45, px_m_xz);
+				float bank_grit_n = mix(0.5, value_noise(wp.xz * 1.45 + vec2(7.3, -11.9)), bank_grit_aa) * 0.55 + hill_scree_pebble * 0.45;
+				float bank_dry_patch = smoothstep(0.28, 0.74, hill_scree_micro * 0.52 + bank_grit_n * 0.48);
+				float dark_scrub_patch = smoothstep(0.44, 0.76, bank_scrub_macro * 0.62 + hill_scree_micro * 0.38);
+				float russet_scrub_patch = smoothstep(0.52, 0.82, fbm3(wp.xz * 0.42 + vec2(15.1, -6.4)));
+				vec3 dry_fescue_mottle = mix(vec3(0.088, 0.112, 0.046), vec3(0.168, 0.156, 0.102), bank_dry_patch);
+				vec3 dark_olive_scrub = vec3(0.040, 0.062, 0.026) * mix(0.86, 1.14, bank_grit_n);
+				vec3 russet_heather = vec3(0.128, 0.088, 0.048) * mix(0.86, 1.14, bank_grit_n);
+				vec3 bank_botanical = mix(dry_fescue_mottle, dark_olive_scrub, dark_scrub_patch * 0.66);
+				bank_botanical = mix(bank_botanical, russet_heather, russet_scrub_patch * 0.50);
+				inner_alb = mix(inner_alb, bank_botanical * mix(0.86, 1.14, hill_scree_pebble), hill_elev_w * (1.0 - hill_scree_bias * 0.70) * 0.74);
+
+				if (hill_scree_bias > 0.02) {
+					float scree_pocket = clamp(hill_scree_bias * (1.0 - cliff_tri_w * 0.94) * mix(0.68, 1.18, scree_gravel * 0.55 + scree_rib * 0.45), 0.0, 1.0);
+					vec3 pale_limestone = mix(vec3(0.165, 0.162, 0.150), vec3(0.255, 0.246, 0.228), scree_gravel);
+					vec3 chalk_grit = vec3(0.205, 0.198, 0.182) * mix(0.82, 1.16, hill_scree_pebble);
+					vec3 dry_soil_edge = vec3(0.118, 0.112, 0.086) * mix(0.84, 1.14, hill_scree_micro);
+					vec3 valais_scree = mix(dry_soil_edge, mix(pale_limestone, chalk_grit, smoothstep(0.34, 0.76, hill_scree_pebble)), smoothstep(0.18, 0.56, scree_pocket)) * mix(0.80, 1.08, pbr_ormh.r);
+					inner_alb = mix(inner_alb, valais_scree, clamp(scree_pocket * 0.82, 0.0, 0.82));
+				}
+			}
+
+			// True 3-axis triplanar world-space stratified Valais limestone rock detail + normal perturbation on steep cliffs (ny < 0.68).
+			// Eliminates vertical UV stretching on Tourbillon right rock bank & below Majorie rampart at any cliff azimuth!
+			if (cliff_tri_w > 0.01 && cam_dist < 1600.0) {
+				vec3 tri_n = normalize(mix(inner_wn, vec3(sign(inner_wn.x) * geom_abs_xz.x, steep_ny, sign(inner_wn.z) * geom_abs_xz.y), 0.35));
+				vec3 tri_w = pow(abs(tri_n), vec3(4.0));
+				tri_w /= max(1e-4, tri_w.x + tri_w.y + tri_w.z);
+
+				float tri_oct = clamp(log2(max(1.0, cam_dist / 22.0)), 0.0, 3.0);
+				float tri_sc = 3.4 * exp2(floor(tri_oct));
+
+				// Triplanar PBR rock taps (ZY, XY, XZ) using precomputed screen-space derivatives
+				vec3 t_alb_x = textureGrad(pbr_albedo_tex, vec3(wp_side_zy / tri_sc, 0.0), dpx_zy / tri_sc, dpy_zy / tri_sc).rgb;
+				vec3 t_alb_z = textureGrad(pbr_albedo_tex, vec3(wp_side_xy / tri_sc, 0.0), dpx_xy / tri_sc, dpy_xy / tri_sc).rgb;
+				vec3 t_alb_y = textureGrad(pbr_albedo_tex, vec3(wp.xz / tri_sc, 0.0), dpx_xz / tri_sc, dpy_xz / tri_sc).rgb;
+				vec3 tri_alb = t_alb_x * tri_w.x + t_alb_z * tri_w.z + t_alb_y * tri_w.y;
+
+				vec2 t_n_x = textureGrad(pbr_normal_tex, vec3(wp_side_zy / tri_sc, 0.0), dpx_zy / tri_sc, dpy_zy / tri_sc).xy;
+				vec2 t_n_z = textureGrad(pbr_normal_tex, vec3(wp_side_xy / tri_sc, 0.0), dpx_xy / tri_sc, dpy_xy / tri_sc).xy;
+				vec2 t_n_y = textureGrad(pbr_normal_tex, vec3(wp.xz / tri_sc, 0.0), dpx_xz / tri_sc, dpy_xz / tri_sc).xy;
+
+				vec4 t_ormh_x = textureGrad(pbr_ormh_tex, vec3(wp_side_zy / tri_sc, 0.0), dpx_zy / tri_sc, dpy_zy / tri_sc);
+				vec4 t_ormh_z = textureGrad(pbr_ormh_tex, vec3(wp_side_xy / tri_sc, 0.0), dpx_xy / tri_sc, dpy_xy / tri_sc);
+				vec4 t_ormh_y = textureGrad(pbr_ormh_tex, vec3(wp.xz / tri_sc, 0.0), dpx_xz / tri_sc, dpy_xz / tri_sc);
+				vec4 tri_ormh = t_ormh_x * tri_w.x + t_ormh_z * tri_w.z + t_ormh_y * tri_w.y;
+
+				// Crisp near-field micro-fracture rock grain (< 55m, kills close-up blurry soap on Tourbillon rock bank)
+				float near_tri = 1.0 - smoothstep(28.0, 58.0, cam_dist);
+				if (near_tri > 0.01) {
+					float fine_sc = 1.18;
+					vec3 f_alb_x = textureGrad(pbr_albedo_tex, vec3(wp_side_zy / fine_sc + vec2(0.37, 0.19), 0.0), dpx_zy / fine_sc, dpy_zy / fine_sc).rgb;
+					vec3 f_alb_z = textureGrad(pbr_albedo_tex, vec3(wp_side_xy / fine_sc + vec2(0.61, 0.43), 0.0), dpx_xy / fine_sc, dpy_xy / fine_sc).rgb;
+					vec3 f_alb_y = textureGrad(pbr_albedo_tex, vec3(wp.xz / fine_sc + vec2(0.23, 0.71), 0.0), dpx_xz / fine_sc, dpy_xz / fine_sc).rgb;
+					vec3 fine_alb = f_alb_x * tri_w.x + f_alb_z * tri_w.z + f_alb_y * tri_w.y;
+					tri_alb = mix(tri_alb, tri_alb * 0.48 + fine_alb * 0.58, near_tri * 0.72);
+
+					vec2 fn_x = textureGrad(pbr_normal_tex, vec3(wp_side_zy / fine_sc + vec2(0.37, 0.19), 0.0), dpx_zy / fine_sc, dpy_zy / fine_sc).xy;
+					vec2 fn_z = textureGrad(pbr_normal_tex, vec3(wp_side_xy / fine_sc + vec2(0.61, 0.43), 0.0), dpx_xy / fine_sc, dpy_xy / fine_sc).xy;
+					vec2 fn_y = textureGrad(pbr_normal_tex, vec3(wp.xz / fine_sc + vec2(0.23, 0.71), 0.0), dpx_xz / fine_sc, dpy_xz / fine_sc).xy;
+					t_n_x = mix(t_n_x, fn_x, near_tri * 0.45);
+					t_n_z = mix(t_n_z, fn_z, near_tri * 0.45);
+					t_n_y = mix(t_n_y, fn_y, near_tri * 0.45);
+				}
+
+				// 3D world-space dipping Valais limestone strata & triplanar fracture cracks
+				float t_dip = wp.y + wp.x * 0.15 - wp.z * 0.11;
+				float t_warp = (
+					value_noise(wp_side_zy * 0.18 + vec2(2.3, 7.1)) * tri_w.x +
+					value_noise(wp_side_xy * 0.18 + vec2(5.7, 3.9)) * tri_w.z +
+					value_noise(wp.xz * 0.18 + vec2(9.1, 4.2)) * tri_w.y - 0.5
+				) * 2.2;
+				float st_ph1 = (t_dip + t_warp) * 1.45;
+				float st_ph2 = (t_dip * 3.45 + t_warp * 1.65) + 1.3;
+				float t_strata = clamp(0.5 + 0.34 * sin(st_ph1) + 0.18 * sin(st_ph2), 0.0, 1.0);
+				float st_grad = (cos(st_ph1) * 0.48 + cos(st_ph2) * 0.42);
+
+				float cr_x = 1.0 - abs(value_noise(wp_side_zy * 0.62 + vec2(11.3, 4.7)) * 2.0 - 1.0);
+				float cr_z = 1.0 - abs(value_noise(wp_side_xy * 0.62 + vec2(7.1, 13.9)) * 2.0 - 1.0);
+				float cr_y = 1.0 - abs(value_noise(wp.xz * 0.62 + vec2(3.7, 8.3)) * 2.0 - 1.0);
+				float tri_crack = smoothstep(0.68, 0.94, cr_x * tri_w.x + cr_z * tri_w.z + cr_y * tri_w.y);
+
+				float gr_x = value_noise(wp_side_zy * 2.4 + vec2(4.1, 9.3));
+				float gr_z = value_noise(wp_side_xy * 2.4 + vec2(8.7, 2.1));
+				float gr_y = value_noise(wp.xz * 2.4 + vec2(1.9, 6.5));
+				float tri_grain = mix(0.5, gr_x * tri_w.x + gr_z * tri_w.z + gr_y * tri_w.y, 1.0 - smoothstep(0.18, 0.55, max(px_m_xz, px_m_y)));
+
+				// Calibrated Valais fractured grey-limestone palette (matches refs/tourbillon_path.jpg & refs/valere_majorie.jpg)
+				vec3 tri_ratio = clamp(tri_alb / max(pbr_layer_means[0], vec3(0.055)), vec3(0.45), vec3(1.65));
+				vec3 rock_crevice = vec3(0.058, 0.062, 0.068);
+				vec3 rock_slate_mid = vec3(0.132, 0.134, 0.132);
+				vec3 rock_calc_rib = vec3(0.218, 0.212, 0.198);
+				vec3 limestone_base = mix(rock_slate_mid, rock_calc_rib, smoothstep(0.26, 0.80, t_strata * 0.62 + tri_ormh.a * 0.38));
+				limestone_base *= mix(vec3(0.84), tri_ratio, 0.78) * mix(0.84, 1.16, tri_grain);
+				float cav_mask = clamp(tri_crack * 0.62 + smoothstep(0.36, 0.08, tri_ormh.a) * 0.45 + smoothstep(0.24, 0.04, t_strata) * 0.38, 0.0, 0.86);
+				limestone_base = mix(limestone_base, rock_crevice, cav_mask * 0.74);
+
+				// Subtle dry alpine moss/lichen dust clinging to upward-facing limestone ledges
+				float tri_moss_n = value_noise(wp.xz * 0.45 + vec2(6.3, 14.1));
+				float tri_moss_w = smoothstep(0.42, 0.68, inner_wn.y) * smoothstep(0.54, 0.84, t_strata) * smoothstep(0.42, 0.78, tri_moss_n) * 0.42;
+				limestone_base = mix(limestone_base, vec3(0.068, 0.084, 0.042) * mix(0.85, 1.15, tri_grain), tri_moss_w);
+
+				// True triplanar world-space normal perturbation + bedding-strata ledge relief
+				vec2 nx_s = (t_n_x * 2.0 - 1.0) * 1.28;
+				vec2 nz_s = (t_n_z * 2.0 - 1.0) * 1.28;
+				vec2 ny_s = (t_n_y * 2.0 - 1.0) * 1.10;
+				vec3 wn_tri_x = normalize(vec3(inner_wn.x, inner_wn.y + nx_s.y, inner_wn.z + nx_s.x));
+				vec3 wn_tri_z = normalize(vec3(inner_wn.x + nz_s.x, inner_wn.y + nz_s.y, inner_wn.z));
+				vec3 wn_tri_y = apply_xz_tangent_normal(inner_wn, t_n_y, 1.05);
+				vec3 tri_wn = normalize(wn_tri_x * tri_w.x + wn_tri_z * tri_w.z + wn_tri_y * tri_w.y);
+				vec3 up_tang_tri = vec3(0.0, 1.0, 0.0) - tri_wn * tri_wn.y;
+				tri_wn = normalize(tri_wn + up_tang_tri * (st_grad * 0.28) - vec3(tri_wn.x, 0.0, tri_wn.z) * (tri_crack * 0.18));
+
+				float tri_dist_fade = 1.0 - smoothstep(900.0, 1600.0, cam_dist);
+				float tri_apply = cliff_tri_w * tri_dist_fade;
+				inner_alb = mix(inner_alb, limestone_base, tri_apply * 0.96);
+				inner_wn = normalize(mix(inner_wn, tri_wn, tri_apply * 0.92));
+				pbr_ormh.r = mix(pbr_ormh.r, clamp(tri_ormh.r * (1.0 - cav_mask * 0.48), 0.24, 1.0), tri_apply);
+				pbr_ormh.g = max(pbr_ormh.g, mix(0.86, 0.95, tri_apply));
+			}
+
+			// Gate off green orthophoto/turf tint on low-elevation sloped urban road-shoulder ramps (e.g., Av. de France traffic-light mound)
+			if (has_cutout_mask > 0.5 && border_dist <= 0.0 && wp.y < 18.0 && world_normal.y < 0.93 && cam_dist < 65.0) {
+				float r_halo = 6.0 / max(1.0, map_size);
+				float rc = max(
+					max(textureLod(cutout_mask_tex, world_uv + vec2(r_halo, 0.0), 0.0).r,
+						textureLod(cutout_mask_tex, world_uv - vec2(r_halo, 0.0), 0.0).r),
+					max(textureLod(cutout_mask_tex, world_uv + vec2(0.0, r_halo), 0.0).r,
+						textureLod(cutout_mask_tex, world_uv - vec2(0.0, r_halo), 0.0).r));
+				float road_apron_w = smoothstep(0.12, 0.45, rc)
+					* (1.0 - smoothstep(11.0, 18.0, wp.y))
+					* smoothstep(0.93, 0.74, world_normal.y)
+					* (1.0 - water_w);
+				if (road_apron_w > 0.01) {
+					float curb_n = value_noise(wp.xz * 2.4 + vec2(3.1, 8.7));
+					vec3 curb_stone = vec3(0.132, 0.130, 0.126) * mix(0.86, 1.12, curb_n);
+					inner_alb = mix(inner_alb, curb_stone, road_apron_w * 0.92);
+				}
+			}
+
+			// Urban & hillside residential garden / lawn / hedge / courtyard infill (LDV-R3):
+			// Uses cutout_mask_tex (with 4.0m 5-tap safety collar) to exclude 100% of roads, sidewalks & plazas
+			// (e.g., Place de la Planta, Av. de France traffic-light apron, Rue du Grand-Pont arcade sidewalk -> ZERO bleed)
+			// while filling the bare sandy-beige residential lots in valere_tourbillon_hills_clear & valere_majorie_clear.
+			float cutout_lot_clear = 0.0;
+			if (has_cutout_mask > 0.5 && border_dist <= 0.0) {
+				float c_halo = 4.0 / max(1.0, map_size);
+				float c0 = textureLod(cutout_mask_tex, world_uv, 0.0).r;
+				float c1 = textureLod(cutout_mask_tex, world_uv + vec2(c_halo, 0.0), 0.0).r;
+				float c2 = textureLod(cutout_mask_tex, world_uv - vec2(c_halo, 0.0), 0.0).r;
+				float c3 = textureLod(cutout_mask_tex, world_uv + vec2(0.0, c_halo), 0.0).r;
+				float c4 = textureLod(cutout_mask_tex, world_uv - vec2(0.0, c_halo), 0.0).r;
+				float c_max = max(c0, max(max(c1, c2), max(c3, c4)));
+				cutout_lot_clear = 1.0 - smoothstep(0.04, 0.16, c_max);
+			}
+			// Protect ALL street-level valley sidewalks, traffic-light embankments & arcade aprons (wp.y < 38m, cam_dist < 78m)
+			// from ever receiving backyard garden infill, while keeping 100% of hillside & mid-distance residential lots lush.
+			float near_low_apron_excl = 1.0 - (1.0 - smoothstep(28.0, 42.0, wp.y)) * (1.0 - smoothstep(55.0, 82.0, cam_dist));
+			float low_road_bank_excl = 1.0 - (1.0 - smoothstep(20.0, 32.0, wp.y)) * (1.0 - smoothstep(0.76, 0.90, world_normal.y));
+			float urban_lot_gate = cutout_lot_clear
+				* near_low_apron_excl
+				* low_road_bank_excl
+				* (1.0 - smoothstep(0.32, 0.58, w_rock))
+				* (1.0 - water_w)
+				* (1.0 - delta_mask)
+				* smoothstep(0.56, 0.80, world_normal.y)
+				* (1.0 - smoothstep(160.0, 220.0, wp.y));
+			if (urban_lot_gate > 0.02 && inner_vine_mask < 0.20) {
+				// Target bare beige/grey/tan urban lots (cls.b > 0.18) AND unmasked beige dirt pockets between houses
+				float is_urban_parcel = smoothstep(0.14, 0.38, cls.b);
+				float beige_void = smoothstep(0.040, 0.115, inner_alb.r)
+					* (1.0 - smoothstep(0.014, 0.046, inner_alb.g - inner_alb.r * 0.94));
+				float lot_fill_w = clamp(max(is_urban_parcel * 0.92, beige_void * 0.88), 0.0, 1.0) * urban_lot_gate;
+				if (lot_fill_w > 0.02) {
+					vec2 g_rot = vec2(wp.x * 0.94 + wp.z * 0.34, -wp.x * 0.34 + wp.z * 0.94);
+					vec2 g_cell = floor(g_rot / 14.0);
+					vec2 g_f = fract(g_rot / 14.0);
+					float g_id = hash21(g_cell + vec2(7.3, 19.1));
+					float g_id2 = hash21(g_cell + vec2(23.7, 5.9));
+					float g_n = value_noise(wp.xz * 0.18 + vec2(5.2, 11.7));
+					float g_fine = value_noise(wp.xz * 0.62 + vec2(14.1, 3.3));
+					float hedge_edge = max(
+						smoothstep(0.20, 0.02, min(g_f.x, 1.0 - g_f.x)),
+						smoothstep(0.20, 0.02, min(g_f.y, 1.0 - g_f.y))
+					) * smoothstep(0.10, 0.46, g_id);
+					vec2 g_sub_f = fract(g_rot / 7.5 + vec2(0.37, 0.19));
+					float sub_hedge = max(
+						smoothstep(0.15, 0.02, min(g_sub_f.x, 1.0 - g_sub_f.x)),
+						smoothstep(0.15, 0.02, min(g_sub_f.y, 1.0 - g_sub_f.y))
+					) * smoothstep(0.38, 0.78, g_id2) * 0.65;
+					hedge_edge = clamp(max(hedge_edge, sub_hedge), 0.0, 1.0);
+					// Subtle terraced garden retaining-wall shadow lines on sloped hillside lots (valere_majorie_clear)
+					float hill_terr_w = smoothstep(0.95, 0.80, world_normal.y);
+					float garden_terr_p = fract((wp.y + (g_n - 0.5) * 0.9) / 4.2);
+					float garden_wall = smoothstep(0.84, 0.92, garden_terr_p) * (1.0 - smoothstep(0.94, 0.99, garden_terr_p)) * hill_terr_w;
+					float garden_wall_shd = smoothstep(0.74, 0.84, garden_terr_p) * (1.0 - smoothstep(0.84, 0.90, garden_terr_p)) * hill_terr_w;
+
+					vec3 lawn_lush = mix(vec3(0.036, 0.078, 0.030), vec3(0.064, 0.102, 0.038), g_n * 0.60 + g_fine * 0.40);
+					vec3 lawn_autumn = mix(vec3(0.054, 0.084, 0.034), vec3(0.088, 0.098, 0.044), g_fine);
+					vec3 garden_lawn = mix(lawn_lush, lawn_autumn, smoothstep(0.30, 0.78, g_id2));
+					vec3 hedge_col = mix(vec3(0.012, 0.034, 0.015), vec3(0.026, 0.054, 0.022), g_fine);
+					vec3 shrub_canopy = mix(vec3(0.018, 0.044, 0.020), vec3(0.088, 0.066, 0.030), smoothstep(0.58, 0.90, g_id2));
+					float shrub_spot = smoothstep(0.46, 0.76, value_noise(wp.xz * 0.24 + g_id * 17.0) * 0.62 + value_noise(wp.xz * 0.58 + g_id2 * 9.0) * 0.38);
+					float garden_bed = smoothstep(0.62, 0.84, value_noise(g_rot * 0.34 + vec2(11.3, 4.7)));
+					vec3 mulch_bed = vec3(0.052, 0.044, 0.034) * mix(0.84, 1.16, g_fine);
+					vec3 courtyard_stone = vec3(0.118, 0.116, 0.112) * mix(0.88, 1.10, g_fine);
+					vec3 garden_stone_wall = vec3(0.24, 0.23, 0.21) * mix(0.88, 1.12, g_fine);
+
+					// 84% Valais terraced gardens (lawns broken by dark hedgerows, shrub clumps & mulch beds) + 16% stone courtyard
+					vec3 planted_yard = mix(garden_lawn, mulch_bed, garden_bed * 0.32);
+					planted_yard = mix(planted_yard, shrub_canopy, shrub_spot * 0.72);
+					vec3 backyard_col = (g_id < 0.16)
+						? courtyard_stone
+						: mix(planted_yard, hedge_col, hedge_edge * 0.90);
+					backyard_col = mix(backyard_col, garden_stone_wall, garden_wall * 0.58) * (1.0 - garden_wall_shd * 0.34);
+					inner_alb = mix(inner_alb, backyard_col, lot_fill_w * 0.92);
+				}
+			}
+
 			// LEADR roughness broadening (prevents distant specular sparkle on rough cliffs/scree)
 			float land_rgh = pbr_ormh.g;
 			if (inner_slope_var > 1e-4) {
 				land_rgh = sqrt(clamp(land_rgh * land_rgh + 0.42 * inner_slope_var, 0.01, 0.96));
 			}
+			// Bone-dry matte calcareous Valais limestone & scree (kills glossy/waxy blue-grey rock reflection on Tourbillon)
+			float dry_rock_scree = clamp((hb.x + hb.z + hill_scree_bias * 0.65) * (1.0 - water_w), 0.0, 1.0);
+			land_rgh = max(land_rgh, mix(0.82, 0.95, dry_rock_scree));
 			land_rgh = mix(land_rgh, rough, delta_mask * 0.40);
 			land_rgh = mix(land_rgh, 0.94, clamp(crater_w + scorch * 0.5, 0.0, 1.0));
 
@@ -1568,7 +1858,8 @@ void fragment() {
 			float damp_shingle_rgh = mix(0.78, 0.56, shingle_crest);
 			float damp_shingle_spec = mix(0.26, 0.44, shingle_crest);
 			inner_rough = mix(land_rgh, damp_shingle_rgh, water_w);
-			inner_spec = mix(pbr_ormh.b, damp_shingle_spec, water_w);
+			float dry_spec = mix(pbr_ormh.b, 0.16, dry_rock_scree);
+			inner_spec = mix(dry_spec, damp_shingle_spec, water_w);
 			inner_metal = 0.01;
 			inner_water = water_w;
 		} else {
@@ -1616,6 +1907,7 @@ void fragment() {
 			float south_sun_aspect = clamp(outer_wn.z * 0.58 + dot(outer_wn.xz, sun_xz) * 0.42, -1.0, 1.0);
 
 			// Macro Alpine strata & vertical couloir fracture field (dipped Valais limestone/gneiss)
+			// Weight vertical/diagonal couloirs & ridges over horizontal sine strata so distant slopes never show pancake ripples.
 			float strata_warp = (macro_f - 0.5) * 180.0 + (mid_f - 0.5) * 58.0;
 			float strata_coord = (v_world_pos.y + v_world_pos.x * 0.09 - v_world_pos.z * 0.06 + strata_warp);
 			float strata_low = 0.5 + 0.5 * sin(strata_coord * 0.026);
@@ -1623,25 +1915,40 @@ void fragment() {
 			float ridge_n = 1.0 - abs(value_noise(v_world_pos.xz * 0.0052 + vec2(v_world_pos.y * 0.0024, 11.3)) * 2.0 - 1.0);
 			float couloir_n = 1.0 - abs(value_noise(v_world_pos.xz * 0.0115 + vec2(v_world_pos.y * 0.0042, 23.1)) * 2.0 - 1.0);
 			float crevasse_n = 1.0 - abs(value_noise(v_world_pos.xz * 0.021 + vec2(3.9, v_world_pos.y * 0.0065)) * 2.0 - 1.0);
-			float macro_rock_h = clamp(strata_low * 0.28 + strata_hi * 0.20 + ridge_n * 0.24 + couloir_n * 0.16 + crevasse_n * 0.12, 0.0, 1.0);
+			float macro_rock_h = clamp(strata_low * 0.10 + strata_hi * 0.08 + ridge_n * 0.34 + couloir_n * 0.28 + crevasse_n * 0.20, 0.0, 1.0);
 
 			// Compute outer biome masks FIRST from DEM + outer LEADR normal.
-			// Organic fBm treeline elevation + denser Valais conifer transition to erase the +-1536m foreground edge.
-			float treeline_y = 940.0 + (macro_f - 0.5) * 280.0 + (mid_f - 0.5) * 110.0;
-			float treeline_env = 1.0 - smoothstep(treeline_y - 180.0, treeline_y + 180.0, v_world_pos.y);
-			float dense_forest = smoothstep(0.32, 0.72, om.g + (mid_f - 0.5) * 0.18 + (macro_f - 0.5) * 0.14) * treeline_env;
-			float auto_cliff = smoothstep(0.20, 0.46, slope_steep + (mid_f - 0.5) * 0.12) * (1.0 - dense_forest * 0.78);
-			float rock_w = clamp(max(om.r * smoothstep(0.12, 0.40, slope_steep + (mid_f - 0.5) * 0.10) * (1.0 - dense_forest * 0.40), auto_cliff), 0.0, 1.0);
+			// Realistic Valais Alpine treeline: moderate flanks wear deep cool spruce-conifer forest up to ~1550m,
+			// while steep high Alpine faces (av_de_france Bernese peaks) transition earlier to stratified dark slate rock + wind-scoured snow.
+			float treeline_y = 1580.0 - slope_steep * 540.0 + (macro_f - 0.5) * 200.0 + (mid_f - 0.5) * 90.0;
+			float treeline_env = 1.0 - smoothstep(treeline_y - 220.0, treeline_y + 180.0, v_world_pos.y);
+			float auto_conifer_belt = smoothstep(55.0, 165.0, v_world_pos.y) * treeline_env
+				* (1.0 - smoothstep(0.32, 0.52, slope_steep + (mid_f - 0.5) * 0.08))
+				* mix(0.72, 1.0, smoothstep(0.18, 0.68, macro_f * 0.55 + mid_f * 0.45));
+			float dense_forest = clamp(max(
+				smoothstep(0.12, 0.48, om.g + (mid_f - 0.5) * 0.14 + (macro_f - 0.5) * 0.10) * treeline_env,
+				auto_conifer_belt * 0.96
+			), 0.0, 1.0);
+			float auto_cliff = smoothstep(0.34, 0.56, slope_steep + (mid_f - 0.5) * 0.10) * (1.0 - dense_forest * 0.82);
+			float rock_w = clamp(max(om.r * smoothstep(0.28, 0.52, slope_steep + (mid_f - 0.5) * 0.10) * (1.0 - dense_forest * 0.78), auto_cliff), 0.0, 1.0);
 
-			float snow_micro_breakup = (macro_f - 0.5) * 0.12 + (mid_f - 0.5) * 0.10 + (0.5 - macro_rock_h) * 0.22 + (0.5 - couloir_n) * 0.12;
-			float snow_slope_test = outer_wn.y + snow_micro_breakup - south_sun_aspect * 0.10;
-			float snow_hold = smoothstep(0.49, 0.81, snow_slope_test);
-			float snow_elev_warp = (macro_f - 0.5) * 260.0 + (mid_f - 0.5) * 110.0 - south_sun_aspect * 235.0;
-			float alpine_snow_boost = smoothstep(790.0, 1360.0, v_world_pos.y + snow_elev_warp) * snow_hold;
-			float snow_raw = clamp(max(o_snow * snow_hold, alpine_snow_boost), 0.0, 1.0);
-			// Treat high-altitude steep rock faces as exposed rock even inside the snow elevation band
-			float alpine_rock_zone = clamp(max(rock_w, smoothstep(550.0, 1150.0, v_world_pos.y) * smoothstep(0.16, 0.44, slope_steep + (mid_f - 0.5) * 0.10)), 0.0, 1.0);
-			float exposed_rock_w = clamp(alpine_rock_zone * (1.0 - snow_raw * 0.60) * (1.0 - o_water), 0.0, 1.0);
+			// Wind-scoured Alpine snowfields: snow settles into couloirs, gullies & recessed hollows while
+			// stratified dark alpine rock ribs & ridges punch through all the way to the summit (NO smooth white fondant!).
+			float crevice_hold = clamp((1.0 - macro_rock_h) * 0.50 + couloir_n * 0.30 + (1.0 - ridge_n) * 0.32, 0.0, 1.0);
+			float ridge_scour = smoothstep(0.44, 0.80, ridge_n * 0.54 + macro_rock_h * 0.46);
+			float snow_micro_breakup = (macro_f - 0.5) * 0.14 + (mid_f - 0.5) * 0.12 + (crevice_hold - 0.5) * 0.32 - ridge_scour * 0.24;
+			float snow_slope_test = outer_wn.y + snow_micro_breakup - south_sun_aspect * 0.11;
+			float snow_hold = smoothstep(0.52, 0.84, snow_slope_test) * smoothstep(0.20, 0.64, crevice_hold + (outer_wn.y - 0.66) * 0.40);
+			float snow_elev_warp = (macro_f - 0.5) * 260.0 + (mid_f - 0.5) * 130.0 + (crevice_hold - 0.5) * 240.0 - south_sun_aspect * 220.0;
+			// Summer/early-autumn Valais snowline: patchy wind-scoured snow above y=1,650..2,250m
+			float alpine_snow_boost = smoothstep(1650.0, 2250.0, v_world_pos.y + snow_elev_warp) * snow_hold;
+			float snow_raw = clamp(max(o_snow * snow_hold * smoothstep(1480.0, 1940.0, v_world_pos.y + snow_elev_warp), alpine_snow_boost), 0.0, 1.0);
+			// Wind scour strips smooth fondant caps off exposed ridges & ribs so dark rock spines break through
+			snow_raw *= mix(1.0, 0.30, ridge_scour * smoothstep(0.06, 0.34, slope_steep + 0.08));
+			snow_raw = min(snow_raw, 0.88);
+			// Treat truly steep cliff faces & above-treeline peaks as exposed rock (never moderate forested slopes!)
+			float alpine_rock_zone = clamp(max(rock_w, smoothstep(1280.0, 1680.0, v_world_pos.y) * smoothstep(0.16, 0.42, slope_steep + (mid_f - 0.5) * 0.10)), 0.0, 1.0);
+			float exposed_rock_w = clamp(alpine_rock_zone * (1.0 - snow_raw * 0.45) * (1.0 - o_water) * (1.0 - dense_forest * 0.82), 0.0, 1.0);
 
 			// Footprint-adaptive multi-octave + biplanar cliff PBR detail on exposed Alpine rock out to 22 km (ALL tiers!)
 			float o_pbr_ao = 1.0;
@@ -1652,8 +1959,9 @@ void fragment() {
 			vec3 o_snow_wn = outer_wn;
 			const mat2 OUTER_ROT = mat2(vec2(0.7986355, -0.6018150), vec2(0.6018150, 0.7986355)); // ~37 deg
 			float outer_rock_max_dist = (terrain_quality_tier >= 0.5) ? 23000.0 : 20000.0;
-			if ((exposed_rock_w > 0.04 || (v_world_pos.y > 620.0 && slope_steep > 0.16)) && cam_dist < outer_rock_max_dist) {
-				float rock_eval_w = max(exposed_rock_w, smoothstep(620.0, 1050.0, v_world_pos.y) * smoothstep(0.16, 0.40, slope_steep) * (1.0 - o_water));
+			if ((exposed_rock_w > 0.04 || (v_world_pos.y > 780.0 && slope_steep > 0.24) || (v_world_pos.y > 110.0 && slope_steep > 0.26 && cam_dist < 6500.0)) && cam_dist < outer_rock_max_dist) {
+				float foothill_rock_eval = smoothstep(110.0, 240.0, v_world_pos.y) * smoothstep(0.26, 0.48, slope_steep) * (1.0 - smoothstep(4500.0, 6500.0, cam_dist)) * (1.0 - o_water) * (1.0 - dense_forest * 0.80);
+				float rock_eval_w = max(max(exposed_rock_w, foothill_rock_eval), smoothstep(780.0, 1250.0, v_world_pos.y) * smoothstep(0.24, 0.46, slope_steep) * (1.0 - o_water) * (1.0 - dense_forest * 0.72));
 				float dist_amp = smoothstep(outer_rock_max_dist, outer_rock_max_dist * 0.62, cam_dist);
 				// Distance-adaptive octave scale keeps rock fractures crisp from 1 km to 22 km with zero mip-mud or shimmer
 				float r_oct = clamp(log2(max(1.0, cam_dist / 1100.0)), 0.0, 3.499);
@@ -1687,8 +1995,8 @@ void fragment() {
 				}
 				vec3 o_r_wn = apply_xz_tangent_normal(outer_wn, o_r_n, 1.18);
 
-				// Steep Alpine walls: biplanar side-axis projection out to 20 km on ALL tiers
-				float o_side_w = smoothstep(0.80, 0.44, outer_wn.y);
+				// Steep & moderate Alpine walls: early biplanar side-axis projection out to 20 km kills horizontal XZ ripple stretch!
+				float o_side_w = smoothstep(0.92, 0.62, outer_wn.y);
 				if (o_side_w > 0.05 && cam_dist < 20500.0) {
 					bool o_use_zy = abs(outer_wn.x) > abs(outer_wn.z);
 					vec2 o_spos = o_use_zy ? wp_side_zy : wp_side_xy;
@@ -1721,21 +2029,33 @@ void fragment() {
 				o_rock_h = clamp(o_r_ormh.a * 0.54 + macro_rock_h * 0.46, 0.0, 1.0);
 				o_pbr_ao = mix(1.0, clamp(o_r_ormh.r * mix(0.62, 1.06, macro_rock_h), 0.22, 1.0), 0.68 * dist_amp * rock_eval_w);
 				o_pbr_rgh = mix(0.86, o_r_ormh.g, rock_eval_w);
-				float o_n_fade = 1.0 - smoothstep(15000.0, 22500.0, cam_dist);
-				outer_wn = normalize(mix(outer_wn, o_r_wn, dist_amp * rock_eval_w * 0.82 * o_n_fade));
+				// Gate rock normal perturbation strictly to steep exposed_rock_w cliffs (kills horizontal striations on distant sunlit ridges!)
+				float o_n_fade = 1.0 - smoothstep(14000.0, 21500.0, cam_dist);
+				float far_gentle_damp = mix(1.0, smoothstep(0.24, 0.44, slope_steep), smoothstep(4200.0, 7500.0, cam_dist));
+				float rock_normal_w = clamp((exposed_rock_w * (1.0 - dense_forest * 0.85) + foothill_rock_eval * (1.0 - dense_forest * 0.65)) * far_gentle_damp, 0.0, 1.0);
+				outer_wn = normalize(mix(outer_wn, o_r_wn, dist_amp * rock_normal_w * 0.72 * o_n_fade));
 			}
 
-			// MaskyMix height-contrast blend between snow and fractured Alpine rock:
-			// snow settles into recessed ledges & couloirs while dark limestone spines punch straight through!
-			float snow_h = clamp(0.44 + 0.38 * (1.0 - o_rock_h) + 0.18 * (mid_f * 0.55 + couloir_n * 0.45), 0.0, 1.0);
-			float rock_spine_h = clamp(o_rock_h * 0.76 + slope_steep * 0.42 + (1.0 - couloir_n) * 0.14, 0.0, 1.22);
-			const float ALPINE_HB_DEPTH = 0.13;
-			float hs_snow = snow_raw + snow_h * 0.62 * step(0.01, snow_raw);
-			float hs_rock = (1.0 - snow_raw) + rock_spine_h * 0.62 * step(0.01, 1.0 - snow_raw);
+			// High-frequency craggy granite rock-strata & ridge-rib relief active out to 32 km on Alpine peaks
+			float granite_strata = 0.5 + 0.5 * sin((v_world_pos.y + v_world_pos.x * 0.12 - v_world_pos.z * 0.09 + (mid_f - 0.5) * 48.0) * 0.16 + fine_f * 3.2);
+			float granite_rib = 1.0 - abs(value_noise(v_world_pos.xz * 0.0185 + vec2(v_world_pos.y * 0.0085, 17.3)) * 2.0 - 1.0);
+			float granite_scree = 1.0 - abs(value_noise(v_world_pos.xz * 0.036 + vec2(9.1, v_world_pos.y * 0.014)) * 2.0 - 1.0);
+			float peak_crag_h = clamp(granite_rib * 0.44 + granite_scree * 0.30 + granite_strata * 0.26, 0.0, 1.0);
+
+			// Feathered height-contrast blend between wind-blown Alpine snow and craggy granite rock:
+			// wider blend depth (0.38) + high-frequency granite ribs kill hard-edged stencil snow on distant peaks!
+			float snow_h = clamp(0.36 + 0.34 * (1.0 - o_rock_h) + 0.18 * (1.0 - peak_crag_h) + 0.14 * (mid_f * 0.50 + couloir_n * 0.50), 0.0, 1.0);
+			float rock_spine_h = clamp(o_rock_h * 0.48 + peak_crag_h * 0.44 + slope_steep * 0.40 + (1.0 - couloir_n) * 0.12, 0.0, 1.28);
+			const float ALPINE_HB_DEPTH = 0.38;
+			float hs_snow = snow_raw + snow_h * 0.56 * step(0.01, snow_raw);
+			float hs_rock = (1.0 - snow_raw) + rock_spine_h * 0.58 * step(0.01, 1.0 - snow_raw);
 			float hs_max = max(hs_snow, hs_rock) - ALPINE_HB_DEPTH;
 			float w_sn_mm = max(hs_snow - hs_max, 0.0) * snow_raw;
 			float w_rk_mm = max(hs_rock - hs_max, 0.0) * (1.0 - snow_raw);
-			float snow_eff = clamp(w_sn_mm / max(1e-5, w_sn_mm + w_rk_mm), 0.0, 1.0);
+			float snow_eff_raw = clamp(w_sn_mm / max(1e-5, w_sn_mm + w_rk_mm), 0.0, 1.0);
+			// Feather snow edges with craggy granite fractures & wind-scoured scree breaks
+			float snow_edge_crag = smoothstep(0.22, 0.82, peak_crag_h * 0.58 + fine_f * 0.42);
+			float snow_eff = clamp(snow_eff_raw * mix(0.55, 1.0, 1.0 - snow_edge_crag * (1.0 - snow_eff_raw * 0.72)), 0.0, 0.92);
 			float snow_blend = snow_eff;
 
 			// Footprint-adaptive snow PBR detail + wind-sculpted sastrugi normal out to 19 km
@@ -1757,133 +2077,193 @@ void fragment() {
 				outer_wn = normalize(mix(outer_wn, o_snow_wn, snow_eff * 0.58));
 			}
 
-			// Midground foothills (1-14 km): rich Valais conifer clusters, autumn russet/ochre scrub, and craggy outcrops
-			float macro_patch = value_noise(v_world_pos.xz * 0.0045 + vec2(3.1, 7.7));
-			float micro_patch = value_noise(v_world_pos.xz * 0.018 + vec2(11.4, 2.9));
+			// Midground foothills (1-14 km): slope-isotropic coordinates kill horizontal XZ noise smearing on Alpine slopes!
+			vec2 slope_side_p = (abs(outer_wn.x) > abs(outer_wn.z))
+				? vec2(v_world_pos.z, v_world_pos.y + v_world_pos.x * 0.35)
+				: vec2(v_world_pos.x, v_world_pos.y + v_world_pos.z * 0.35);
+			float slope_iso_blend = smoothstep(0.90, 0.56, outer_wn.y);
+			vec2 iso_p = mix(v_world_pos.xz, slope_side_p, slope_iso_blend);
 
-			// Distant procedural tree-crown cluster clump, sun-shadow & canopy normal breakup out to 14 km (footprint-safe AA)
+			float macro_patch = value_noise(iso_p * 0.0048 + vec2(3.1, 7.7));
+			float micro_patch = value_noise(iso_p * 0.024 + vec2(11.4, 2.9));
+			float fine_scrub_aa = 1.0 - smoothstep(4.5, 16.0, px_m_xz);
+			float fine_scrub = mix(0.5, value_noise(iso_p * 0.115 + vec2(7.3, 19.4)) * 0.62 + value_noise(iso_p * 0.24 + vec2(21.1, 4.7)) * 0.38, fine_scrub_aa);
+
+			// Distant procedural tree-crown cluster clump & conifer canopy micro-stipple out to 14 km (slope-isotropic, zero horizontal ripple!)
 			float crown_dist_fade = (1.0 - smoothstep(9500.0, 14500.0, cam_dist)) * (1.0 - smoothstep(1050.0, 1480.0, v_world_pos.y));
 			float crown_clump = 0.5;
 			float crown_sun_lit = 0.5;
 			vec2 crown_grad = vec2(0.0);
 			if (crown_dist_fade > 0.01 && snow_eff < 0.85 && o_water < 0.5) {
-				float c_aa1 = 1.0 - smoothstep(8.0, 24.0, px_m_xz);
-				float c_aa2 = 1.0 - smoothstep(20.0, 56.0, px_m_xz);
-				float c1 = value_noise(v_world_pos.xz * 0.068 + vec2(5.1, 17.3));
-				float c2 = value_noise(v_world_pos.xz * 0.026 + vec2(19.7, 3.4));
-				float c1_x = value_noise((v_world_pos.xz + vec2(6.5, 0.0)) * 0.068 + vec2(5.1, 17.3));
-				float c1_z = value_noise((v_world_pos.xz + vec2(0.0, 6.5)) * 0.068 + vec2(5.1, 17.3));
-				float c2_sun = value_noise((v_world_pos.xz + sun_xz * 15.0) * 0.026 + vec2(19.7, 3.4));
-				float clump_raw = mix(0.5, c1, c_aa1) * 0.58 + mix(0.5, c2, c_aa2) * 0.42;
-				float c1_sun_diff = (c1 - c1_x) * sun_xz.x + (c1 - c1_z) * sun_xz.y;
-				float clump_sun_diff = c1_sun_diff * c_aa1 * 1.45 + (c2 - c2_sun) * c_aa2 * 1.35;
-				crown_clump = mix(0.5, smoothstep(0.24, 0.78, clump_raw), crown_dist_fade);
-				crown_sun_lit = mix(0.5, clamp(0.5 + clump_sun_diff * 1.65, 0.08, 1.0), crown_dist_fade);
-				crown_grad = vec2(c1 - c1_x, c1 - c1_z) * (c_aa1 * crown_dist_fade);
+				float c_aa1 = 1.0 - smoothstep(7.0, 22.0, px_m_xz);
+				float c_aa2 = 1.0 - smoothstep(18.0, 52.0, px_m_xz);
+				float c1 = value_noise(iso_p * 0.082 + vec2(5.1, 17.3));
+				float c2 = value_noise(iso_p * 0.032 + vec2(19.7, 3.4));
+				float c1_u = value_noise((iso_p + vec2(5.5, 0.0)) * 0.082 + vec2(5.1, 17.3));
+				float c1_v = value_noise((iso_p + vec2(0.0, 5.5)) * 0.082 + vec2(5.1, 17.3));
+				float c2_sun = value_noise((iso_p + sun_xz * 12.0) * 0.032 + vec2(19.7, 3.4));
+				float clump_raw = mix(0.5, c1, c_aa1) * 0.52 + mix(0.5, c2, c_aa2) * 0.32 + fine_scrub * 0.16;
+				float c1_sun_diff = (c1 - c1_u) * sun_xz.x + (c1 - c1_v) * sun_xz.y;
+				float clump_sun_diff = c1_sun_diff * c_aa1 * 1.25 + (c2 - c2_sun) * c_aa2 * 1.15;
+				crown_clump = mix(0.5, smoothstep(0.22, 0.78, clump_raw), crown_dist_fade);
+				crown_sun_lit = mix(0.5, clamp(0.5 + clump_sun_diff * 1.45, 0.12, 1.0), crown_dist_fade);
+				// Attenuate horizontal gradient on steep faces so oblique slopes never show wavy bump ripples
+				crown_grad = vec2(c1 - c1_u, c1 - c1_v) * (c_aa1 * crown_dist_fade * mix(0.45, 1.0, outer_wn.y));
 			}
 
-			// Calibrated to match 3D Valais foliage canopy tone (sunlit desaturated olive/pine) so +-1536m treeline merges seamlessly
-			vec3 conifer_dark = vec3(0.052, 0.074, 0.042);
-			vec3 conifer_mid = vec3(0.096, 0.118, 0.064);
-			vec3 autumn_russet = mix(vec3(0.118, 0.092, 0.050), vec3(0.104, 0.098, 0.048), micro_patch);
-			vec3 autumn_ochre = mix(vec3(0.098, 0.102, 0.050), vec3(0.078, 0.092, 0.046), canopy_n);
-			vec3 autumn_scrub = mix(autumn_ochre, autumn_russet, smoothstep(0.28, 0.74, macro_patch * 0.55 + (1.0 - crown_clump) * 0.45));
-			// Break foothill vegetation into distinct dark pine/spruce clusters vs sunlit olive-ochre broadleaf pockets
-			float conifer_cluster_w = smoothstep(0.24, 0.66, crown_clump * 0.74 + (1.0 - macro_patch) * 0.26);
-			vec3 forest_col = mix(autumn_scrub, mix(conifer_dark, conifer_mid, crown_sun_lit), conifer_cluster_w);
-			forest_col *= mix(0.68, 1.20, crown_sun_lit);
+			// Calibrated to match real Valais Alpine deep cool spruce-conifer forest & dark forested flanks (refs/valere_tourbillon_hills.jpg & refs/av_de_france.jpg)
+			// Continuous dark conifer canopy stands (NO high-contrast stippled lime-green polka-dot noise behind Valere!)
+			vec3 conifer_dark = vec3(0.008, 0.026, 0.022);
+			vec3 conifer_mid = vec3(0.016, 0.042, 0.032);
+			vec3 conifer_cool = vec3(0.013, 0.035, 0.032);
+			vec3 autumn_scrub = mix(vec3(0.018, 0.038, 0.026), vec3(0.030, 0.044, 0.028), smoothstep(0.32, 0.78, micro_patch * 0.65 + fine_scrub * 0.35));
+			float conifer_stand_w = smoothstep(0.06, 0.42, (1.0 - macro_patch) * 0.65 + mid_f * 0.35);
+			vec3 forest_col = mix(autumn_scrub, mix(conifer_dark, mix(conifer_mid, conifer_cool, smoothstep(450.0, 1350.0, v_world_pos.y)), crown_sun_lit * 0.55 + 0.25), conifer_stand_w);
+			forest_col *= mix(0.88, 1.08, crown_sun_lit) * mix(0.92, 1.06, fine_scrub);
 
-			vec3 valley_pasture = mix(vec3(0.052, 0.070, 0.034), vec3(0.098, 0.090, 0.048), canopy_n * 0.55 + mid_f * 0.45);
-			vec3 high_pasture = mix(vec3(0.066, 0.074, 0.044), vec3(0.118, 0.102, 0.062), macro_f * 0.55 + mid_f * 0.45);
+			// Cohesive dark-olive pasture & terraced dry-stone slope bands (kills pale stippled lime-green blotch behind Valere!)
+			vec3 valley_pasture = mix(vec3(0.020, 0.046, 0.028), vec3(0.032, 0.058, 0.034), macro_patch * 0.60 + mid_f * 0.40);
+			vec3 high_pasture = mix(vec3(0.018, 0.040, 0.030), vec3(0.028, 0.050, 0.034), macro_f * 0.60 + mid_f * 0.40);
 			vec3 pasture_col = mix(valley_pasture, high_pasture, smoothstep(60.0, 420.0, v_world_pos.y));
-			// Scatter rich conifer & scrub clusters across foothill slopes with organic treeline elevation breakup
-			float foothill_band = smoothstep(18.0, 90.0, v_world_pos.y) * treeline_env;
-			float foothill_mosaic = foothill_band * smoothstep(0.18, 0.72, crown_clump * 0.75 + mid_f * 0.25);
-			pasture_col = mix(pasture_col, forest_col, foothill_mosaic * 0.90);
-			float scree_chute = smoothstep(0.18, 0.42, slope_steep + (mid_f - 0.5) * 0.14) * smoothstep(0.36, 0.74, value_noise(vec2(v_world_pos.x * 0.012, v_world_pos.z * 0.012 + v_world_pos.y * 0.004)));
-			vec3 veg_col = mix(pasture_col, forest_col, clamp(dense_forest * 0.92 + foothill_band * 0.52, 0.0, 1.0));
-			veg_col = mix(veg_col, vec3(0.165, 0.164, 0.162) * rock_detail_ratio, scree_chute * 0.48 * (1.0 - dense_forest * 0.45));
+			// Continuous horizontal dry-stone vineyard/meadow terrace bands on lower sunlit valley flanks (y = 25..340m)
+			float lower_flank_terr_w = smoothstep(22.0, 70.0, v_world_pos.y) * (1.0 - smoothstep(260.0, 380.0, v_world_pos.y))
+				* smoothstep(0.04, 0.14, slope_steep) * (1.0 - smoothstep(0.38, 0.56, slope_steep));
+			if (lower_flank_terr_w > 0.01) {
+				float fl_sp = 11.5;
+				float fl_ph = fract((v_world_pos.y + (macro_f - 0.5) * 6.0) / fl_sp);
+				float fl_fw = max(px_m_y, px_m_xz * 0.10) / fl_sp;
+				float fl_keep = 1.0 - smoothstep(0.35, 0.75, fl_fw);
+				float fl_wall = smoothstep(0.80, 0.88, fl_ph) * (1.0 - smoothstep(0.90, 0.96, fl_ph)) * fl_keep;
+				float fl_shd = smoothstep(0.68, 0.80, fl_ph) * (1.0 - smoothstep(0.80, 0.86, fl_ph)) * fl_keep;
+				vec3 fl_terr_col = mix(vec3(0.026, 0.052, 0.028), vec3(0.042, 0.058, 0.032), smoothstep(0.28, 0.76, macro_patch));
+				fl_terr_col = mix(fl_terr_col, vec3(0.105, 0.102, 0.095), fl_wall * 0.48) * (1.0 - fl_shd * 0.28);
+				float fl_stand_open = smoothstep(0.34, 0.68, macro_f * 0.65 + mid_f * 0.35);
+				pasture_col = mix(pasture_col, fl_terr_col, lower_flank_terr_w * fl_stand_open * 0.82);
+			}
+			// Continuous Alpine blue-green conifer forest stands across mountain slopes (no high-freq stipple holes!)
+			float foothill_band = smoothstep(18.0, 80.0, v_world_pos.y) * treeline_env;
+			float conifer_belt = smoothstep(55.0, 185.0, v_world_pos.y) * treeline_env * mix(0.76, 1.0, smoothstep(0.14, 0.62, macro_patch * 0.65 + mid_f * 0.35));
+			float foothill_mosaic = clamp(foothill_band * smoothstep(0.18, 0.64, macro_patch * 0.62 + mid_f * 0.38) + conifer_belt * 0.88, 0.0, 1.0);
+			pasture_col = mix(pasture_col, forest_col, foothill_mosaic * 0.94);
+			float scree_chute = smoothstep(0.28, 0.50, slope_steep + (mid_f - 0.5) * 0.14) * smoothstep(0.42, 0.78, value_noise(iso_p * 0.016 + vec2(3.3, 11.7)));
+			vec3 veg_col = mix(pasture_col, forest_col, clamp(dense_forest * 0.96 + foothill_band * 0.80, 0.0, 1.0));
+			veg_col = mix(veg_col, vec3(0.095, 0.102, 0.114) * rock_detail_ratio, scree_chute * 0.45 * (1.0 - dense_forest * 0.58));
 
-			// Valais terraced vineyard parcels (Clavau + Mont d'Orge south-facing slopes, following the ENE-WSW Rhone valley axis).
-			// Extended out to 4,200 m with divergence-free px_m_y AA so dry-stone walls read crisply from Av. de France with zero shimmer.
+			// Valais terraced vineyard parcels (Clavau + Mont d'Orge south-facing lower slopes, ENE-WSW Rhone valley axis).
+			// Subtle muted plum-taupe/olive dry-stone terraces (NO bright orange tie-dye swirls!).
 			float valley_north_z = -260.0 - min(0.0, v_world_pos.x) * 0.28;
 			float vine_north_bank = smoothstep(valley_north_z + 120.0, valley_north_z - 80.0, v_world_pos.z);
-			float vine_elev = smoothstep(10.0, 32.0, v_world_pos.y) * (1.0 - smoothstep(165.0, 235.0, v_world_pos.y));
-			float vine_slope = smoothstep(0.04, 0.15, slope_steep) * (1.0 - smoothstep(0.44, 0.64, slope_steep));
-			float vine_aspect = smoothstep(-0.10, 0.18, outer_wn.z);
-			float vine_w = clamp(vine_north_bank * vine_elev * vine_slope * vine_aspect * (1.0 - dense_forest * 0.42), 0.0, 1.0);
-			float vine_detail_fade = 1.0 - smoothstep(3200.0, 4400.0, cam_dist);
+			float vine_elev = smoothstep(8.0, 26.0, v_world_pos.y) * (1.0 - smoothstep(125.0, 185.0, v_world_pos.y));
+			float vine_slope = smoothstep(0.03, 0.14, slope_steep) * (1.0 - smoothstep(0.42, 0.62, slope_steep));
+			float vine_aspect = smoothstep(-0.08, 0.18, outer_wn.z);
+			float vine_w = clamp(vine_north_bank * vine_elev * vine_slope * vine_aspect * (1.0 - dense_forest * 0.55), 0.0, 1.0);
+			float vine_detail_fade = 1.0 - smoothstep(3400.0, 4600.0, cam_dist);
 
 			vec2 vine_rot = vec2(v_world_pos.x * 0.92 + v_world_pos.z * 0.39, -v_world_pos.x * 0.39 + v_world_pos.z * 0.92);
-			vec2 parcel_cell = floor((vine_rot + vec2((macro_patch - 0.5) * 42.0, (mid_f - 0.5) * 42.0)) / 84.0);
+			vec2 parcel_cell = floor((vine_rot + vec2((macro_patch - 0.5) * 28.0, (mid_f - 0.5) * 28.0)) / 74.0);
+			vec2 parcel_f = fract((vine_rot + vec2((macro_patch - 0.5) * 28.0, (mid_f - 0.5) * 28.0)) / 74.0);
 			float parcel_id = hash21(parcel_cell);
-			float parcel_angle = (parcel_id - 0.5) * 0.32;
-			float parcel_row_coord = (v_world_pos.y + (macro_patch - 0.5) * 5.5 + (micro_patch - 0.5) * 2.0) + vine_rot.x * (0.035 + parcel_angle * 0.10);
-			float parcel_spacing = mix(6.4, 10.6, fract(parcel_id * 3.7));
+			float parcel_angle = (parcel_id - 0.5) * 0.22;
+			float parcel_row_coord = (v_world_pos.y + (macro_patch - 0.5) * 3.0 + (micro_patch - 0.5) * 1.2) + vine_rot.x * (0.028 + parcel_angle * 0.06);
+			float parcel_spacing = mix(6.0, 9.8, fract(parcel_id * 3.7));
 			float terr_phase = fract(parcel_row_coord / parcel_spacing);
-			float terr_fw = max(px_m_y, px_m_xz * 0.14) / max(1.0, parcel_spacing);
-			float terr_aa = clamp(terr_fw * 1.35, 0.04, 0.42);
-			float terr_aa_keep = 1.0 - smoothstep(0.32, 0.74, terr_fw);
-			float terr_wall = smoothstep(0.73 - terr_aa, 0.83, terr_phase) * (1.0 - smoothstep(0.89, 0.96 + terr_aa, terr_phase)) * terr_aa_keep;
-			float terr_shadow = smoothstep(0.62 - terr_aa, 0.74, terr_phase) * (1.0 - smoothstep(0.75, 0.84 + terr_aa, terr_phase)) * terr_aa_keep;
-			float parcel_break = smoothstep(0.22, 0.68, value_noise(vine_rot * 0.022 + parcel_id * 11.3));
+			float terr_fw = max(px_m_y, px_m_xz * 0.12) / max(1.0, parcel_spacing);
+			float terr_aa = clamp(terr_fw * 1.15, 0.03, 0.36);
+			float terr_aa_keep = 1.0 - smoothstep(0.36, 0.78, terr_fw);
+			float terr_wall = smoothstep(0.84 - terr_aa, 0.89, terr_phase) * (1.0 - smoothstep(0.92, 0.96 + terr_aa, terr_phase)) * terr_aa_keep;
+			float terr_shadow = smoothstep(0.70 - terr_aa, 0.83, terr_phase) * (1.0 - smoothstep(0.84, 0.90 + terr_aa, terr_phase)) * terr_aa_keep;
+			float parcel_break = smoothstep(0.22, 0.66, value_noise(vine_rot * 0.032 + parcel_id * 11.3));
+			float parcel_border_w = smoothstep(0.42, 0.04, min(parcel_f.x, 1.0 - parcel_f.x));
+			float parcel_scrub = clamp(
+				smoothstep(0.38, 0.74, fine_scrub * 0.55 + crown_clump * 0.45) * max(parcel_border_w, smoothstep(0.54, 0.82, macro_patch)),
+				0.0, 1.0
+			);
 
-			vec3 vine_russet = mix(vec3(0.235, 0.120, 0.076), vec3(0.175, 0.112, 0.072), micro_patch);
-			vec3 vine_olive = mix(vec3(0.082, 0.108, 0.046), vec3(0.125, 0.126, 0.056), canopy_n);
-			vec3 vine_brown = mix(vec3(0.145, 0.112, 0.082), vec3(0.185, 0.142, 0.108), micro_patch);
-			vec3 vine_parcel_col = mix(mix(vine_olive, vine_brown, smoothstep(0.22, 0.72, parcel_id)), vine_russet, smoothstep(0.30, 0.78, fract(parcel_id * 7.3) * 0.65 + macro_patch * 0.35));
-			vec3 vine_cohesive = mix(vine_brown, vine_russet, smoothstep(0.34, 0.76, macro_f * 0.6 + mid_f * 0.4));
-			vec3 terr_stone = vec3(0.38, 0.355, 0.325) * mix(0.84, 1.14, micro_patch);
-			vec3 vine_detailed = mix(vine_parcel_col, terr_stone, terr_wall * parcel_break * 0.62);
-			vine_detailed *= (1.0 - terr_shadow * parcel_break * 0.34);
+			// Cohesive muted autumn Valais vineyard palette calibrated to refs/av_de_france.jpg (muted plum-taupe, dark olive, weathered umber)
+			vec3 vine_plum = mix(vec3(0.066, 0.048, 0.046), vec3(0.056, 0.048, 0.044), fine_scrub);
+			vec3 vine_olive = mix(vec3(0.032, 0.052, 0.030), vec3(0.048, 0.062, 0.036), fine_scrub);
+			vec3 vine_bronze = mix(vec3(0.058, 0.050, 0.040), vec3(0.074, 0.062, 0.048), micro_patch);
+			vec3 vine_parcel_col = mix(mix(vine_bronze, vine_olive, smoothstep(0.24, 0.76, parcel_id)), vine_plum, smoothstep(0.32, 0.78, fract(parcel_id * 7.3) * 0.62 + macro_patch * 0.38));
+			float o_vine_rib = (0.5 + 0.5 * sin(terr_phase * 25.1327 + fine_scrub * 3.1)) * terr_aa_keep;
+			vine_parcel_col *= mix(0.78, 1.14, o_vine_rib) * mix(0.84, 1.14, fine_scrub);
+			vec3 vine_cohesive = mix(vine_bronze, vine_olive, smoothstep(0.32, 0.76, macro_f * 0.6 + mid_f * 0.4));
+			vec3 terr_stone = vec3(0.178, 0.172, 0.162) * mix(0.82, 1.18, fine_scrub);
+			float wall_vis = terr_wall * parcel_break * (1.0 - parcel_scrub * 0.72);
+			vec3 vine_detailed = mix(vine_parcel_col, terr_stone, wall_vis * 0.74);
+			vec3 scrub_wood = mix(vec3(0.014, 0.030, 0.020), vec3(0.032, 0.042, 0.028), smoothstep(0.38, 0.80, micro_patch));
+			vine_detailed = mix(vine_detailed, scrub_wood, parcel_scrub * 0.86);
+			vine_detailed *= (1.0 - terr_shadow * parcel_break * (1.0 - parcel_scrub * 0.65) * 0.46);
 			vec3 vine_col = mix(vine_cohesive, vine_detailed, vine_detail_fade);
 
-			// Valais Alpine limestone/gneiss rock: crisp dark charcoal fractures vs lit cool-slate & warm scree ribs
-			float strata_mix = strata_low * 0.46 + strata_hi * 0.24 + mid_f * 0.30;
-			vec3 rock_slate = mix(vec3(0.085, 0.096, 0.116), vec3(0.275, 0.280, 0.290), strata_mix);
-			vec3 rock_warm = mix(vec3(0.142, 0.132, 0.120), vec3(0.285, 0.268, 0.248), macro_f * 0.6 + mid_f * 0.4);
-			float high_alpine_cool = smoothstep(680.0, 1450.0, v_world_pos.y);
-			vec3 rock_col = mix(mix(rock_slate, rock_warm, smoothstep(0.32, 0.78, macro_f) * 0.45), rock_slate * 0.85, high_alpine_cool) * rock_detail_ratio;
+			// Stratified dark Valais Alpine limestone/gneiss rock: deep charcoal fractures vs craggy granite ribs (zero flat blue clay!)
+			float strata_mix = ridge_n * 0.28 + couloir_n * 0.20 + peak_crag_h * 0.34 + strata_hi * 0.10 + mid_f * 0.08;
+			vec3 rock_slate = mix(vec3(0.024, 0.032, 0.044), vec3(0.165, 0.175, 0.190), strata_mix);
+			vec3 rock_warm = mix(vec3(0.044, 0.044, 0.048), vec3(0.132, 0.130, 0.126), macro_f * 0.55 + fine_scrub * 0.45);
+			float high_alpine_cool = smoothstep(420.0, 1100.0, v_world_pos.y);
+			vec3 rock_col = mix(mix(rock_slate, rock_warm, smoothstep(0.36, 0.80, macro_f) * 0.22), rock_slate * mix(0.76, 1.14, peak_crag_h), high_alpine_cool) * clamp(rock_detail_ratio, vec3(0.42), vec3(1.42));
 			vec3 town_col = mix(vec3(0.16, 0.158, 0.155), vec3(0.28, 0.27, 0.25), canopy_n);
 
 			// Smooth out blocky outer_mask_tex islands with FBM so distant foothills read continuously
-			float om_veg_smooth = clamp(smoothstep(0.10, 0.78, om.g + (macro_f - 0.5) * 0.18 + (mid_f - 0.5) * 0.10), 0.0, 1.0);
+			float om_veg_smooth = clamp(smoothstep(0.10, 0.76, om.g + (macro_f - 0.5) * 0.18 + (mid_f - 0.5) * 0.10), 0.0, 1.0);
 			vec3 o_alb = mix(pasture_col, veg_col, om_veg_smooth);
-			o_alb = mix(o_alb, vine_col, vine_w * 0.92);
-			// Craggy limestone outcrops on steep foothill ribs & high alpine ridges (including Mont d'Orge upper crags!)
-			float crag_noise = (mid_f - 0.5) * 0.14 + (macro_f - 0.5) * 0.10 + (macro_rock_h - 0.5) * 0.18;
-			float foothill_crag = smoothstep(0.16, 0.42, slope_steep + crag_noise) * smoothstep(105.0, 240.0, v_world_pos.y) * 0.82;
-			float high_crag = smoothstep(0.16, 0.42, slope_steep + crag_noise) * smoothstep(620.0, 1180.0, v_world_pos.y);
-			float crag_rock = clamp(max(rock_w * 0.80, max(foothill_crag, high_crag)), 0.0, 1.0);
-			o_alb = mix(o_alb, rock_col, crag_rock * (1.0 - dense_forest * 0.42));
+			o_alb = mix(o_alb, vine_col, vine_w * 0.88);
+			// Cohesive dark alpine oak-pine forest + dark slate limestone crags on Mont d'Orge (y=115..340m, cam_dist<5.5km) — NO tie-dye!
+			float crag_noise = (mid_f - 0.5) * 0.12 + (macro_f - 0.5) * 0.08 + (macro_rock_h - 0.5) * 0.20 + (fine_scrub - 0.5) * 0.14;
+			float mont_dorge_dome = smoothstep(115.0, 185.0, v_world_pos.y) * (1.0 - smoothstep(310.0, 440.0, v_world_pos.y)) * (1.0 - smoothstep(3800.0, 5600.0, cam_dist));
+			float foothill_crag = max(
+				smoothstep(0.30, 0.54, slope_steep + crag_noise) * smoothstep(140.0, 280.0, v_world_pos.y) * 0.86,
+				mont_dorge_dome * smoothstep(0.24, 0.68, fine_scrub * 0.54 + macro_rock_h * 0.46) * 0.90
+			);
+			float high_crag = smoothstep(0.26, 0.50, slope_steep + crag_noise) * smoothstep(1050.0, 1600.0, v_world_pos.y);
+			float crag_rock = clamp(max(rock_w * 0.86, max(foothill_crag, high_crag)), 0.0, 1.0);
+			// Cohesive dark spruce-oak canopy + subtle muted plum-olive scrub + dark slate limestone crags (zero orange tie-dye!)
+			vec3 dome_dark_forest = mix(vec3(0.015, 0.032, 0.024), vec3(0.032, 0.050, 0.034), crown_sun_lit);
+			vec3 dome_muted_oak = mix(vec3(0.044, 0.046, 0.034), vec3(0.058, 0.048, 0.040), fine_scrub);
+			vec3 dome_scrub_col = mix(dome_dark_forest, dome_muted_oak, smoothstep(0.45, 0.85, fine_scrub * 0.62 + (1.0 - crown_clump) * 0.38)) * mix(0.76, 1.18, fine_scrub);
+			vec3 dome_crag_stone = rock_col * mix(0.56, 0.92, macro_rock_h);
+			float dome_scrub_w = smoothstep(0.22, 0.68, crown_clump * 0.56 + (1.0 - slope_steep) * 0.44);
+			vec3 crag_final_col = mix(rock_col, mix(dome_crag_stone, dome_scrub_col, dome_scrub_w), mont_dorge_dome * 0.92);
+			o_alb = mix(o_alb, crag_final_col, crag_rock * (1.0 - dense_forest * mix(0.76, 0.12, mont_dorge_dome)));
 			// Gate misclassified om.b (blue) strictly to flat valley floor (<120m elevation, gentle slope)
 			float valley_urban_gate = (1.0 - smoothstep(65.0, 145.0, v_world_pos.y)) * (1.0 - smoothstep(0.08, 0.22, slope_steep));
 			o_alb = mix(o_alb, town_col, clamp(om.b * 0.80, 0.0, 1.0) * valley_urban_gate * (1.0 - rock_w * 0.72) * (1.0 - dense_forest * 0.85));
 
-			// Sculpted Alpine snow with cool-blue shaded facets vs bright sunlit crests (MaskyMix blended via snow_eff)
-			vec3 snow_shadow = vec3(0.68, 0.78, 0.92);
-			vec3 snow_lit = vec3(0.97, 0.98, 1.00);
-			vec3 snow_col = mix(snow_shadow, snow_lit, clamp(0.32 + 0.38 * mid_f + 0.30 * snow_h, 0.0, 1.0)) * snow_detail_ratio;
-			o_alb = mix(o_alb, snow_col, snow_eff * 0.96);
+			// Sculpted wind-scoured Alpine snow with cool-blue shaded crevices & feathered granite scree edges (zero hard stencil!)
+			vec3 snow_shadow = vec3(0.54, 0.66, 0.82);
+			vec3 snow_lit = vec3(0.88, 0.92, 0.96);
+			vec3 snow_col = mix(snow_shadow, snow_lit, clamp(0.24 + 0.34 * mid_f + 0.42 * snow_h, 0.0, 1.0)) * snow_detail_ratio;
+			float snow_frost_edge = smoothstep(0.03, 0.28, snow_eff) * (1.0 - smoothstep(0.38, 0.78, snow_eff));
+			vec3 frost_scree_col = mix(o_alb, vec3(0.34, 0.38, 0.45), 0.55) * mix(0.72, 1.18, peak_crag_h);
+			o_alb = mix(o_alb, frost_scree_col, snow_frost_edge * 0.55);
+			o_alb = mix(o_alb, snow_col, smoothstep(0.06, 0.88, snow_eff) * 0.90);
 
-			// Add subtle tree-crown canopy normal breakup on wooded foothills so conifer clusters catch sunlight
-			if (crown_dist_fade > 0.01 && snow_eff < 0.5 && o_water < 0.5) {
-				float canopy_n_w = clamp(foothill_band * (1.0 - vine_w * 0.85) * (1.0 - crag_rock * 0.65), 0.0, 1.0);
-				outer_wn = normalize(outer_wn + vec3(crown_grad.x, 0.0, crown_grad.y) * (0.65 * canopy_n_w));
+			// Physical dry-stone terrace step normal tilt so sunlight catches Mont d'Orge/Clavau stone walls
+			if (vine_w > 0.05 && vine_detail_fade > 0.05 && terr_wall > 0.05) {
+				outer_wn = normalize(outer_wn + vec3(0.0, -0.22, 0.36) * (terr_wall * parcel_break * vine_w * vine_detail_fade));
 			}
 
-			// Distance-adaptive multi-scale analytical ridged/crevasse bump out to 20 km (zero aliasing, crisp Alpine facets)
-			if (cam_dist < 20500.0 && o_water < 0.5) {
-				float bump_fade = 1.0 - smoothstep(13000.0, 20500.0, cam_dist);
-				float high_boost = mix(1.0, 1.45, smoothstep(650.0, 1350.0, v_world_pos.y));
-				float bump_amp = mix(0.10, 0.32, clamp(crag_rock + rock_w * 0.5, 0.0, 1.0)) * high_boost * mix(1.0, 0.52, snow_eff) * bump_fade;
-				float b_eps = clamp(cam_dist * 0.0065, 16.0, 82.0);
-				float b_freq = 0.0085 * clamp(2800.0 / max(1800.0, cam_dist), 0.28, 1.0);
-				float b_c = 1.0 - abs(value_noise(v_world_pos.xz * b_freq + vec2(3.7, 9.1)) * 2.0 - 1.0);
-				float b_x = 1.0 - abs(value_noise((v_world_pos.xz + vec2(b_eps, 0.0)) * b_freq + vec2(3.7, 9.1)) * 2.0 - 1.0);
-				float b_z = 1.0 - abs(value_noise((v_world_pos.xz + vec2(0.0, b_eps)) * b_freq + vec2(3.7, 9.1)) * 2.0 - 1.0);
-				vec3 b_pert = vec3((b_c - b_x) * bump_amp, 0.0, (b_c - b_z) * bump_amp);
-				outer_wn = normalize(outer_wn + b_pert);
+			// Add subtle slope-isotropic tree-crown canopy normal breakup on wooded foothills
+			if (crown_dist_fade > 0.01 && snow_eff < 0.5 && o_water < 0.5) {
+				float canopy_n_w = clamp(foothill_band * (1.0 - vine_w * 0.85) * (1.0 - crag_rock * 0.65), 0.0, 1.0);
+				outer_wn = normalize(outer_wn + vec3(crown_grad.x, 0.0, crown_grad.y) * (0.42 * canopy_n_w));
+			}
+
+			// Distance-adaptive analytical ridged/crevasse bump strictly gated to steep rocky crags (extended to 32 km for high Alpine granite peaks!)
+			if (cam_dist < 32000.0 && o_water < 0.5) {
+				float bump_fade = 1.0 - smoothstep(20000.0, 32000.0, cam_dist);
+				float high_boost = mix(1.0, 1.55, smoothstep(650.0, 1350.0, v_world_pos.y));
+				float rock_bump_gate = clamp(max(smoothstep(0.28, 0.65, crag_rock) * smoothstep(0.22, 0.42, slope_steep), smoothstep(1300.0, 1850.0, v_world_pos.y) * smoothstep(0.14, 0.34, slope_steep)), 0.0, 1.0);
+				float bump_amp = 0.30 * rock_bump_gate * high_boost * mix(1.0, 0.52, snow_eff) * bump_fade;
+				if (bump_amp > 0.008) {
+					float b_eps = clamp(cam_dist * 0.0065, 14.0, 96.0);
+					float b_freq = 0.0115 * clamp(3200.0 / max(1800.0, cam_dist), 0.24, 1.0);
+					vec2 bp = iso_p * b_freq + vec2(3.7, 9.1);
+					float b_c = 1.0 - abs(value_noise(bp) * 2.0 - 1.0);
+					float b_x = 1.0 - abs(value_noise(bp + vec2(b_eps * b_freq, 0.0)) * 2.0 - 1.0);
+					float b_z = 1.0 - abs(value_noise(bp + vec2(0.0, b_eps * b_freq)) * 2.0 - 1.0);
+					vec3 b_pert = vec3((b_c - b_x) * bump_amp, 0.0, (b_c - b_z) * bump_amp);
+					outer_wn = normalize(outer_wn + b_pert);
+				}
 			}
 
 			// 6-step outer_dem_tex sun-angle ridge self-shadowing (Ghost of Tsushima style, outer horizon ridges)
@@ -1911,13 +2291,13 @@ void fragment() {
 			vec3 outer_water_col = vec3(0.020, 0.060, 0.074);
 			o_alb = mix(o_alb, outer_water_col, o_water * 0.92);
 
-			// LEADR-broadened physical outer roughness & specular (replaces hardcoded 0.92/0.08)
-			float o_base_rgh = mix(o_pbr_rgh, 0.56, snow_blend);
-			float o_rough = sqrt(clamp(o_base_rgh * o_base_rgh + 0.55 * outer_slope_var, 0.04, 0.97));
+			// Matte conifer canopy & rough Alpine limestone (kills glossy warm-beige sun specular sheen on sunlit mountain flanks!)
+			float o_base_rgh = mix(mix(0.96, 0.91, crag_rock), 0.62, snow_blend);
+			float o_rough = sqrt(clamp(o_base_rgh * o_base_rgh + 0.45 * outer_slope_var, 0.12, 0.98));
 			o_rough = mix(o_rough, 0.08, o_water);
-			float o_spec = mix(mix(0.36, 0.52, snow_blend), 0.86, o_water);
+			float o_spec = mix(mix(mix(0.025, 0.08, crag_rock), 0.24, snow_blend), 0.86, o_water);
 
-			float outer_veg_w = clamp(om.g * 1.2, 0.0, 1.0) * (1.0 - rock_w * 0.7) * (1.0 - snow_blend * 0.85) * (1.0 - o_water);
+			float outer_veg_w = clamp(max(om.g * 1.2, dense_forest), 0.0, 1.0) * (1.0 - rock_w * 0.7) * (1.0 - snow_blend * 0.85) * (1.0 - o_water);
 
 			vec3 outer_vn = normalize((VIEW_MATRIX * vec4(outer_wn, 0.0)).xyz);
 			view_normal = normalize(mix(view_normal, outer_vn, outer_w));
@@ -1957,8 +2337,8 @@ void fragment() {
 			sggx_ao = mix(0.46, 0.94, 1.0 - pow(max(dv, 1e-4), 1.25));
 			float sggx_albedo_lift = mix(0.88, 1.12, 1.0 - dv);
 			alb *= mix(1.0, sggx_albedo_lift, veg_canopy_w);
-			rough = mix(rough, clamp(0.70 + 0.22 * (1.0 - sggx_proj), 0.62, 0.95), veg_canopy_w * 0.65);
-			spec = mix(spec, 0.18, dense_forest_out * veg_canopy_w);
+			rough = mix(rough, clamp(0.88 + 0.10 * (1.0 - sggx_proj), 0.88, 0.98), veg_canopy_w * 0.55);
+			spec = mix(spec, 0.025, dense_forest_out * veg_canopy_w);
 		}
 		pbr_ao = clamp(min(pbr_ao, leadr_ao) * mix(1.0, sggx_ao, veg_canopy_w), 0.22, 1.0);
 	} else {

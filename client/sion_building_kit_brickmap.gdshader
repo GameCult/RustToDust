@@ -209,6 +209,37 @@ void fragment() {
 		get_palette_pbr(v_inst_pals.y, pal_shutter, m_shutter, r_shutter);
 		get_palette_pbr(v_inst_pals.z, pal_awning, m_awning, r_awning);
 
+		// Match near/mid Old Town & Clavau/Suburban Valais plaster & shutter palette in horizon tier (>120m)
+		if (v_inst_ids.w <= 1) {
+			if (v_inst_pals.x >= 2 && v_inst_pals.x <= 6) {
+				pal_wall = eval_oldtown_plaster_base(v_inst_pals.x, v_inst_ids.y);
+			}
+			if (v_inst_pals.y == 12) pal_shutter = vec3(0.115, 0.215, 0.138);
+			else if (v_inst_pals.y == 13) pal_shutter = vec3(0.225, 0.054, 0.048);
+			else if (v_inst_pals.y == 16) pal_shutter = (v_inst_ids.w == 0) ? vec3(0.155, 0.185, 0.215) : vec3(0.095, 0.105, 0.122);
+			else if (v_inst_pals.y == 14) pal_shutter = (v_inst_ids.w == 0) ? vec3(0.165, 0.195, 0.225) : vec3(0.165, 0.132, 0.102);
+		}
+		// Palais du Gouvernement (refs/place_de_la_planta.jpg): warm dusty salmon-terracotta + deep burgundy shutters
+		if (v_inst_pals.x == 4 && hit_world.x >= -350.0 && hit_world.x <= -290.0 && hit_world.z >= -165.0 && hit_world.z <= -120.0) {
+			pal_wall = vec3(0.455, 0.285, 0.225);
+			pal_shutter = vec3(0.135, 0.024, 0.026);
+		}
+		// Medieval Valais fieldstone keeps (Majorie / Vidomnat: wall_pal == 25):
+		// pale warm Valais grey-tan rubble stone + dark recessed medieval window openings.
+		if (v_inst_pals.x == 25) {
+			pal_wall = vec3(0.245, 0.218, 0.178);
+			pal_shutter = vec3(0.232, 0.206, 0.168);
+			fixed_rgb *= vec3(0.24, 0.23, 0.22);
+		}
+		// Av. de France C&A corner (bid=1857/2026 SE corner) & left salmon apartment block (bid=1927) horizon sync
+		if (hit_world.x >= -520.0 && hit_world.x <= -395.0 && hit_world.z >= 345.0 && hit_world.z <= 388.0) {
+			pal_wall = (hit_world.x >= -465.0 && hit_world.x <= -432.0 && hit_world.z >= 368.0 && hit_world.y >= 5.5 && hit_world.y <= 24.5)
+				? vec3(0.18, 0.24, 0.26)
+				: vec3(0.62, 0.58, 0.50);
+		} else if (hit_world.x >= -486.0 && hit_world.x <= -456.0 && hit_world.z >= 405.0 && hit_world.z <= 431.0) {
+			pal_wall = vec3(0.56, 0.38, 0.33);
+		}
+
 		vec3 albedo = clamp((w_wall * pal_wall + w_shutter * pal_shutter + w_awning * pal_awning + fixed_rgb) * inv_occ, vec3(0.0), vec3(1.0));
 		float rough = clamp((w_wall * r_wall + w_shutter * r_shutter + w_awning * r_awning + fixed_rough) * inv_occ, 0.08, 0.96);
 		float metal = clamp((w_wall * m_wall + w_shutter * m_shutter + w_awning * m_awning) * inv_occ, 0.0, 0.85);
@@ -217,15 +248,14 @@ void fragment() {
 		float raw_n_len = length(raw_n);
 		vec3 local_n = (raw_n_len > 1e-4) ? (raw_n / raw_n_len) : vec3(0.0, 0.0, 1.0);
 		vec3 inv_scale_sq = 1.0 / max(vec3(dot(v_model_x, v_model_x), dot(v_model_y, v_model_y), dot(v_model_z, v_model_z)), vec3(1e-6));
-		vec3 hit_world_normal = normalize(
-			v_model_x * (local_n.x * inv_scale_sq.x) +
-			v_model_y * (local_n.y * inv_scale_sq.y) +
-			v_model_z * (local_n.z * inv_scale_sq.z)
-		);
+		vec3 raw_wn_h = v_model_x * (local_n.x * inv_scale_sq.x)
+			+ v_model_y * (local_n.y * inv_scale_sq.y)
+			+ v_model_z * (local_n.z * inv_scale_sq.z);
+		vec3 hit_world_normal = (length(raw_wn_h) > 1e-4) ? normalize(raw_wn_h) : vec3(0.0, 1.0, 0.0);
 
-		float punch_ao = pow(max(mean_ao, 0.0001), 1.60);
-		albedo *= mix(0.45, 1.02, punch_ao);
-		float surf_ao = clamp(mix(0.18, 1.0, punch_ao), 0.12, 1.0);
+		float punch_ao = pow(max(mean_ao, 0.0001), 1.50);
+		albedo *= mix(0.52, 1.02, punch_ao);
+		float surf_ao = clamp(mix(0.24, 1.0, punch_ao), 0.20, 1.0);
 
 		float terrain_y = hit_world.y - 6.0;
 		if (has_dem_tex > 0.5) {
@@ -375,11 +405,10 @@ void fragment() {
 	} else {
 		vec3 local_n = oct_decode(hit_vox.rg);
 		vec3 inv_scale_sq = 1.0 / max(vec3(dot(v_model_x, v_model_x), dot(v_model_y, v_model_y), dot(v_model_z, v_model_z)), vec3(1e-6));
-		vec3 hit_world_normal = normalize(
-			v_model_x * (local_n.x * inv_scale_sq.x) +
-			v_model_y * (local_n.y * inv_scale_sq.y) +
-			v_model_z * (local_n.z * inv_scale_sq.z)
-		);
+		vec3 raw_wn = v_model_x * (local_n.x * inv_scale_sq.x)
+			+ v_model_y * (local_n.y * inv_scale_sq.y)
+			+ v_model_z * (local_n.z * inv_scale_sq.z);
+		vec3 hit_world_normal = (length(raw_wn) > 1e-4) ? normalize(raw_wn) : vec3(0.0, 1.0, 0.0);
 		float edge_ao = clamp(hit_vox.b, 0.05, 1.0);
 
 		vec3 box_extent = max(brick_bounds_max - brick_bounds_min, vec3(0.01));
@@ -464,6 +493,131 @@ void fragment() {
 			custom_normal
 		);
 
+		// Palais du Gouvernement (refs/place_de_la_planta.jpg): warm dusty salmon-terracotta plaster
+		if (v_inst_pals.x == 4 && hit_mat_id == 31 && hit_world.x >= -350.0 && hit_world.x <= -290.0 && hit_world.z >= -165.0 && hit_world.z <= -120.0) {
+			albedo = mix(albedo, vec3(0.455, 0.285, 0.225) * mix(0.45, 1.02, pow(max(clamp(edge_ao, 0.0, 1.0), 0.0001), 1.50)), 0.55);
+		}
+
+		// Ground-floor Old Town shopfront timber frames (h_local < 3.15): warm darkened heritage wood/stone instead of stark white PVC
+		if (facade_style == 0 && hit_mat_id == 18 && (hit_world.y - terrain_y) < 3.15) {
+			albedo *= vec3(0.58, 0.54, 0.48);
+			rough = clamp(rough, 0.52, 0.88);
+		}
+
+		// Medieval Valais fieldstone keeps (Majorie / Vidomnat: wall_pal == 25):
+		// pale warm Valais grey-tan rubble stone + crisp dark recessed medieval castle window openings.
+		if (v_inst_pals.x == 25) {
+			float keep_cavity = mix(0.45, 1.02, pow(max(clamp(edge_ao, 0.0, 1.0), 0.0001), 1.45));
+			float keep_var = value_noise(hit_world.xz * 0.32 + vec2(hit_world.y * 0.38, float(bldg_slot) * 1.37));
+			float course_n = value_noise(vec2(dot(hit_world.xz, vec2(0.7, 0.7)) * 1.4, hit_world.y * 3.8));
+			vec3 keep_stone = vec3(0.245, 0.218, 0.178) * mix(0.84, 1.15, keep_var * 0.65 + course_n * 0.35) * keep_cavity;
+			if (hit_mat_id == 10 || hit_mat_id == 30 || hit_mat_id == 0) {
+				albedo = keep_stone;
+				metal = 0.02;
+				rough = 0.90;
+				spec = 0.26;
+			} else if (hit_mat_id == 18 || hit_mat_id == 20 || hit_mat_id == 24) {
+				// Crisp dark weathered stone mullions & frames around recessed medieval openings
+				albedo = vec3(0.048, 0.044, 0.038) * mix(0.86, 1.12, keep_var) * keep_cavity;
+				metal = 0.04;
+				rough = 0.88;
+				spec = 0.24;
+			} else if (hit_mat_id == 11) {
+				// Deep dark recessed medieval castle leaded glass (keeps subtle Fresnel sky reflection from common!)
+				albedo *= 0.55;
+				rough = clamp(rough, 0.14, 0.28);
+				spec = max(spec, 0.42);
+				surf_ao = min(surf_ao, 0.28);
+				emiss *= 0.55;
+			}
+		}
+
+		// Av. de France hero commercial corner (C&A, bid=1857/2026 SE corner, refs/av_de_france.jpg):
+		// pale reflective silver-mint architectural curtain-wall glass + muted anodized aluminum mullions + retail warmth.
+		if (hit_world.x >= -520.0 && hit_world.x <= -395.0 && hit_world.z >= 345.0 && hit_world.z <= 388.0) {
+			bool is_ca_curtain = (hit_world.x >= -465.0 && hit_world.x <= -432.0 && hit_world.z >= 368.0 && hit_world.y >= 4.2 && hit_world.y <= 24.5);
+			if (is_ca_curtain) {
+				if (hit_mat_id == 20 || hit_mat_id == 24) {
+					// Keep brickmap railings / structural frames restrained satin aluminum so balconies don't pop harshly
+					albedo = vec3(0.36, 0.39, 0.41);
+					metal = 0.62;
+					rough = 0.34;
+					spec = 0.62;
+					emiss = vec3(0.0);
+				} else {
+					float y_rel = (hit_world.y - 4.2) / 3.45;
+					float u_arc = (hit_world.x + hit_world.z) / 1.90;
+					float fy_band = fract(y_rel);
+					float fu_mul = fract(u_arc);
+					float fw_y = min(fwidth(y_rel), max_uv_grad_m / 3.45);
+					float fw_u = min(fwidth(u_arc), max_uv_grad_m / 1.90);
+					float aa_y = clamp(fw_y * 1.15, 0.004, 0.045);
+					float aa_u = clamp(fw_u * 1.15, 0.004, 0.045);
+					float nyq_y = 1.0 - smoothstep(0.25, 0.65, fw_y);
+					float nyq_u = 1.0 - smoothstep(0.25, 0.65, fw_u);
+					float d_spandrel = min(fy_band, 1.0 - fy_band);
+					float d_mid_bar = abs(fy_band - 0.50);
+					float d_mullion = min(fu_mul, 1.0 - fu_mul);
+					float spandrel_m = (1.0 - smoothstep(0.032 - aa_y, 0.032 + aa_y, d_spandrel)) * nyq_y;
+					float transom_m = (1.0 - smoothstep(0.010 - aa_y, 0.010 + aa_y, d_mid_bar)) * nyq_y;
+					float mullion_m = (1.0 - smoothstep(0.015 - aa_u, 0.015 + aa_u, d_mullion)) * nyq_u;
+					float frame_m = clamp(max(max(spandrel_m, transom_m), mullion_m), 0.0, 1.0);
+					float gasket_m = clamp(
+						(1.0 - smoothstep(0.026 - aa_u, 0.026 + aa_u, d_mullion)) * nyq_u
+						+ (1.0 - smoothstep(0.046 - aa_y, 0.046 + aa_y, d_spandrel)) * nyq_y,
+						0.0, 1.0
+					) * (1.0 - frame_m);
+
+					vec3 v_dir = normalize(CAMERA_POSITION_WORLD - hit_world);
+					float ndv = clamp(dot(hit_world_normal, v_dir), 0.0, 1.0);
+					float f_g = 0.08 + 0.92 * pow(1.0 - ndv, 3.8);
+					vec3 r_dir = reflect(-v_dir, hit_world_normal);
+					float sky_g = smoothstep(-0.10, 0.45, r_dir.y);
+					float panel_var = hash21(vec2(floor(u_arc), floor(y_rel)));
+
+					bool is_ground_retail = (hit_world.y < 9.2);
+					float slab_shadow = smoothstep(0.05, 0.18, fy_band) * smoothstep(0.96, 0.78, fy_band);
+					float ceiling_strip = smoothstep(0.76, 0.86, fy_band) * (1.0 - smoothstep(0.86, 0.94, fy_band));
+					vec3 retail_interior = mix(vec3(0.045, 0.060, 0.064), vec3(0.085, 0.080, 0.070), is_ground_retail ? 0.78 : 0.35 * panel_var) * slab_shadow;
+					vec3 retail_glow = vec3(0.18, 0.145, 0.095) * ceiling_strip * (is_ground_retail ? 0.90 : 0.32) * (1.0 - frame_m);
+					if (is_ground_retail) {
+						retail_glow += vec3(0.12, 0.095, 0.060) * slab_shadow * (0.50 + 0.50 * panel_var) * (1.0 - frame_m);
+					}
+
+					// Pale reflective silver-mint architectural glazing matching refs/av_de_france.jpg
+					vec3 sky_refl_ca = mix(vec3(0.24, 0.31, 0.33), vec3(0.48, 0.56, 0.58), sky_g);
+					vec3 glass_col = mix(retail_interior + vec3(0.09, 0.135, 0.14), sky_refl_ca, clamp(0.26 + f_g * 0.64, 0.0, 0.84));
+					glass_col *= mix(0.92, 1.08, panel_var);
+					glass_col = mix(glass_col, vec3(0.04, 0.05, 0.055), gasket_m * 0.75);
+
+					vec3 alum_col = vec3(0.54, 0.57, 0.58) * mix(0.86, 1.06, smoothstep(0.2, 0.9, edge_ao));
+					albedo = mix(glass_col, alum_col, frame_m);
+					metal = mix(0.12, 0.74, frame_m);
+					rough = mix(0.10, 0.26, frame_m);
+					spec = mix(0.76, 0.78, frame_m);
+					surf_ao = mix(min(surf_ao, 0.68), surf_ao, frame_m);
+					emiss = retail_glow * (1.0 - f_g * 0.45) + sky_refl_ca * (0.14 + f_g * 0.32) * (1.0 - frame_m);
+				}
+			} else if (hit_mat_id != 11 && hit_mat_id != 24) {
+				float ca_ao = mix(0.62, 1.02, pow(max(clamp(edge_ao, 0.0, 1.0), 0.0001), 1.35));
+				albedo = vec3(0.62, 0.58, 0.50) * ca_ao;
+				metal = 0.02;
+				rough = 0.78;
+				spec = 0.38;
+			}
+		}
+
+		// Av. de France left foreground apartment block (bid=1927): clean dusty-salmon plaster ONLY on wall slots!
+		if (hit_world.x >= -486.0 && hit_world.x <= -456.0 && hit_world.z >= 405.0 && hit_world.z <= 431.0) {
+			if (hit_mat_id == 31 || hit_mat_id == 10 || hit_mat_id == 8) {
+				float s_ao = mix(0.56, 1.02, pow(max(clamp(edge_ao, 0.0, 1.0), 0.0001), 1.35));
+				albedo = vec3(0.56, 0.38, 0.33) * s_ao; // pale warm dusty-salmon apartment plaster
+				metal = 0.0;
+				rough = 0.82;
+				spec = 0.32;
+			}
+		}
+
 		vec3 final_wn = custom_normal ? surf_world_normal : hit_world_normal;
 		NORMAL = normalize((VIEW_MATRIX * vec4(final_wn, 0.0)).xyz);
 
@@ -477,7 +631,8 @@ void fragment() {
 			hit_world, final_wn, albedo, terrain_y,
 			surf_ao, bldg_ao_affect,
 			AO, AO_LIGHT_AFFECT, bounce_gi);
-		EMISSION = emiss + bounce_gi;
+		// Suppress artificial diffuse canyon-bounce glow on window glass so recessed panes stay deep & crisp
+		EMISSION = emiss + bounce_gi * ((resolved_pal == 11) ? 0.15 : 1.0);
 	}
 	}
 }

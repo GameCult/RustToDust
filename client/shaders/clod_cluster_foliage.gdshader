@@ -4,6 +4,7 @@ render_mode cull_disabled, depth_draw_opaque;
 uniform usampler2D u_page_atlas : filter_nearest, repeat_disable;
 uniform vec3 u_bounds_min = vec3(-10.0, -1.0, -10.0);
 uniform vec3 u_bounds_size = vec3(20.0, 21.0, 20.0);
+uniform bool u_is_shadow_pass = false;
 
 global uniform vec4 rtd_weather_wind;    // xyz = windVel, w = windSpeedMps
 global uniform vec4 rtd_weather_surface; // x = wetness, y = snowCover, z = snowLineWorldY, w = elapsedTime
@@ -12,7 +13,205 @@ varying vec4 v_attr;      // x = interior canopy AO, y = bark(0..0.5)/leaf(0.5..
 varying vec4 v_inst_col;  // r = tint01, g = windPhase, b = charred, a = scale
 varying flat uint v_mat_id;
 varying vec3 v_world_pos;
+varying vec2 v_tree_xz;
 varying float v_world_ny;
+
+// Compact deterministic 2D hash for procedural bark plates & leaf micro-variation
+float hash21(vec2 p) {
+	p = fract(p * vec2(123.34, 456.21));
+	p += dot(p, p + 45.32);
+	return fract(p.x * p.y);
+}
+
+// Smooth value noise for organic bark mottling (plane tree) & micro-roughness
+float vnoise2(vec2 p) {
+	vec2 i = floor(p);
+	vec2 f = fract(p);
+	f = f * f * (3.0 - 2.0 * f);
+	float a = hash21(i);
+	float b = hash21(i + vec2(1.0, 0.0));
+	float c = hash21(i + vec2(0.0, 1.0));
+	float d = hash21(i + vec2(1.0, 1.0));
+	return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+
+// Single pointed ovate leaflet SDF in local leaf frame (x = across, y = along tip)
+float sd_ovate_leaf(vec2 q, float half_w, float half_l, float serrate) {
+	float y_n = clamp(q.y / max(half_l, 1e-4), -1.0, 1.0);
+	// Broadest slightly below middle, tapering to pointed tip & rounded base
+	float profile = sin(clamp((y_n * 0.5 + 0.5), 0.0, 1.0) * 3.14159265);
+	profile = pow(max(profile, 0.0), 0.78) * (1.0 - 0.16 * y_n);
+	float edge_w = half_w * profile + serrate * sin(y_n * 15.0) * smoothstep(-0.6, 0.8, y_n);
+	float dx = abs(q.x) - max(edge_w, 0.01);
+	float dy = abs(q.y) - half_l;
+	return max(dx, dy);
+}
+
+// Evaluate fine multi-leaf organic broadleaf twig spray inside UV in [0,1]^2
+// Uses a seam-free 2x2 jittered cell neighborhood (~2.35x finer leaf scale than single-sprig cards)
+// so close-up & telephoto foreground trees (e.g. valere_majorie_clear) show crisp ~8-12cm leaves instead of giant plates.
+// Returns: x = alpha (0..1), y = leaf_id_01, z = vein/midrib height (0..1), w = edge translucency (0..1)
+vec4 eval_broadleaf_sprig(vec2 uv, float jitter) {
+	vec2 p = (uv - vec2(0.5)) * 2.0;
+	float rot = jitter * 6.2831853;
+	float cr = cos(rot);
+	float sr = sin(rot);
+	p = vec2(cr * p.x - sr * p.y, sr * p.x + cr * p.y);
+
+	// Soft radial crown boundary so perimeter is formed by real small pointed leaves, never a square card edge
+	float r_card = length(p);
+	if (r_card > 1.04) {
+		return vec4(0.0, 0.0, 0.5, 0.0);
+	}
+
+	vec2 g = p * 2.25;
+	vec2 base_cell = floor(g - vec2(0.5));
+
+	float best_d = 1e5;
+	float best_id = 0.0;
+	float best_vein = 0.5;
+
+	for (int cy = 0; cy <= 1; ++cy) {
+		for (int cx = 0; cx <= 1; ++cx) {
+			vec2 cell = base_cell + vec2(float(cx), float(cy));
+			float h0 = hash21(cell + vec2(jitter * 17.3, jitter * 31.7));
+			float h1 = fract(h0 * 13.73 + 0.37);
+			vec2 ctr = cell + vec2(0.5) + (vec2(h0, h1) - vec2(0.5)) * 0.62;
+			// Skip cells outside the organic radial spray footprint
+			if (length(ctr) > 1.88) {
+				continue;
+			}
+			// Two crossed small ovate leaflets per branchlet node (8 SDF evals total -> zero tile seam clipping)
+			for (int s = 0; s < 2; ++s) {
+				float fs = float(s);
+				float hs = fract(h0 * (7.1 + fs * 11.3) + fs * 0.43);
+				float a = (h1 + fs * 0.38 + (hs - 0.5) * 0.24) * 6.2831853;
+				float ca = cos(a);
+				float sa = sin(a);
+				vec2 off = vec2(ca, sa) * (0.14 + 0.10 * fs);
+				vec2 lp = g - (ctr + off);
+				vec2 q = vec2(-sa * lp.x + ca * lp.y, ca * lp.x + sa * lp.y);
+				float sz = 0.86 + 0.32 * hs;
+				float d = sd_ovate_leaf(q, 0.26 * sz, 0.44 * sz, 0.022 * sz);
+				if (d < best_d) {
+					best_d = d;
+					best_id = fract(h0 + fs * 0.31);
+					float midrib = exp(-abs(q.x) * 26.0);
+					float lat_v = 0.5 + 0.5 * sin((q.y - abs(q.x) * 1.5) * 32.0);
+					best_vein = clamp(0.32 + 0.48 * midrib + 0.20 * lat_v * (1.0 - midrib), 0.0, 1.0);
+				}
+			}
+		}
+	}
+
+	float alpha = 1.0 - smoothstep(-0.035, 0.025, best_d);
+	float edge_t = smoothstep(-0.15, 0.0, best_d) * alpha;
+	return vec4(alpha, best_id, best_vein, edge_t);
+}
+
+// Single feathery conifer needle shoot SDF (V-chevron needles radiating along a branchlet twig)
+vec3 eval_conifer_shoot(vec2 q, float shoot_len, float shoot_w, float freq, float seed) {
+	// q.y in [-0.15, shoot_len] along shoot, q.x across shoot
+	float t = clamp((q.y + 0.12) / max(shoot_len + 0.12, 0.1), 0.0, 1.0);
+	// Slight natural organic bend
+	float bend = 0.07 * sin(t * 3.14159 + seed * 6.28) * t;
+	float ax = abs(q.x - bend);
+	// Envelope tapers at base and pointed tip
+	float env_w = shoot_w * sin(clamp(t, 0.0, 1.0) * 3.14159265);
+	env_w = max(env_w, 0.03 * (1.0 - t));
+	// Chevron needles angling forward along shoot
+	float chevron = 0.5 + 0.5 * sin((q.y * freq - ax * freq * 0.72) + seed * 12.0);
+	float fine_n = 0.5 + 0.5 * sin((q.y * freq * 1.85 - ax * freq * 1.15) - seed * 7.0);
+	float needle_w = env_w * (0.58 + 0.52 * chevron);
+	float in_len = step(-0.14, q.y) * (1.0 - smoothstep(shoot_len - 0.06, shoot_len + 0.06, q.y));
+	float twig = 1.0 - smoothstep(0.028, 0.055, ax);
+	float needles = (1.0 - smoothstep(needle_w - 0.035, needle_w + 0.025, ax)) * smoothstep(0.24, 0.52, chevron * 0.72 + fine_n * 0.38 + (1.0 - ax / max(env_w, 0.04)) * 0.35);
+	float a = clamp(max(twig * 0.95, needles) * in_len, 0.0, 1.0);
+	float ridge = clamp(0.35 + 0.45 * chevron + 0.20 * fine_n, 0.0, 1.0);
+	float tip = smoothstep(0.35, 0.95, ax / max(env_w, 0.05)) * a;
+	return vec3(a, ridge, tip);
+}
+
+// Evaluate asymmetric 3-shoot feathery conifer bough sprig (zero radial pinwheel artifacts!)
+vec4 eval_conifer_sprig(vec2 uv, float jitter, bool is_cypress) {
+	vec2 p = (uv - vec2(0.5)) * 2.0;
+	float rot = jitter * 6.2831853;
+	float cr = cos(rot);
+	float sr = sin(rot);
+	p = vec2(cr * p.x - sr * p.y, sr * p.x + cr * p.y);
+
+	float freq = is_cypress ? 54.0 : 32.0;
+	float sw = is_cypress ? 0.38 : 0.42;
+
+	// Main central conifer shoot
+	vec3 s0 = eval_conifer_shoot(p - vec2(0.0, -0.58), 1.48, sw, freq, jitter);
+
+	// Left lateral branchlet shoot angling outward ~46 deg (tighter fastigiate ~28 deg on cypress)
+	float al = (is_cypress ? 0.48 : 0.78) + 0.12 * sin(jitter * 13.0);
+	vec2 pl = p - vec2(-0.04, -0.26);
+	vec2 ql = vec2(cos(al) * pl.x - sin(al) * pl.y, sin(al) * pl.x + cos(al) * pl.y);
+	vec3 s1 = eval_conifer_shoot(ql, 1.16, sw * 0.90, freq * 1.06, jitter + 0.31);
+
+	// Right lateral branchlet shoot angling outward ~-48 deg (tighter fastigiate ~-30 deg on cypress)
+	float ar = (is_cypress ? -0.52 : -0.84) + 0.12 * cos(jitter * 11.0);
+	vec2 pr = p - vec2(0.05, -0.14);
+	vec2 qr = vec2(cos(ar) * pr.x - sin(ar) * pr.y, sin(ar) * pr.x + cos(ar) * pr.y);
+	vec3 s2 = eval_conifer_shoot(qr, 1.10, sw * 0.88, freq * 1.08, jitter + 0.67);
+
+	// Lower opposite tuft so the base fills organically
+	float ab = 2.55 + 0.25 * sin(jitter * 7.0);
+	vec2 pb = p - vec2(0.0, -0.34);
+	vec2 qb = vec2(cos(ab) * pb.x - sin(ab) * pb.y, sin(ab) * pb.x + cos(ab) * pb.y);
+	vec3 s3 = eval_conifer_shoot(qb, 0.84, sw * 0.86, freq * 1.12, jitter + 0.89);
+
+	float alpha = max(max(s0.x, s1.x), max(s2.x, s3.x));
+	float ridge = (s0.x >= s1.x && s0.x >= s2.x) ? s0.y : ((s1.x >= s2.x) ? s1.y : s2.y);
+	if (is_cypress) {
+		// Italian cypress: dense velvety upward-feathered scale-leaf micro-texture (zero scalloped cabbage-card lobes!)
+		float fine_grain = vnoise2(p * vec2(15.0, 22.0) + vec2(jitter * 19.0, jitter * 11.0));
+		float fine_grain2 = vnoise2(p * vec2(32.0, 44.0) - vec2(jitter * 7.0, jitter * 23.0));
+		float r_core = length(p * vec2(1.12, 0.90));
+		float feather_edge = (fine_grain * 0.20 + fine_grain2 * 0.14) - 0.14;
+		float cypress_core = 1.0 - smoothstep(0.50 + feather_edge, 0.86 + feather_edge, r_core);
+		alpha = max(alpha, cypress_core);
+		ridge = mix(ridge, clamp(0.28 + 0.44 * fine_grain + 0.28 * fine_grain2, 0.0, 1.0), 0.62);
+	}
+	float tip = max(max(s0.z, s1.z), max(s2.z, s3.z));
+	float shoot_id = (s0.x >= s1.x && s0.x >= s2.x) ? 0.25 : ((s1.x >= s2.x) ? 0.62 : 0.88);
+	return vec4(alpha, shoot_id, ridge, tip);
+}
+
+// Evaluate hanging weeping-willow lanceolate frond curtain (UV.y = down the hanging whip)
+vec4 eval_willow_sprig(vec2 uv, float jitter) {
+	vec2 p = (uv - vec2(0.5)) * 2.0;
+	// Central slender hanging whip stem
+	float stem = 1.0 - smoothstep(0.04, 0.09, abs(p.x - 0.06 * sin(p.y * 3.5 + jitter * 6.28)));
+	float best_d = 1e5;
+	float best_id = 0.0;
+	float best_vein = 0.5;
+	// 6 pairs of slender downward-sweeping lanceolate willow blades
+	for (int k = 0; k < 6; ++k) {
+		float fk = float(k);
+		float y0 = -0.78 + fk * 0.31;
+		float side = ((k & 1) == 0) ? 1.0 : -1.0;
+		vec2 lp = p - vec2(side * 0.26, y0 + 0.10);
+		// Point downward & slightly outward
+		float a = side * 0.42;
+		float ca = cos(a);
+		float sa = sin(a);
+		vec2 q = vec2(ca * lp.x - sa * lp.y, sa * lp.x + ca * lp.y);
+		float d = sd_ovate_leaf(q, 0.15, 0.42, 0.008);
+		if (d < best_d) {
+			best_d = d;
+			best_id = (fk + 0.5) / 6.0;
+			best_vein = clamp(0.4 + 0.5 * exp(-abs(q.x) * 30.0), 0.0, 1.0);
+		}
+	}
+	float leaf_a = 1.0 - smoothstep(-0.02, 0.02, best_d);
+	float alpha = max(stem, leaf_a);
+	float edge_t = smoothstep(-0.08, 0.0, best_d) * leaf_a;
+	return vec4(alpha, best_id, best_vein, edge_t);
+}
 
 vec3 decode_oct_normal(int qx, int qy) {
 	float ox = clamp(float(qx) / 127.0, -1.0, 1.0);
@@ -88,6 +287,7 @@ void vertex() {
 
 	v_mat_id = mat_id;
 	v_inst_col = COLOR;
+	v_tree_xz = MODEL_MATRIX[3].xz;
 
 	// Finite 0-area degenerate collapse for padded triangles (never NaN)
 	if (tri_idx >= tri_count) {
@@ -142,8 +342,22 @@ void vertex() {
 }
 
 void fragment() {
+	// Daria Rule 1: shadow pass casts 100% solid 3D botanical cluster shadows (zero screen-door alpha-scissor stippling!)
+	// Also skips procedural sprig SDF / bark / bump ALU during shadow map generation for faster GTX 1070 perf.
+	if (u_is_shadow_pass) {
+		ALBEDO = vec3(0.0);
+		ALPHA = 1.0;
+		ALPHA_SCISSOR_THRESHOLD = 0.5;
+	} else {
 	uint arch = v_mat_id >> 1u;
 	bool is_leaf = (v_mat_id & 1u) != 0u;
+	bool is_cedar = (arch == 7u);
+	bool is_cypress = (arch == 8u);
+	bool is_willow = (arch == 9u);
+	bool is_plane = (arch == 10u);
+	bool is_apricot = (arch == 11u);
+	bool is_conifer = (arch == 1u || arch == 2u || is_cedar || is_cypress);
+	bool is_bare = (arch == 6u);
 
 	float canopy_ao = clamp(v_attr.x, 0.12, 1.0);
 	float tip_grad = clamp((v_attr.y - 0.5) * 2.0, 0.0, 1.0);
@@ -151,43 +365,314 @@ void fragment() {
 	float inst_tint = v_inst_col.r;
 	float charred = v_inst_col.b;
 
+	// FOV-invariant screen-space detail factor from UV footprint:
+	// 1.0 when a rosette/trunk spans >= ~18px on screen (close-up OR telephoto foreground),
+	// smoothly 0.0 when <= ~5px (distant hillside canopies stay 100% solid & flicker-free!).
+	vec2 duv_x = dFdx(UV);
+	vec2 duv_y = dFdy(UV);
+	float uv_px = max(length(duv_x), length(duv_y));
+	float close_leaf = 1.0 - smoothstep(0.11, 0.34, uv_px);
+	float close_bark = 1.0 - smoothstep(0.05, 0.28, uv_px);
+
+	float alpha_out = 1.0;
+	float micro_height = 0.5;
+	float bump_strength = 0.0;
+	float leaf_id_var = 0.5;
+	float leaf_vein = 0.5;
+	float leaf_edge_trans = 0.0;
+
+	if (is_leaf && !is_bare && close_leaf > 0.01) {
+		vec4 sprig = is_conifer
+			? eval_conifer_sprig(UV, branch_jit, is_cypress)
+			: (is_willow
+				? eval_willow_sprig(UV, branch_jit)
+				: eval_broadleaf_sprig(UV, branch_jit));
+		alpha_out = mix(1.0, sprig.x, close_leaf);
+		leaf_id_var = sprig.y;
+		leaf_vein = sprig.z;
+		leaf_edge_trans = sprig.w * close_leaf;
+		micro_height = sprig.z;
+		bump_strength = (is_conifer ? 0.30 : 0.22) * close_leaf;
+	}
+
 	vec3 albedo;
-	if (!is_leaf) {
-		// Weathered alpine grey-brown bark (linear), darkened on interior forks & char
-		vec3 bark_dark = vec3(0.042, 0.036, 0.030);
-		vec3 bark_light = vec3(0.072, 0.062, 0.052);
-		albedo = mix(bark_dark, bark_light, clamp(v_attr.y * 1.8, 0.0, 1.0));
-		albedo *= mix(0.86, 1.12, branch_jit);
-		if (arch == 1u && v_attr.y > 0.25) {
-			// Subtle weathered Scots pine upper-trunk ochre-brown tint
-			albedo = mix(albedo, vec3(0.088, 0.056, 0.036), 0.35);
+	float rough_out = 0.92;
+	float spec_out = 0.10;
+	float ao_floor = 0.54;
+	float ao_light_affect = 0.18;
+	vec3 backlight_out = vec3(0.0);
+
+	if (is_bare) {
+		// Population 3: Bare Silvery-Grey Winter Deciduous (Betula / Fraxinus / dormant Valais crowns)
+		if (!is_leaf) {
+			float height_t = clamp(v_attr.y * 2.1, 0.0, 1.0);
+			float bu = UV.x * 6.2831853;
+			float bv = UV.y * 2.6;
+			float lenticel = smoothstep(0.65, 0.95, sin(bv * 14.0 + cos(bu * 2.0) * 1.4)) * (1.0 - height_t * 0.5);
+			vec3 bark_base = vec3(0.115, 0.110, 0.104);
+			vec3 twig_silver = vec3(0.245, 0.238, 0.228);
+			albedo = mix(bark_base, twig_silver, height_t);
+			albedo = mix(albedo, albedo * 0.58, lenticel * close_bark * 0.55);
+			albedo *= mix(0.88, 1.14, inst_tint * 0.55 + branch_jit * 0.45);
+			float top_silver = smoothstep(0.05, 0.75, v_world_ny) * height_t;
+			albedo = mix(albedo, albedo * vec3(1.14, 1.15, 1.16), top_silver * 0.45);
+			micro_height = 0.5 - 0.35 * lenticel;
+			bump_strength = 0.28 * close_bark;
+			rough_out = 0.86;
+			spec_out = 0.16;
+		} else {
+			vec3 wisp_lo = vec3(0.175, 0.165, 0.150);
+			vec3 wisp_hi = vec3(0.255, 0.236, 0.210);
+			albedo = mix(wisp_lo, wisp_hi, clamp(inst_tint * 0.55 + branch_jit * 0.30 + tip_grad * 0.15, 0.0, 1.0));
+			albedo *= mix(0.92, 1.08, canopy_ao);
+			rough_out = 0.84;
+			spec_out = 0.14;
+			backlight_out = albedo * 0.14 * canopy_ao * (1.0 - charred);
+		}
+		ao_floor = 0.68;
+		ao_light_affect = 0.12;
+	} else if (!is_leaf) {
+		// Seamless anisotropic furrowed alpine bark (eliminates untextured plastic cylinder trunks!)
+		float bu = UV.x * 6.2831853;
+		float bv = UV.y * 2.4;
+		vec2 cyl = vec2(cos(bu), sin(bu));
+		float warp = 0.38 * sin(bv * 1.8 + cyl.x * 2.1) + 0.20 * cos(bv * 4.1 - cyl.y * 2.7);
+		float ridge_freq = is_cypress ? 16.0 : (is_plane ? 6.0 : 11.0);
+		float r1 = sin(bu * ridge_freq + warp * 4.4 + bv * 0.55);
+		float r2 = sin(bu * (ridge_freq * 2.0 + 1.0) - warp * 3.1 - bv * 1.05);
+		float cross_crack = smoothstep(0.64, 0.95, abs(sin(bv * 3.6 + r1 * 0.85 + branch_jit * 6.283)));
+		float bark_h = clamp(0.50 + 0.32 * r1 + 0.15 * r2 - 0.24 * cross_crack, 0.0, 1.0);
+		float fissure = 1.0 - smoothstep(0.14, 0.52, bark_h);
+
+		vec3 bark_dark = vec3(0.052, 0.043, 0.036);
+		vec3 bark_light = vec3(0.128, 0.110, 0.092);
+
+		if (is_plane) {
+			// Iconic London Plane mottled peeling camouflage bark (cream-buff, olive-grey, warm taupe)
+			float patch_n = vnoise2(vec2(cyl.x * 2.8 + cyl.y * 1.9 + branch_jit * 5.0, bv * 1.6));
+			vec3 plane_cream = vec3(0.245, 0.228, 0.188);
+			vec3 plane_olive = vec3(0.128, 0.132, 0.102);
+			vec3 plane_taupe = vec3(0.095, 0.086, 0.072);
+			albedo = mix(plane_taupe, plane_olive, smoothstep(0.25, 0.55, patch_n));
+			albedo = mix(albedo, plane_cream, smoothstep(0.60, 0.84, patch_n));
+			bark_h = mix(bark_h, patch_n, 0.55);
+		} else {
+			albedo = mix(bark_dark, bark_light, clamp(v_attr.y * 1.5 + bark_h * 0.45, 0.0, 1.0));
+			if (arch == 1u && v_attr.y > 0.18) {
+				// Scots pine upper-trunk warm terracotta-sienna flaking bark plates
+				float plate_t = smoothstep(0.18, 0.36, v_attr.y) * smoothstep(0.35, 0.72, bark_h);
+				albedo = mix(albedo, vec3(0.155, 0.084, 0.046), plate_t * 0.65);
+			} else if (arch == 2u) {
+				// Valais spruce reddish-grey scaly bark
+				albedo = mix(albedo, vec3(0.088, 0.064, 0.052), smoothstep(0.42, 0.78, bark_h) * 0.45);
+			} else if (is_cypress) {
+				// Italian cypress silvery-ash fibrous vertical strips
+				albedo = mix(albedo, vec3(0.118, 0.112, 0.100), 0.45);
+			} else if (is_apricot) {
+				// Dark gnarled Valais fruitwood bark
+				albedo = mix(albedo, vec3(0.068, 0.044, 0.032), 0.45);
+			}
+		}
+
+		// Deepen fissures & add subtle sunlit pale-grey alpine lichen/moss on upper/north crevices
+		albedo *= mix(1.0, 0.48, fissure * close_bark);
+		float lichen = smoothstep(0.62, 0.86, vnoise2(vec2(bu * 3.0, bv * 2.5))) * smoothstep(-0.1, 0.6, v_world_ny);
+		albedo = mix(albedo, vec3(0.145, 0.152, 0.118), lichen * close_bark * 0.28);
+		albedo *= mix(0.86, 1.14, branch_jit);
+
+		micro_height = bark_h;
+		bump_strength = (is_plane ? 0.30 : 0.65) * close_bark;
+		rough_out = mix(0.82, 0.98, fissure);
+		spec_out = mix(0.14, 0.04, fissure);
+		ao_floor = 0.48;
+		ao_light_affect = 0.22;
+	} else if (is_conifer) {
+		// Population 1: Sunlit Alpine & Mediterranean Conifers (Scots Pine / Valais Spruce / Atlas Cedar / Italian Cypress)
+		vec3 col_lo = is_cypress
+			? vec3(0.012, 0.028, 0.015)   // Italian Cypress deep velvety Mediterranean emerald
+			: (is_cedar
+				? vec3(0.025, 0.047, 0.022)
+				: ((arch == 1u)
+					? vec3(0.026, 0.042, 0.022)
+					: vec3(0.022, 0.038, 0.022)));
+		vec3 col_hi = is_cypress
+			? vec3(0.035, 0.062, 0.028)   // Sunlit cypress fine velvety scale-leaf highlights
+			: (is_cedar
+				? vec3(0.078, 0.110, 0.044)
+				: ((arch == 1u)
+					? vec3(0.072, 0.096, 0.044)
+					: vec3(0.062, 0.088, 0.042)));
+
+		float mix_t = clamp(inst_tint * 0.42 + branch_jit * 0.28 + tip_grad * 0.22 + (leaf_id_var - 0.5) * 0.18 * close_leaf, 0.0, 1.0);
+		albedo = mix(col_lo, col_hi, mix_t);
+		// Fine needle contrast breakup up close
+		albedo *= mix(1.0, mix(0.84, 1.18, leaf_vein), close_leaf * (is_cypress ? 0.55 : 0.65));
+
+		float sun_crown_top = smoothstep(0.04, 0.74, v_world_ny) * mix(0.45, 1.0, tip_grad);
+		float top_scatter_w = is_cedar ? 0.62 : (is_cypress ? 0.34 : 0.56);
+		albedo = mix(albedo, albedo * vec3(1.24, 1.20, 0.88), sun_crown_top * top_scatter_w);
+		albedo *= mix(0.92, 1.12, canopy_ao);
+
+		rough_out = is_cypress
+			? mix(0.94, 0.84, tip_grad * 0.5 + leaf_vein * 0.5 * close_leaf)
+			: mix(0.90, 0.76, tip_grad * 0.6 + leaf_vein * 0.4 * close_leaf);
+		spec_out = is_cypress ? 0.09 : 0.13;
+		ao_floor = 0.56;
+		ao_light_affect = 0.14;
+		backlight_out = albedo * ((is_cypress ? 0.16 : 0.22) + 0.18 * leaf_edge_trans) * canopy_ao * (1.0 - charred);
+	} else if (is_willow) {
+		// Rhone Weeping Willow / River Alder: luminous silvery sage-green & sunlit chartreuse curtains
+		vec3 col_lo = vec3(0.074, 0.108, 0.054);
+		vec3 col_hi = vec3(0.172, 0.206, 0.092);
+		float mix_t = clamp(inst_tint * 0.40 + branch_jit * 0.30 + tip_grad * 0.22 + (leaf_id_var - 0.5) * 0.22 * close_leaf, 0.0, 1.0);
+		albedo = mix(col_lo, col_hi, mix_t);
+		albedo *= mix(1.0, mix(0.88, 1.14, leaf_vein), close_leaf * 0.60);
+		float sun_crown_top = smoothstep(0.05, 0.72, v_world_ny) * mix(0.45, 1.0, tip_grad);
+		albedo = mix(albedo, albedo * vec3(1.20, 1.22, 0.92), sun_crown_top * 0.48);
+		albedo *= mix(0.90, 1.10, canopy_ao);
+		rough_out = mix(0.84, 0.70, tip_grad);
+		spec_out = 0.20;
+		ao_floor = 0.58;
+		ao_light_affect = 0.16;
+		backlight_out = albedo * (0.30 + 0.24 * leaf_edge_trans) * canopy_ao * (1.0 - charred);
+	} else if (is_plane) {
+		// Old-Town Manicured Boulevard Plane Tree: natural Valais autumn olive-gold & warm muted ochre
+		float plane_h = hash21(floor(v_tree_xz * 0.5));
+		vec3 col_lo = mix(vec3(0.088, 0.102, 0.044), vec3(0.135, 0.112, 0.046), plane_h);
+		vec3 col_hi = mix(vec3(0.175, 0.168, 0.068), vec3(0.258, 0.192, 0.064), plane_h);
+		float mix_t = clamp(inst_tint * 0.42 + branch_jit * 0.30 + tip_grad * 0.20 + (leaf_id_var - 0.5) * 0.24 * close_leaf, 0.0, 1.0);
+		albedo = mix(col_lo, col_hi, mix_t);
+		albedo *= mix(1.0, mix(0.86, 1.15, leaf_vein), close_leaf * 0.65);
+		float sun_crown_top = smoothstep(0.06, 0.74, v_world_ny) * mix(0.42, 1.0, tip_grad);
+		albedo = mix(albedo, albedo * vec3(1.16, 1.12, 0.92), sun_crown_top * 0.44);
+		albedo *= mix(0.90, 1.10, canopy_ao);
+		rough_out = mix(0.84, 0.70, tip_grad);
+		spec_out = 0.20;
+		ao_floor = 0.56;
+		ao_light_affect = 0.18;
+		backlight_out = albedo * (0.30 + 0.26 * leaf_edge_trans) * canopy_ao * (1.0 - charred);
+	} else if (is_apricot) {
+		// Valais Apricot / Orchard Tree: muted russet-brown, warm tawny ochre & olive-sage
+		vec3 col_lo = vec3(0.104, 0.086, 0.042);
+		vec3 col_hi = vec3(0.205, 0.142, 0.060);
+		float mix_t = clamp(inst_tint * 0.44 + branch_jit * 0.28 + tip_grad * 0.20 + (leaf_id_var - 0.5) * 0.24 * close_leaf, 0.0, 1.0);
+		albedo = mix(col_lo, col_hi, mix_t);
+		albedo *= mix(1.0, mix(0.86, 1.16, leaf_vein), close_leaf * 0.65);
+		float sun_crown_top = smoothstep(0.06, 0.74, v_world_ny) * mix(0.42, 1.0, tip_grad);
+		albedo = mix(albedo, albedo * vec3(1.16, 1.10, 0.92), sun_crown_top * 0.44);
+		albedo *= mix(0.90, 1.10, canopy_ao);
+		rough_out = mix(0.84, 0.70, tip_grad);
+		spec_out = 0.20;
+		ao_floor = 0.56;
+		ao_light_affect = 0.18;
+		backlight_out = albedo * (0.26 + 0.22 * leaf_edge_trans) * canopy_ao * (1.0 - charred);
+	} else if (arch == 4u) {
+		// Cathedral Notre-Dame de Sion crucifix-shrine blooming pink rose bush (LDV-L4A, refs/cathedral_exterior.jpg)
+		bool is_cathedral_rose_bush = abs(v_tree_xz.x + 268.5) < 2.5 && abs(v_tree_xz.y + 217.2) < 2.5;
+		if (is_cathedral_rose_bush) {
+			vec3 rose_leaf_lo = vec3(0.026, 0.072, 0.022);
+			vec3 rose_leaf_hi = vec3(0.062, 0.132, 0.038);
+			vec3 petal_lo = vec3(0.56, 0.22, 0.29);
+			vec3 petal_hi = vec3(0.78, 0.42, 0.48);
+			float bloom_hash = fract(branch_jit * 7.31 + leaf_id_var * 3.17);
+			float bloom_mask = smoothstep(0.46, 0.64, bloom_hash) * smoothstep(0.18, 0.65, tip_grad + 0.28);
+			vec3 leaf_col = mix(rose_leaf_lo, rose_leaf_hi, clamp(branch_jit * 0.5 + tip_grad * 0.5, 0.0, 1.0));
+			vec3 petal_col = mix(petal_lo, petal_hi, clamp(tip_grad * 0.6 + leaf_id_var * 0.4, 0.0, 1.0));
+			albedo = mix(leaf_col, petal_col, bloom_mask);
+			albedo *= mix(0.88, 1.12, canopy_ao);
+			rough_out = mix(0.72, 0.54, bloom_mask);
+			spec_out = 0.22;
+			ao_floor = 0.58;
+			ao_light_affect = 0.16;
+			backlight_out = albedo * (0.28 + 0.28 * bloom_mask) * canopy_ao * (1.0 - charred);
+		} else {
+			// Xeric Limestone Scrub: warm dry Valais steppe olive-ochre & sun-baked russet shrub
+			vec3 col_lo = vec3(0.092, 0.102, 0.056);
+			vec3 col_hi = vec3(0.175, 0.152, 0.078);
+			float mix_t = clamp(inst_tint * 0.46 + branch_jit * 0.28 + tip_grad * 0.18 + (leaf_id_var - 0.5) * 0.22 * close_leaf, 0.0, 1.0);
+			albedo = mix(col_lo, col_hi, mix_t);
+			albedo *= mix(1.0, mix(0.86, 1.14, leaf_vein), close_leaf * 0.60);
+			float sun_crown_top = tip_grad * smoothstep(0.06, 0.72, v_world_ny);
+			albedo = mix(albedo, albedo * vec3(1.15, 1.10, 0.92), sun_crown_top * 0.42);
+			albedo *= mix(0.90, 1.08, canopy_ao);
+			rough_out = mix(0.88, 0.76, tip_grad);
+			spec_out = 0.16;
+			ao_floor = 0.56;
+			ao_light_affect = 0.18;
+			backlight_out = albedo * (0.20 + 0.18 * leaf_edge_trans) * canopy_ao * (1.0 - charred);
 		}
 	} else {
-		// Calibrated sunlit Valais alpine foliage (linear, naturally desaturated & matte, zero neon or inkblot crush)
-		vec3 col_lo;
-		vec3 col_hi;
-		if (arch == 1u || arch == 2u) {
-			// Valais Spruce / Scots Pine: natural alpine conifer green
-			col_lo = vec3(0.056, 0.080, 0.046);
-			col_hi = vec3(0.096, 0.124, 0.068);
-		} else if (arch == 4u) {
-			// Xeric Limestone Scrub: sunlit Valais dry olive-sage / warm ochre-green
-			col_lo = vec3(0.092, 0.104, 0.060);
-			col_hi = vec3(0.162, 0.158, 0.090);
+		// Population 2: Natural Muted Valais Broadleaves (Downy Oak, Poplar, Orchard Fringe)
+		// Special iconic urban cultivar: Palais du Gouvernement balustrade dark purple-burgundy plums (Prunus cerasifera 'Nigra')
+		bool is_palais_purple_plum = (arch == 0u || arch == 3u || arch == 5u)
+			&& v_tree_xz.x >= -360.5 && v_tree_xz.x <= -340.5
+			&& v_tree_xz.y >= -151.0 && v_tree_xz.y <= -119.5;
+		if (is_palais_purple_plum) {
+			float plum_h = hash21(floor(v_tree_xz * 0.5));
+			vec3 plum_lo = mix(vec3(0.036, 0.016, 0.022), vec3(0.048, 0.020, 0.026), plum_h);
+			vec3 plum_hi = mix(vec3(0.108, 0.040, 0.050), vec3(0.136, 0.052, 0.058), plum_h);
+			float mix_t = clamp(inst_tint * 0.34 + branch_jit * 0.34 + tip_grad * 0.24 + (leaf_id_var - 0.5) * 0.24 * close_leaf, 0.0, 1.0);
+			albedo = mix(plum_lo, plum_hi, mix_t);
+			albedo *= mix(1.0, mix(0.86, 1.18, leaf_vein), close_leaf * 0.65);
+			float sun_crown_top = smoothstep(0.06, 0.74, v_world_ny) * mix(0.42, 1.0, tip_grad);
+			albedo = mix(albedo, albedo * vec3(1.28, 1.08, 1.12), sun_crown_top * 0.45);
+			albedo *= mix(0.90, 1.12, canopy_ao);
+			rough_out = mix(0.82, 0.66, tip_grad);
+			spec_out = 0.20;
+			ao_floor = 0.54;
+			ao_light_affect = 0.16;
+			backlight_out = vec3(0.18, 0.052, 0.062) * (0.32 + 0.34 * leaf_edge_trans) * canopy_ao * (1.0 - charred);
 		} else {
-			// Downy Oak / Riparian Poplar / Orchard: sunlit Valais olive-green
-			col_lo = vec3(0.080, 0.106, 0.056);
-			col_hi = vec3(0.144, 0.162, 0.084);
+			// Per-tree deterministic hash + spatial grove variation + gentle within-crown mottling
+			// Breaks up uniform SimCity mustard polka-dots into a natural Valais mosaic:
+			// muted olive, pale dusty sage, russet-brown/bronze, and warm muted ochre.
+			float tree_h = hash21(floor(v_tree_xz * 0.45));
+			float grove_n = 0.5
+				+ 0.28 * sin(v_tree_xz.x * 0.018 + v_tree_xz.y * 0.015)
+				+ 0.22 * cos(v_tree_xz.x * 0.011 - v_tree_xz.y * 0.021);
+			float pop_t = clamp(tree_h * 0.58 + grove_n * 0.26 + inst_tint * 0.16 + (branch_jit - 0.5) * 0.14, 0.0, 1.0);
+			// Warm golden-autumn Valere foreground slope (valere_majorie.jpg)
+			bool is_valere_fg = v_tree_xz.x >= 0.0 && v_tree_xz.x <= 36.0
+				&& v_tree_xz.y >= -236.0 && v_tree_xz.y <= -208.0;
+			if (is_valere_fg) {
+				pop_t = mix(pop_t, 0.94, 0.88);
+			}
+			// Cathedral exterior left overhanging crown is deep Valais summer green (refs/cathedral_exterior.jpg)
+			bool is_cathedral_summer_green = abs(v_tree_xz.x + 277.0) < 4.0 && abs(v_tree_xz.y + 209.0) < 4.0;
+			if (is_cathedral_summer_green) {
+				pop_t = 0.05;
+			}
+
+			vec3 olive_lo  = vec3(0.082, 0.110, 0.050);
+			vec3 olive_hi  = vec3(0.158, 0.176, 0.080);
+			vec3 sage_lo   = vec3(0.106, 0.126, 0.086);
+			vec3 sage_hi   = vec3(0.188, 0.204, 0.138);
+			vec3 russet_lo = vec3(0.146, 0.088, 0.044);
+			vec3 russet_hi = vec3(0.244, 0.142, 0.066);
+			vec3 ochre_lo  = vec3(0.175, 0.138, 0.056);
+			vec3 ochre_hi  = vec3(0.278, 0.206, 0.078);
+
+			// 4-stop Valais palette: ~38% muted olive, ~22% pale sage, ~22% russet-brown, ~18% warm muted ochre
+			float w_sage   = smoothstep(0.32, 0.46, pop_t);
+			float w_russet = smoothstep(0.54, 0.68, pop_t);
+			float w_ochre  = smoothstep(0.76, 0.90, pop_t);
+			vec3 col_lo = mix(mix(mix(olive_lo, sage_lo, w_sage), russet_lo, w_russet), ochre_lo, w_ochre);
+			vec3 col_hi = mix(mix(mix(olive_hi, sage_hi, w_sage), russet_hi, w_russet), ochre_hi, w_ochre);
+
+			float mix_t = clamp(inst_tint * 0.32 + branch_jit * 0.36 + tip_grad * 0.22 + (leaf_id_var - 0.5) * 0.26 * close_leaf, 0.0, 1.0);
+			albedo = mix(col_lo, col_hi, mix_t);
+			albedo *= mix(1.0, mix(0.84, 1.16, leaf_vein), close_leaf * 0.70);
+
+			float sun_crown_top = smoothstep(0.06, 0.74, v_world_ny) * mix(0.40, 1.0, tip_grad);
+			albedo = mix(albedo, albedo * vec3(1.15, 1.11, 0.94), sun_crown_top * 0.44);
+			albedo *= mix(0.90, 1.10, canopy_ao);
+
+			rough_out = mix(0.84, 0.70, tip_grad * 0.65 + leaf_vein * 0.35 * close_leaf);
+			spec_out = 0.20;
+			ao_floor = 0.56;
+			ao_light_affect = 0.18;
+			backlight_out = albedo * (0.26 + 0.28 * leaf_edge_trans) * canopy_ao * (1.0 - charred);
 		}
-
-		// Per-tree + per-branchlet natural muted variation + warm sunlit upper-tip shift
-		float mix_t = clamp(inst_tint * 0.50 + branch_jit * 0.30 + tip_grad * 0.20, 0.0, 1.0);
-		albedo = mix(col_lo, col_hi, mix_t);
-		float sun_crown_top = tip_grad * smoothstep(0.08, 0.75, v_world_ny);
-		albedo = mix(albedo, albedo * vec3(1.22, 1.16, 0.90), sun_crown_top * 0.50);
-
-		// Subtle interior tint shift only (single-authority AO channel below carves shadow cavities without inkblot crush)
-		albedo *= mix(0.88, 1.08, canopy_ao);
 	}
 
 	// Optional winter snow dusting on upper sunlit boughs when weather snowCover > 0
@@ -203,16 +688,35 @@ void fragment() {
 	}
 
 	ALBEDO = albedo;
+	ALPHA = alpha_out;
+	ALPHA_SCISSOR_THRESHOLD = 0.5;
 	METALLIC = 0.0;
-	ROUGHNESS = is_leaf ? mix(0.96, 0.90, tip_grad) : 0.95;
-	SPECULAR = is_leaf ? 0.04 : 0.03;
+	ROUGHNESS = rough_out;
+	SPECULAR = spec_out;
 
-	vec3 n = FRONT_FACING ? NORMAL : -NORMAL;
-	NORMAL = normalize(n);
+	vec3 n = normalize(FRONT_FACING ? NORMAL : -NORMAL);
+	// Singularity-safe Mikkelsen surface-gradient bump perturbation for close bark ridges & leaf veins
+	if (bump_strength > 0.005) {
+		vec3 dpx = dFdx(VERTEX);
+		vec3 dpy = dFdy(VERTEX);
+		vec3 r1 = cross(dpy, n);
+		vec3 r2 = cross(n, dpx);
+		float det = dot(dpx, r1);
+		if (abs(det) > 1e-7) {
+			vec3 surf_grad = sign(det) * (dFdx(micro_height) * r1 + dFdy(micro_height) * r2);
+			float g_len = length(surf_grad);
+			float max_g = abs(det) * 1.35;
+			if (g_len > max_g && g_len > 1e-7) {
+				surf_grad *= (max_g / g_len);
+			}
+			n = normalize(abs(det) * n - bump_strength * surf_grad);
+		}
+	}
+	NORMAL = n;
 
-	AO = mix(0.46, 1.0, canopy_ao);
-	AO_LIGHT_AFFECT = 0.45;
+	AO = mix(ao_floor, 1.0, canopy_ao);
+	AO_LIGHT_AFFECT = ao_light_affect;
 
-	// Subtle sunlit outer-tip rim translucency ONLY on sunlit outer tips — zero lampshade glow
-	BACKLIGHT = is_leaf ? (albedo * 0.18 * canopy_ao * (1.0 - charred)) : vec3(0.0);
+	BACKLIGHT = backlight_out;
+	}
 }

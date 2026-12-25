@@ -27,14 +27,31 @@ import zipfile
 import zlib
 from pathlib import Path
 
-import imagecodecs
 import numpy as np
-import pyogrio.raw
-from scipy.ndimage import map_coordinates, maximum_filter
-from shapely import box as shp_box, wkb as shp_wkb
-from shapely.geometry import Point
-from shapely.strtree import STRtree
-import tifffile
+try:
+    import imagecodecs
+except ImportError:
+    imagecodecs = None
+try:
+    import pyogrio.raw
+except ImportError:
+    pyogrio = None
+try:
+    from scipy.ndimage import map_coordinates, maximum_filter
+except ImportError:
+    map_coordinates = None
+    maximum_filter = None
+try:
+    from shapely import box as shp_box, wkb as shp_wkb
+    from shapely.geometry import Point
+    from shapely.strtree import STRtree
+except ImportError:
+    shp_box = shp_wkb = Point = STRtree = None
+try:
+    import tifffile
+except ImportError:
+    tifffile = None
+from PIL import Image
 
 ARENA_SIZE_M = 3072.0
 HALF_EXTENT_M = 1536.0
@@ -218,14 +235,11 @@ def load_heightmap_u16z(path: Path) -> tuple[np.ndarray, int]:
     assert len(decompressed) == raw_bytes
     zz = np.frombuffer(decompressed, dtype="<u2").reshape((grid_res, grid_res)).astype(np.int32)
     diff = ((zz >> 1) ^ -(zz & 1)).astype(np.int16).astype(np.int32)
+    col0 = np.cumsum(diff[:, 0], dtype=np.int64) & 0xFFFF
     q = np.empty((grid_res, grid_res), dtype=np.uint16)
-    for r in range(grid_res):
-        pred = int(q[r - 1, 0]) if r > 0 else 0
-        row = q[r]
-        drow = diff[r]
-        for c in range(grid_res):
-            pred = (pred + int(drow[c])) & 0xFFFF
-            row[c] = pred
+    q[:, 0] = col0.astype(np.uint16)
+    row_cs = np.cumsum(diff[:, 1:], axis=1, dtype=np.int64)
+    q[:, 1:] = ((col0[:, None] + row_cs) & 0xFFFF).astype(np.uint16)
     hm = min_y + q.astype(np.float32) * scale
     return hm, grid_res
 
@@ -533,12 +547,366 @@ def run_local_alpine_fill(
     return added
 
 
+# Cycle 2 + Cycle 3 camera safety bubbles (wx, wz, min_clear_radius_m) so hillside/courtyard
+# garden fill never drops a stem directly in front of any calibrated reference camera.
+CAMERA_CLEAR_ZONES = (
+    (39.15, -218.68, 18.0),     # valere_majorie_clear
+    (-401.62, -75.56, 20.0),    # place_de_la_planta
+    (241.35, -512.00, 24.0),    # tourbillon_path
+    (-595.40, -1168.80, 28.0),  # valere_tourbillon_hills_clear
+    (-370.40, 414.94, 18.0),    # av_de_france
+    (-174.40, -345.31, 16.0),   # rue_du_grand_pont
+    (-245.18, -208.03, 14.0),   # cathedral_exterior
+    (104.40, -349.51, 20.0),    # rue_des_chateaux
+    (294.42, -486.57, 26.0),    # sion_oldtown_overview
+    (83.56, -218.03, 18.0),     # sion_oldtown_east_view
+    (-195.58, 295.37, 20.0),    # valere_basilica_approach
+    (-266.73, 94.87, 14.0),     # place_du_midi
+    (540.50, 377.76, 24.0),     # pont_rhone_dixence
+)
+
+
+def _in_camera_clear_zone(wx: float, wz: float) -> bool:
+    for cx, cz, rad in CAMERA_CLEAR_ZONES:
+        if (wx - cx) ** 2 + (wz - cz) ** 2 < rad * rad:
+            return True
+    return False
+
+
+def run_hillside_mansion_canopy_pass(
+    placed: list[dict],
+    bldg_records: list[dict],
+    hm: np.ndarray,
+    slope_grid: np.ndarray,
+    rock_grid: np.ndarray,
+    asphalt_grid: np.ndarray,
+    water_grid: np.ndarray,
+    is_blocked_xz,
+    target_total: int = 22200,
+) -> list[dict]:
+    """
+    Cycle 3 Daria Rule 4 — Dress bare Clavau / northern hillside mansions & villa slopes
+    (visible in valere_majorie_clear, sion_oldtown_east_view, valere_tourbillon_hills_clear,
+    and sion_oldtown_overview) with realistic 3-tone Valais garden/courtyard/slope clusters:
+      - ~35% dark evergreen conifers (PiceaAbies / PinusSylvestris)
+      - ~40% warm golden-ochre broadleaves (QuercusPubescens / PlatanusAcerifolia)
+      - ~25% bare silvery-grey winter crowns (BetulaPendula -> arch 6)
+    Strictly building-collision-free, off roads/water/sheer cliffs, and clear of all cameras.
+    Idempotent via spatial proximity deduplication.
+    """
+    cell_m = 8.0
+    grid_buckets: dict[tuple[int, int], list[tuple[float, float]]] = {}
+    for t in placed:
+        cx = int(math.floor(t["x"] / cell_m))
+        cz = int(math.floor(t["z"] / cell_m))
+        grid_buckets.setdefault((cx, cz), []).append((t["x"], t["z"]))
+
+    def too_close(wx: float, wz: float, min_dist: float) -> bool:
+        cx = int(math.floor(wx / cell_m))
+        cz = int(math.floor(wz / cell_m))
+        r_cells = int(math.ceil(min_dist / cell_m))
+        md2 = min_dist * min_dist
+        for dz in range(-r_cells, r_cells + 1):
+            for dx in range(-r_cells, r_cells + 1):
+                pts = grid_buckets.get((cx + dx, cz + dz))
+                if not pts:
+                    continue
+                for px, pz in pts:
+                    if (px - wx) ** 2 + (pz - wz) ** 2 < md2:
+                        return True
+        return False
+
+    def sample_safe_max(grid: np.ndarray, wx: float, wz: float) -> float:
+        gh, gw = grid.shape
+        fx = max(0.0, min(gw - 1.00001, (wx + HALF_EXTENT_M) / ARENA_SIZE_M * (gw - 1)))
+        fz = max(0.0, min(gh - 1.00001, (wz + HALF_EXTENT_M) / ARENA_SIZE_M * (gh - 1)))
+        nr = min(gh - 1, int(round(fz)))
+        nc = min(gw - 1, int(round(fx)))
+        return max(sample_bilinear(grid, wx, wz), float(grid[nr, nc]))
+
+    def pick_valais_garden_species(wx: float, wz: float, gy: float, u: float) -> tuple[int, float, float, int]:
+        u2 = deterministic_rng(wx * 1.37 + 19.3, wz * 0.89 - 41.7)
+        if u < 0.35:
+            # Dark evergreen conifer (spruce spire or Scots pine)
+            sp = SP_PICEA_ABIES if u2 < 0.58 else SP_PINUS_SYLVESTRIS
+            h = 10.5 + 8.0 * u2
+            rad = 0.24 + 0.14 * u2
+            var = 2 if (h >= 11.5 and u2 < 0.55) else (0 if (int(u2 * 1000) & 1) == 0 else 1)
+        elif u < 0.75:
+            # Warm golden-ochre broadleaf (downy oak or boulevard plane)
+            sp = SP_QUERCUS_PUBESCENS if u2 < 0.78 else SP_PLATANUS_ACERIFOLIA
+            h = 8.8 + 7.2 * u2
+            rad = 0.24 + 0.14 * u2
+            var = 2 if (sp == SP_QUERCUS_PUBESCENS and h >= 11.0 and u2 < 0.45) else (0 if (int(u2 * 1000) & 1) == 0 else 1)
+        else:
+            # Bare silvery-grey winter deciduous crown (BetulaPendula -> arch 6 in ClusterLodRenderer)
+            sp = SP_BETULA_PENDULA
+            h = 9.0 + 6.5 * u2
+            rad = 0.18 + 0.09 * u2
+            var = 0 if (int(u2 * 1000) & 1) == 0 else 1
+        if gy > 95.0 and sp == SP_PLATANUS_ACERIFOLIA:
+            sp = SP_QUERCUS_PUBESCENS
+        return sp, h, rad, var
+
+    def add_garden_tree(wx: float, wz: float, h: float, rad: float, sp: int, var: int, yaw: float) -> None:
+        tx = max(0, min(TILE_GRID - 1, int(math.floor((wx + HALF_EXTENT_M) / TILE_SIZE_M))))
+        tz = max(0, min(TILE_GRID - 1, int(math.floor((wz + HALF_EXTENT_M) / TILE_SIZE_M))))
+        y = sample_bilinear(hm, wx, wz)
+        placed.append({
+            "tx": tx, "tz": tz, "x": wx, "y": y, "z": wz,
+            "yaw": yaw, "height": h, "radius": rad,
+            "species": sp, "variant": var,
+        })
+        cx = int(math.floor(wx / cell_m))
+        cz = int(math.floor(wz / cell_m))
+        grid_buckets.setdefault((cx, cz), []).append((wx, wz))
+
+    cap = min(MAX_TREES - 120, target_total)
+    SLOPE_MAX_GARDEN = math.tan(math.radians(32.5))
+    SLOPE_MAX_SLOPE = math.tan(math.radians(30.5))
+
+    # Pass A: Courtyard & garden clusters tightly hugging Clavau / northern hillside mansions
+    garden_added = 0
+    hillside_bldgs: list[tuple[float, float, float, float, float]] = []
+    for b in bldg_records:
+        cx, _, cz = b["center"]
+        hx, _, hz = b["size"][0] * 0.5, b["size"][1] * 0.5, b["size"][2] * 0.5
+        if not (-1200.0 <= cx <= 550.0 and -1250.0 <= cz <= -210.0):
+            continue
+        gy = sample_bilinear(hm, cx, cz)
+        if gy < 20.0:
+            continue
+        # Exclude Valere / Tourbillon castle crag buildings themselves
+        if 20.0 <= cx <= 350.0 and -520.0 <= cz <= -140.0 and gy > 60.0:
+            continue
+        hillside_bldgs.append((cx, cz, hx, hz, gy))
+
+    # Deterministic order: prioritize the valere_majorie_clear & sion_oldtown_east_view hillside first
+    hillside_bldgs.sort(key=lambda it: (it[1], it[0]))
+    for cx, cz, hx, hz, gy in hillside_bldgs:
+        if len(placed) >= cap:
+            break
+        base_r = math.hypot(hx, hz)
+        base_ang = deterministic_rng(cx, cz) * math.tau
+        placed_for_bldg = 0
+        max_for_bldg = 3 if gy >= 32.0 else 2
+        for k in range(7):
+            if placed_for_bldg >= max_for_bldg or len(placed) >= cap:
+                break
+            ang = base_ang + k * (math.tau / 7.0) + (deterministic_rng(cx + k * 4.3, cz - k * 2.9) - 0.5) * 0.32
+            dist = base_r + 2.8 + 6.5 * deterministic_rng(cx - k * 3.1, cz + k * 5.7)
+            wx = cx + math.cos(ang) * dist
+            wz = cz + math.sin(ang) * dist
+            if abs(wx) >= HALF_EXTENT_M - 12.0 or abs(wz) >= HALF_EXTENT_M - 12.0:
+                continue
+            if _in_camera_clear_zone(wx, wz):
+                continue
+            if too_close(wx, wz, 5.0):
+                continue
+            if is_blocked_xz(wx, wz, pad=True, pad_m=1.6):
+                continue
+            if sample_safe_max(water_grid, wx, wz) >= 0.18:
+                continue
+            if sample_safe_max(asphalt_grid, wx, wz) >= 0.62:
+                continue
+            if sample_safe_max(rock_grid, wx, wz) >= 0.38:
+                continue
+            if sample_safe_max(slope_grid, wx, wz) > SLOPE_MAX_GARDEN:
+                continue
+            tgy = sample_bilinear(hm, wx, wz)
+            u = deterministic_rng(wx + 2594150.0, 1120050.0 - wz)
+            sp, h, rad, var = pick_valais_garden_species(wx, wz, tgy, u)
+            add_garden_tree(wx, wz, h, rad, sp, var, u * math.tau)
+            garden_added += 1
+            placed_for_bldg += 1
+
+    # Pass B: Fill bare sandy slope-lawn pockets between hillside villas (Z in [-1150, -280], X in [-1050, 450])
+    slope_added = 0
+    step_m = 10.5
+    row_idx = 0
+    wz = -1140.0
+    while wz <= -280.0 and len(placed) < cap:
+        x_off = (step_m * 0.5) if (row_idx & 1) else 0.0
+        wx = -1040.0 + x_off
+        while wx <= 440.0 and len(placed) < cap:
+            u = deterministic_rng(wx + 2594150.0, 1120050.0 - wz)
+            jx = wx + (u - 0.5) * 4.2
+            jz = wz + (deterministic_rng(wx + 17.3, wz - 23.1) - 0.5) * 4.2
+            gy = sample_bilinear(hm, jx, jz)
+            # Stay strictly on residential/villa hillside belt (exclude Valere/Tourbillon castle rock crags)
+            in_vt_crag = (20.0 <= jx <= 350.0) and (-520.0 <= jz <= -140.0) and (gy > 60.0)
+            if (26.0 <= gy <= 190.0) and not in_vt_crag and not _in_camera_clear_zone(jx, jz):
+                # Organic clumping wave so slopes have natural glades & garden groves rather than uniform grids
+                clump = 0.5 + 0.5 * math.sin(jx * 0.031 + jz * 0.023) * math.cos(jx * 0.019 - jz * 0.029)
+                if clump >= 0.34 and not too_close(jx, jz, 6.8):
+                    if not is_blocked_xz(jx, jz, pad=True, pad_m=2.0):
+                        if (sample_safe_max(water_grid, jx, jz) < 0.18
+                                and sample_safe_max(asphalt_grid, jx, jz) < 0.62
+                                and sample_safe_max(rock_grid, jx, jz) < 0.36
+                                and sample_safe_max(slope_grid, jx, jz) <= SLOPE_MAX_SLOPE):
+                            sp, h, rad, var = pick_valais_garden_species(jx, jz, gy, u)
+                            add_garden_tree(jx, jz, h, rad, sp, var, u * math.tau)
+                            slope_added += 1
+            wx += step_m
+        wz += step_m * 0.866
+        row_idx += 1
+
+    print(
+        f"  [HillsideMansionCanopy] Added {garden_added:,d} mansion garden/courtyard trees + "
+        f"{slope_added:,d} slope-lawn pocket trees (total={len(placed):,d}/{cap:,d})"
+    )
+    return placed
+
+
+def apply_sion_lookdev_tree_curation(
+    placed: list[dict],
+    hm: np.ndarray,
+    is_blocked_xz,
+) -> list[dict]:
+    """
+    Cycle 2 + Cycle 3 photo-registered lookdev curation (LDV-L1..LDV-L4, C3-F2B):
+      - LDV-L1 (valere_majorie_clear): convert the 3 foreground Valere-slope conifers
+        to golden-autumn QuercusPubescens broadleaves matching refs/valere_majorie.jpg.
+      - LDV-L2 (tourbillon_path): prune the vista-blocking upper-ridge spruce stems
+        obstructing the open Tourbillon path sightline to Sion & Mont d'Orge.
+      - LDV-L3 / LDV-L4 / C3-F2B: place authentic photo-registered landmark framing trees
+        strictly outside building footprints:
+          * Palais du Gouvernement (place_de_la_planta): 12 dense overlapping dark purple-burgundy
+            ornamental plums + 2 tall prominent Italian cypresses flanking the central balcony +
+            lush left/right green broadleaf framing groves.
+          * Avenue de France: 6 golden-autumn boulevard plane trees + 1 left Italian cypress.
+          * Cathedral Notre-Dame de Sion: 1 upright dark-green Italian cypress beside the
+            nave/transept buttress + 1 blooming pink Valais rose bush + 1 far-left broadleaf crown.
+          * Pont Rhone Dixence (Cycle 3): riparian willow/poplar treelines on both embankments +
+            iconic tall Lombardy poplar on the right bank matching refs/pont_rhone_dixence.jpg.
+          * Place du Midi (Cycle 3): far-left urban broadleaf framing tree + left Manor courtyard tree.
+          * Rue des Chateaux (Cycle 3): upper-right hillside cypresses & broadleaf peeking over roofline.
+    """
+    # 1. LDV-L2: Prune Tourbillon path upper-ridge sightline-blocking stems
+    #    (camera at (241.35, 157.70, -512.0) looking WSW toward Sion & Mont d'Orge)
+    pruned_tourbillon = 0
+    converted_valere = 0
+    kept: list[dict] = []
+    for t in placed:
+        wx, wy, wz = t["x"], t["y"], t["z"]
+        # Narrow upper-ridge sightline corridor directly in front of Tourbillon path camera
+        if (185.0 <= wx <= 230.0) and (-520.0 <= wz <= -476.0) and (wy >= 140.0):
+            pruned_tourbillon += 1
+            continue
+        # LDV-L1: Convert the 3 foreground conifers in valere_majorie_clear into golden-autumn broadleaves
+        if ((abs(wx - 32.06) < 2.0 and abs(wz - (-216.02)) < 2.0)
+                or (abs(wx - 21.86) < 2.0 and abs(wz - (-226.80)) < 2.0)
+                or (abs(wx - 7.41) < 2.0 and abs(wz - (-216.62)) < 2.0)):
+            t = dict(t)
+            t["species"] = SP_QUERCUS_PUBESCENS
+            t["variant"] = 0
+            if abs(wx - 21.86) < 2.0 and abs(wz - (-226.80)) < 2.0:
+                t["height"] = 21.8
+            converted_valere += 1
+        # Idempotent cleanup of prior curated Palais balustrade terrace trees before Cycle 3 re-placement
+        if (-360.5 <= wx <= -340.5) and (-151.0 <= wz <= -119.5):
+            continue
+        kept.append(t)
+
+    # 2. LDV-L3, LDV-L4 & Cycle 3: Curated photo-registered landmark framing trees (idempotent by proximity)
+    #    Tuple: (wx, wz, height_m, radius_m, species, variant, yaw_rad)
+    CURATED_LANDMARK_TREES = [
+        # --- Place de la Planta (Palais du Gouvernement balustrade & framing, Cycle 3 fuller silhouettes) ---
+        # 13 organically varied dark purple-burgundy ornamental plums (Prunus cerasifera 'Nigra')
+        # varied heights (7.8..12.2m), crown fullness, and yaw rotations strictly inside [-360.5,-340.5]x[-151.0,-119.5]
+        (-356.2, -145.4,  8.6, 0.26, SP_QUERCUS_PUBESCENS, 0, 0.42),
+        (-354.9, -142.8, 11.4, 0.35, SP_QUERCUS_PUBESCENS, 1, 1.87),
+        (-353.6, -140.2,  9.3, 0.28, SP_QUERCUS_PUBESCENS, 0, 3.15),
+        (-352.3, -137.8, 12.1, 0.36, SP_QUERCUS_PUBESCENS, 1, 4.62),
+        (-351.2, -135.4, 10.2, 0.31, SP_QUERCUS_PUBESCENS, 0, 5.74),
+        (-350.0, -132.8, 11.9, 0.35, SP_QUERCUS_PUBESCENS, 1, 1.12),
+        (-348.8, -130.2,  9.4, 0.29, SP_QUERCUS_PUBESCENS, 0, 2.58),
+        (-347.8, -127.6, 11.2, 0.34, SP_QUERCUS_PUBESCENS, 1, 4.05),
+        (-347.6, -125.0,  8.4, 0.25, SP_QUERCUS_PUBESCENS, 0, 5.31),
+        (-346.4, -123.2, 10.7, 0.33, SP_QUERCUS_PUBESCENS, 1, 0.78),
+        (-344.6, -121.6,  8.2, 0.26, SP_QUERCUS_PUBESCENS, 0, 2.24),
+        # Second inner-front stagger plums with lower varied crowns to close balustrade gaps organically
+        (-352.6, -141.6,  7.8, 0.24, SP_QUERCUS_PUBESCENS, 1, 3.71),
+        (-349.0, -131.6,  8.9, 0.28, SP_QUERCUS_PUBESCENS, 0, 5.09),
+        # Twin tall prominent Italian cypresses flanking the central pediment/balcony (routed to arch 8)
+        (-349.6, -137.4, 14.8, 0.23, SP_PICEA_ABIES, 0, 0.8),
+        (-348.2, -134.4, 15.2, 0.23, SP_PICEA_ABIES, 1, 2.3),
+        # Far-left and far-right lush green broadleaf framing groves (matching refs/place_de_la_planta.jpg)
+        (-364.0, -162.0, 14.8, 0.40, SP_QUERCUS_PUBESCENS, 0, 1.2),
+        (-361.2, -156.5, 13.2, 0.36, SP_QUERCUS_PUBESCENS, 1, 2.8),
+        (-334.0, -102.0, 11.4, 0.32, SP_QUERCUS_PUBESCENS, 1, 3.9),
+        (-337.2, -108.5, 10.6, 0.30, SP_QUERCUS_PUBESCENS, 0, 5.2),
+        # --- Avenue de France (golden-autumn boulevard plane row + left Italian cypress) ---
+        # Left tall upright Italian cypress behind roundabout & clear of traffic light (routed to arch 8)
+        (-455.0,  417.5, 11.0, 0.21, SP_PICEA_ABIES, 0, 1.1),
+        # 6 golden-autumn boulevard plane trees (routed to arch 10)
+        (-426.0,  402.0, 10.8, 0.30, SP_PLATANUS_ACERIFOLIA, 0, 0.5),
+        (-440.0,  403.0, 11.4, 0.32, SP_PLATANUS_ACERIFOLIA, 1, 1.9),
+        (-453.0,  399.5, 11.8, 0.34, SP_PLATANUS_ACERIFOLIA, 0, 3.2),
+        (-467.0,  395.5, 12.2, 0.34, SP_PLATANUS_ACERIFOLIA, 1, 4.4),
+        (-482.0,  391.0, 11.8, 0.32, SP_PLATANUS_ACERIFOLIA, 0, 5.6),
+        (-497.0,  387.5, 11.2, 0.30, SP_PLATANUS_ACERIFOLIA, 1, 0.9),
+        # --- Cathedral Notre-Dame de Sion (iconic buttress cypress + pink rose bush + left broadleaf, LDV-L4A) ---
+        # Tall lush dark-green Italian cypress beside nave/transept buttress (routed to arch 8, low skirt)
+        (-258.5, -220.5, 11.2, 0.22, SP_PICEA_ABIES, 0, 2.1),
+        # Blooming pink Valais rose bush beside the left crucifix shrine (routed to compact shrub arch 4, scaled to ~1.35m in ClusterLodRenderer)
+        (-268.5, -217.2,  4.2, 0.14, SP_QUERCUS_PUBESCENS, 0, 1.4),
+        # Far-left overhanging summer-green broadleaf crown next to bell tower
+        (-277.0, -209.0, 14.8, 0.38, SP_QUERCUS_PUBESCENS, 0, 4.2),
+        # --- Pont Rhone Dixence (Cycle 3: riparian willow/poplar banks + iconic right-bank Lombardy poplar) ---
+        # Right bank lush riparian willow/alder/poplar treeline (matching refs/pont_rhone_dixence.jpg)
+        ( 494.5,  398.6,  9.4, 0.24, SP_POPULUS_NIGRA, 0, 0.7),
+        ( 477.3,  423.3, 10.6, 0.27, SP_POPULUS_NIGRA, 1, 2.1),
+        ( 460.2,  448.0, 11.2, 0.29, SP_POPULUS_NIGRA, 0, 3.5),
+        ( 441.4,  471.5, 12.4, 0.31, SP_POPULUS_NIGRA, 1, 4.8),
+        # Iconic tall right-bank Lombardy poplar rising above industrial roof
+        ( 421.2,  493.7, 22.8, 0.44, SP_POPULUS_NIGRA, 0, 1.4),
+        ( 402.0,  516.8, 11.8, 0.29, SP_POPULUS_NIGRA, 1, 2.9),
+        ( 385.3,  541.8, 10.4, 0.26, SP_POPULUS_NIGRA, 0, 5.1),
+        # Left bank riparian willow/poplar reinforcement toward Pont de Chandoline
+        ( 516.4,  454.5, 12.5, 0.32, SP_POPULUS_NIGRA, 1, 1.6),
+        ( 499.2,  479.2, 13.8, 0.34, SP_POPULUS_NIGRA, 0, 3.2),
+        ( 464.9,  528.6, 14.2, 0.35, SP_POPULUS_NIGRA, 1, 4.6),
+        ( 430.6,  578.0, 12.0, 0.30, SP_POPULUS_NIGRA, 0, 0.4),
+        # --- Rue des Chateaux (Cycle 3: upper-right hillside cypress & broadleaf peeking over stone roof) ---
+        (  90.0, -364.0, 12.4, 0.23, SP_PICEA_ABIES,         0, 0.9),
+        (  85.0, -364.0, 13.8, 0.24, SP_PICEA_ABIES,         1, 2.4),
+        (  78.0, -365.0, 10.8, 0.28, SP_QUERCUS_PUBESCENS,   0, 4.1),
+    ]
+
+    added_curated = 0
+    for wx, wz, h, rad, sp, var, yaw in CURATED_LANDMARK_TREES:
+        if is_blocked_xz(wx, wz, pad=False, pad_m=0.0):
+            print(f"  [Curate] WARNING: skipped blocked landmark tree at ({wx:.1f}, {wz:.1f})")
+            continue
+        # Idempotent: replace any existing tree within 1.5m of this exact curated spot
+        kept = [t for t in kept if (t["x"] - wx) ** 2 + (t["z"] - wz) ** 2 >= 2.25]
+        tx = max(0, min(TILE_GRID - 1, int(math.floor((wx + HALF_EXTENT_M) / TILE_SIZE_M))))
+        tz = max(0, min(TILE_GRID - 1, int(math.floor((wz + HALF_EXTENT_M) / TILE_SIZE_M))))
+        y = sample_bilinear(hm, wx, wz)
+        kept.append({
+            "tx": tx, "tz": tz, "x": wx, "y": y, "z": wz,
+            "yaw": yaw, "height": h, "radius": rad,
+            "species": sp, "variant": var,
+        })
+        added_curated += 1
+
+    print(
+        f"  [LookdevCurate] Pruned {pruned_tourbillon} Tourbillon sightline stems, "
+        f"converted {converted_valere} Valere foreground conifers->broadleaf, "
+        f"placed {added_curated} LDV-L3 landmark framing trees (total={len(kept):,d})"
+    )
+    return kept
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--cache-dir", type=Path, default=Path.home() / "nibu-ci" / "sion-cache")
     parser.add_argument("--sion-dir", type=Path, default=Path(__file__).resolve().parents[3] / "assets" / "maps" / "sion")
     parser.add_argument("--local-alpine-fill", action="store_true",
                         help="Preserve existing trees_sion.bin and run fast offline alpine hillside fill (0 network downloads)")
+    parser.add_argument("--curate-only", action="store_true",
+                        help="Apply deterministic Cycle 2 lookdev pruning & landmark framing curation to existing trees_sion.bin")
     parser.add_argument("--target-trees", type=int, default=19500)
     args = parser.parse_args()
 
@@ -559,27 +927,85 @@ def main() -> None:
     grad_z, grad_x = np.gradient(hm, 0.5)
     slope_grid = np.hypot(grad_x, grad_z).astype(np.float32)
 
-    mask_rgba = imagecodecs.png_decode((sion_dir / "terrain_surface_mask.png").read_bytes()).astype(np.float32) / 255.0
+    if imagecodecs is not None:
+        mask_rgba = imagecodecs.png_decode((sion_dir / "terrain_surface_mask.png").read_bytes()).astype(np.float32) / 255.0
+    else:
+        mask_rgba = np.asarray(Image.open(sion_dir / "terrain_surface_mask.png").convert("RGBA"), dtype=np.float32) / 255.0
     rock_grid = mask_rgba[..., 0]
     asphalt_grid = mask_rgba[..., 2]
     water_grid = mask_rgba[..., 3]
 
     bldg_data = json.loads((sion_dir / "buildings_manifest.json").read_text(encoding="utf-8"))
-    bldg_boxes = []
-    for b in bldg_data["buildings"]:
-        cx, _, cz = b["center"]
-        hx, _, hz = b["size"][0] * 0.5, b["size"][1] * 0.5, b["size"][2] * 0.5
-        bldg_boxes.append(shp_box(cx - hx, cz - hz, cx + hx, cz + hz))
-    bldg_tree = STRtree(bldg_boxes)
+    if STRtree is not None:
+        bldg_boxes = []
+        for b in bldg_data["buildings"]:
+            cx, _, cz = b["center"]
+            hx, _, hz = b["size"][0] * 0.5, b["size"][1] * 0.5, b["size"][2] * 0.5
+            bldg_boxes.append(shp_box(cx - hx, cz - hz, cx + hx, cz + hz))
+        bldg_tree = STRtree(bldg_boxes)
 
-    def is_blocked_xz(wx: float, wz: float, pad: bool = True, pad_m: float = 1.2) -> bool:
-        if abs(wx) >= HALF_EXTENT_M - 3.0 or abs(wz) >= HALF_EXTENT_M - 3.0:
-            return True
-        if sample_bilinear(water_grid, wx, wz) >= 0.40:
-            return True
-        query_geom = shp_box(wx - pad_m, wz - pad_m, wx + pad_m, wz + pad_m) if pad else Point(wx, wz)
-        hits = bldg_tree.query(query_geom, predicate="intersects")
-        return len(hits) > 0
+        def is_blocked_xz(wx: float, wz: float, pad: bool = True, pad_m: float = 1.2) -> bool:
+            if abs(wx) >= HALF_EXTENT_M - 3.0 or abs(wz) >= HALF_EXTENT_M - 3.0:
+                return True
+            if sample_bilinear(water_grid, wx, wz) >= 0.40:
+                return True
+            query_geom = shp_box(wx - pad_m, wz - pad_m, wx + pad_m, wz + pad_m) if pad else Point(wx, wz)
+            hits = bldg_tree.query(query_geom, predicate="intersects")
+            return len(hits) > 0
+    else:
+        bldg_arr = np.array(
+            [[b["center"][0] - b["size"][0] * 0.5, b["center"][2] - b["size"][2] * 0.5,
+              b["center"][0] + b["size"][0] * 0.5, b["center"][2] + b["size"][2] * 0.5]
+             for b in bldg_data["buildings"]],
+            dtype=np.float32,
+        )
+
+        def is_blocked_xz(wx: float, wz: float, pad: bool = True, pad_m: float = 1.2) -> bool:
+            if abs(wx) >= HALF_EXTENT_M - 3.0 or abs(wz) >= HALF_EXTENT_M - 3.0:
+                return True
+            if sample_bilinear(water_grid, wx, wz) >= 0.40:
+                return True
+            pm = pad_m if pad else 0.0
+            return bool(np.any(
+                (bldg_arr[:, 0] <= wx + pm) & (bldg_arr[:, 2] >= wx - pm) &
+                (bldg_arr[:, 1] <= wz + pm) & (bldg_arr[:, 3] >= wz - pm)
+            ))
+
+    if args.curate_only:
+        out_path = sion_dir / "trees_sion.bin"
+        base_trees = load_existing_trees_bin(out_path)
+        print(f"[TreeBaker] --curate-only: loaded {len(base_trees):,d} base trees from {out_path.name}")
+        placed = run_hillside_mansion_canopy_pass(
+            base_trees, bldg_data["buildings"], hm, slope_grid, rock_grid, asphalt_grid, water_grid,
+            is_blocked_xz, target_total=min(MAX_TREES - 120, max(args.target_trees, 22200)),
+        )
+        placed = apply_sion_lookdev_tree_curation(placed, hm, is_blocked_xz)
+        placed.sort(key=lambda t: (
+            t["tx"], t["tz"],
+            morton2d(
+                max(0, min(65535, int((t["x"] + HALF_EXTENT_M) / ARENA_SIZE_M * 65535))),
+                max(0, min(65535, int((t["z"] + HALF_EXTENT_M) / ARENA_SIZE_M * 65535))),
+            ),
+            t["x"], t["z"],
+        ))
+        assert len(placed) <= MAX_TREES, f"Exceeded {MAX_TREES}: {len(placed)}"
+        assert all(0 <= t["species"] <= 9 for t in placed), "Invalid species ID"
+        header = struct.pack("<4sIII", b"RDTR", 1, len(placed), 0)
+        chunks = [header]
+        sp_counts = [0] * 10
+        for tree_id, t in enumerate(placed):
+            sp_counts[t["species"]] += 1
+            chunks.append(struct.pack(
+                "<HBBffffffBB",
+                tree_id, t["tx"], t["tz"], t["x"], t["y"], t["z"],
+                t["yaw"], t["height"], t["radius"], t["species"], t["variant"],
+            ))
+        out_bytes = b"".join(chunks)
+        out_path.write_bytes(out_bytes)
+        print(f"[TreeBaker] Wrote {out_path} ({len(out_bytes):,} bytes, {len(placed):,d} trees)")
+        for sid, cnt in enumerate(sp_counts):
+            print(f"  Species {sid} ({SPECIES_NAMES[sid]}): {cnt}")
+        return
 
     if args.local_alpine_fill:
         out_path = sion_dir / "trees_sion.bin"
@@ -667,6 +1093,11 @@ def main() -> None:
             is_blocked_xz, placed, too_close_local, add_tree_local, sample_safe_max_local,
             target_trees=args.target_trees,
         )
+        placed = run_hillside_mansion_canopy_pass(
+            placed, bldg_data["buildings"], hm, slope_grid, rock_grid, asphalt_grid, water_grid,
+            is_blocked_xz, target_total=min(MAX_TREES - 120, max(args.target_trees, 22200)),
+        )
+        placed = apply_sion_lookdev_tree_curation(placed, hm, is_blocked_xz)
 
         placed.sort(key=lambda t: (
             t["tx"], t["tz"],
@@ -1069,6 +1500,11 @@ def main() -> None:
                 copse_count += 1
 
     print(f"  Placed {forest_count} forest/slope/park/embankment trees ({copse_count} variant=2 copses, total={len(placed)})")
+    placed = run_hillside_mansion_canopy_pass(
+        placed, bldg_data["buildings"], hm, slope_grid, rock_grid, asphalt_grid, water_grid,
+        is_blocked_xz, target_total=min(MAX_TREES - 120, max(args.target_trees, 22200)),
+    )
+    placed = apply_sion_lookdev_tree_curation(placed, hm, is_blocked_xz)
 
     # Sort deterministically by (Tx, Tz, MortonIdx)
     placed.sort(key=lambda t: (

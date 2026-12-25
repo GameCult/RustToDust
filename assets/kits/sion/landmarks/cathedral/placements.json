@@ -19,8 +19,8 @@
     "sion_1247"
   ],
   "replaces_notes": "Suppress blank swisstopo Civic monolith bid=1217 (Cathedrale Notre-Dame de Sion / Notre-Dame du Glarier). Do NOT suppress bid=1135 (Eglise Saint-Theodule) or bid=1717 (north annex).",
-  "total_bytes": 3090868,
-  "total_tris": 25344,
+  "total_bytes": 3981980,
+  "total_tris": 28123,
   "placements": [
     {
       "kit": "landmarks/cathedral",

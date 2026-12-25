@@ -879,26 +879,38 @@ public sealed class ClusterPageCache
             ReadOnlySpan<uint> pageUsedMask = words.Slice(0, stream.PageBitsetWordCount);
             ReadOnlySpan<uint> groupReqMask = words.Slice(stream.PageBitsetWordCount, stream.GroupBitsetWordCount);
 
-            // 1. Touch LRU timestamps for every page drawn/queued in Phase 1
+            // 1. Touch LRU timestamps for every page drawn/queued in Phase 1 AND its required DAG
+            //    ancestor/sibling prefix pages so active LOD 0 subtrees never self-evict their own
+            //    parent groups after EvictionGraceFrames.
             int pageCount = stream.PageToSlot.Length;
-            for (int w = 0; w < pageUsedMask.Length; w++)
+            uint[] expandedUsed = System.Buffers.ArrayPool<uint>.Shared.Rent(stream.PageBitsetWordCount);
+            try
             {
-                uint bits = pageUsedMask[w];
-                while (bits != 0u)
+                Span<uint> expandedSpan = expandedUsed.AsSpan(0, stream.PageBitsetWordCount);
+                stream.Asset.ExpandUsedPagesWithAncestors(pageUsedMask, expandedSpan);
+                for (int w = 0; w < expandedSpan.Length; w++)
                 {
-                    int bit = BitOperations.TrailingZeroCount(bits);
-                    bits &= bits - 1u;
-                    int pid = (w << 5) | bit;
-                    if (pid >= pageCount)
+                    uint bits = expandedSpan[w];
+                    while (bits != 0u)
                     {
-                        break;
-                    }
-                    uint slot = stream.PageToSlot[pid];
-                    if (slot != NonResidentSlot)
-                    {
-                        _slots[slot].LastUsedFrame = _frameIndex;
+                        int bit = BitOperations.TrailingZeroCount(bits);
+                        bits &= bits - 1u;
+                        int pid = (w << 5) | bit;
+                        if (pid >= pageCount)
+                        {
+                            break;
+                        }
+                        uint slot = stream.PageToSlot[pid];
+                        if (slot != NonResidentSlot)
+                        {
+                            _slots[slot].LastUsedFrame = _frameIndex;
+                        }
                     }
                 }
+            }
+            finally
+            {
+                System.Buffers.ArrayPool<uint>.Shared.Return(expandedUsed, clearArray: false);
             }
 
             // 2. Enqueue missing pages for requested DAG refinement groups

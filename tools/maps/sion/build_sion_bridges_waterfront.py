@@ -671,72 +671,83 @@ def _build_in_blender(out_dir: pathlib.Path, preview_dir: pathlib.Path | None) -
         return obj
 
     # -----------------------------------------------------------------------
-    # 1) Swiss steel-arch pedestrian bridge parapet & guardrail bay (8.0 m)
+    # 1) Swiss steel-arch bridge parapet & low Valais stone floodwall bay (8.0 m)
     # -----------------------------------------------------------------------
     def build_parapet_bay_8m(mats: dict[str, bpy.types.Material]) -> bpy.types.Object:
         bm = bmesh.new()
         uv = bm.loops.layers.uv.new("UVMap")
-        ml = [mats["concrete"], mats["galv"], mats["anthracite"], mats["iron"]]
-        M_CONC, M_GALV, M_ANT, M_IRON = 0, 1, 2, 3
+        ml = [mats["concrete"], mats["galv"], mats["anthracite"], mats["iron"], mats["limestone"], mats["gneiss"]]
+        M_CONC, M_GALV, M_ANT, M_IRON, M_LIME, M_GNEISS = 0, 1, 2, 3, 4, 5
 
-        # Concrete kerb base skirted deeply to -1.50 m so nothing floats on levees!
-        add_box(bm, uv, (8.02, 1.50, 0.50), (0.0, -0.75, 0.0), M_CONC, uv_scale=0.35)
-        add_box(bm, uv, (8.04, 0.24, 0.54), (0.0, 0.12, 0.0), M_CONC, bevel=0.02, uv_scale=0.38)
-        # Water-side (+Z) drip coping nose
-        add_box(bm, uv, (8.04, 0.07, 0.60), (0.0, 0.255, 0.02), M_CONC, bevel=0.012, uv_scale=0.40)
-        # Drainage scupper notches suggested by dark recessed steel channels
-        for sx in (-2.0, 2.0):
-            add_box(bm, uv, (0.36, 0.06, 0.56), (sx, 0.05, 0.0), M_IRON)
+        # Deep buried dark Valais gneiss floodwall foundation skirt (-1.50 m to +0.02 m)
+        add_box(bm, uv, (8.02, 1.52, 0.56), (0.0, -0.74, 0.0), M_GNEISS, uv_scale=0.42)
+        # Low dressed Valais limestone floodwall plinth (y = 0.02..0.38 m)
+        add_box(bm, uv, (8.02, 0.36, 0.52), (0.0, 0.20, 0.0), M_LIME, bevel=0.018, uv_scale=0.45)
+        # Bevelled concrete/limestone floodwall coping slabs with expansion joint reveals (y = 0.38..0.48 m)
+        for cx in (-2.66, 0.0, 2.66):
+            add_box(bm, uv, (2.60, 0.10, 0.62), (cx, 0.43, 0.01), M_CONC, bevel=0.014, uv_scale=0.40)
+        # End dressed stone floodwall pilasters framing each 8 m bay
+        for ex in (-3.92, 3.92):
+            add_box(bm, uv, (0.24, 0.46, 0.60), (ex, 0.23, 0.0), M_GNEISS, bevel=0.015, uv_scale=0.50)
+        # Drainage scupper notches with dark recessed steel grates
+        for sx in (-2.0, 0.0, 2.0):
+            add_box(bm, uv, (0.38, 0.07, 0.56), (sx, 0.10, 0.0), M_IRON)
 
-        # Arch height profile: rises gracefully from 1.12m at ends to 1.32m at mid-span!
+        # Arch height profile: rises gracefully from 1.24 m at ends to 1.44 m at mid-span
         def arch_y(x: float) -> float:
             t = x / 4.0
-            return 1.12 + 0.20 * (1.0 - t * t)
+            return 1.24 + 0.20 * (1.0 - t * t)
 
         # 5 galvanized steel H-profile stanchions with bolted baseplates
         post_xs = [-3.85, -1.925, 0.0, 1.925, 3.85]
         for px in post_xs:
             top_y = arch_y(px)
-            post_h = top_y - 0.29
-            mid_y = 0.29 + post_h * 0.5
-            # Bolted base plate + 4 anchor bolts
-            add_box(bm, uv, (0.24, 0.024, 0.24), (px, 0.302, 0.0), M_GALV, bevel=0.004)
+            post_h = top_y - 0.48
+            mid_y = 0.48 + post_h * 0.5
+            # Bolted base plate + 4 anchor bolts on coping top (y = 0.48)
+            add_box(bm, uv, (0.24, 0.026, 0.24), (px, 0.493, 0.0), M_GALV, bevel=0.004)
             for bx in (-0.085, 0.085):
                 for bz in (-0.085, 0.085):
-                    add_cyl(bm, uv, 0.014, 0.014, 0.032, (px + bx, 0.324, bz), M_IRON, segs=6, smooth=False)
+                    add_cyl(bm, uv, 0.014, 0.014, 0.032, (px + bx, 0.515, bz), M_IRON, segs=6, smooth=False)
             # H-section web & front/back flanges
-            add_box(bm, uv, (0.032, post_h, 0.11), (px, mid_y, 0.0), M_GALV)
+            add_box(bm, uv, (0.034, post_h, 0.11), (px, mid_y, 0.0), M_GALV)
             add_box(bm, uv, (0.11, post_h, 0.022), (px, mid_y, 0.06), M_GALV)
             add_box(bm, uv, (0.11, post_h, 0.022), (px, mid_y, -0.06), M_GALV)
             # Gusset stiffening plates at base
-            add_box(bm, uv, (0.018, 0.14, 0.18), (px, 0.38, 0.0), M_ANT)
+            add_box(bm, uv, (0.020, 0.16, 0.18), (px, 0.58, 0.0), M_ANT)
             # Saddle bracket cradling curved top rail
-            add_box(bm, uv, (0.10, 0.07, 0.12), (px, top_y - 0.01, 0.0), M_ANT, bevel=0.008)
+            add_box(bm, uv, (0.11, 0.075, 0.12), (px, top_y - 0.01, 0.0), M_ANT, bevel=0.008)
 
         # Sweeping steel-arch curved tubular top rail (anthracite)
         arch_pts = [(x, arch_y(x) + 0.04, 0.0) for x in [(-4.0 + i * 0.5) for i in range(17)]]
-        add_tube(bm, uv, arch_pts, 0.044, M_ANT, segs=10)
+        add_tube(bm, uv, arch_pts, 0.048, M_ANT, segs=10)
         # Parallel brushed-galvanized inner pedestrian handrail on -Z side
-        hand_pts = [(x, arch_y(x) - 0.09, -0.10) for x in [(-4.0 + i * 0.5) for i in range(17)]]
-        add_tube(bm, uv, hand_pts, 0.026, M_GALV, segs=8)
+        hand_pts = [(x, arch_y(x) - 0.10, -0.11) for x in [(-4.0 + i * 0.5) for i in range(17)]]
+        add_tube(bm, uv, hand_pts, 0.028, M_GALV, segs=8)
         for px in post_xs:
-            ty = arch_y(px) - 0.09
-            add_box(bm, uv, (0.028, 0.028, 0.11), (px, ty, -0.05), M_ANT)
+            ty = arch_y(px) - 0.10
+            add_box(bm, uv, (0.028, 0.028, 0.12), (px, ty, -0.055), M_ANT)
 
         # 5 horizontal stainless tension cables + end turnbuckles
-        for cy in (0.43, 0.57, 0.71, 0.85, 0.99):
-            add_tube(bm, uv, [(-3.98, cy, 0.0), (3.98, cy, 0.0)], 0.011, M_GALV, segs=6)
+        for cy in (0.60, 0.73, 0.86, 0.99, 1.12):
+            add_tube(bm, uv, [(-3.98, cy, 0.0), (3.98, cy, 0.0)], 0.012, M_GALV, segs=6)
             for ex in (-3.92, 3.92):
                 add_cyl(bm, uv, 0.020, 0.020, 0.11, (ex, cy, 0.0), M_IRON, segs=6, rot_deg=(0, 0, 90), smooth=False)
 
+        # Secondary vertical intermediate galvanized pickets between stanchions (classic Swiss river rail)
+        for ix in (-2.89, -0.96, 0.96, 2.89):
+            iy_top = arch_y(ix) - 0.02
+            ih = iy_top - 0.50
+            add_cyl(bm, uv, 0.016, 0.016, ih, (ix, 0.50 + ih * 0.5, 0.0), M_GALV, segs=6, smooth=False)
+
         # Shallow steel arch belly rib connecting stanchions underneath top rail
-        rib_pts = [(x, 0.36 + 0.54 * (1.0 - (x / 4.0) ** 2), 0.0) for x in [(-3.85 + i * 0.55) for i in range(15)]]
-        add_tube(bm, uv, rib_pts, 0.028, M_ANT, segs=8)
+        rib_pts = [(x, 0.54 + 0.52 * (1.0 - (x / 4.0) ** 2), 0.0) for x in [(-3.85 + i * 0.55) for i in range(15)]]
+        add_tube(bm, uv, rib_pts, 0.030, M_ANT, segs=8)
 
         return finish_mesh("bridge_parapet_bay_8m", bm, ml)
 
     # -----------------------------------------------------------------------
-    # 2) Historic dressed-limestone bridge abutment & corner pylon
+    # 2) Historic dressed-limestone bridge abutment & corner pylon with heritage lantern
     # -----------------------------------------------------------------------
     def build_abutment_pylon(mats: dict[str, bpy.types.Material]) -> bpy.types.Object:
         bm = bmesh.new()
@@ -747,76 +758,83 @@ def _build_in_blender(out_dir: pathlib.Path, preview_dir: pathlib.Path | None) -
         ]
         M_LIME, M_GNEISS, M_IRON, M_BRZ, M_GLOW, M_PLAQ = 0, 1, 2, 3, 4, 5
 
-        # Deep buried gneiss foundation skirt (-1.20 m to +0.28 m)
-        add_box(bm, uv, (1.68, 1.48, 1.48), (0.0, -0.46, 0.0), M_GNEISS, bevel=0.02, uv_scale=0.55)
-        # Chamfered plinth transition
-        add_box(bm, uv, (1.58, 0.16, 1.38), (0.0, 0.36, 0.0), M_GNEISS, bevel=0.025, uv_scale=0.55)
+        # Deep buried gneiss foundation skirt (-1.40 m to +0.30 m)
+        add_box(bm, uv, (1.82, 1.70, 1.62), (0.0, -0.55, 0.0), M_GNEISS, bevel=0.025, uv_scale=0.52)
+        # Battered stepped gneiss plinth courses
+        add_box(bm, uv, (1.68, 0.20, 1.48), (0.0, 0.40, 0.0), M_GNEISS, bevel=0.025, uv_scale=0.52)
+        add_box(bm, uv, (1.56, 0.14, 1.36), (0.0, 0.57, 0.0), M_LIME, bevel=0.022, uv_scale=0.54)
 
         # Main dressed Valais limestone ashlar shaft
-        add_box(bm, uv, (1.36, 1.56, 1.18), (0.0, 1.22, 0.0), M_LIME, bevel=0.022, uv_scale=0.52)
-        # Corner pilasters / quoins protruding subtly
-        for qx in (-0.64, 0.64):
-            for qz in (-0.55, 0.55):
-                add_box(bm, uv, (0.16, 1.52, 0.16), (qx, 1.22, qz), M_LIME, bevel=0.015, uv_scale=0.60)
-        # Belt moulding & overhanging cornice cap
-        add_box(bm, uv, (1.46, 0.12, 1.28), (0.0, 0.62, 0.0), M_LIME, bevel=0.018, uv_scale=0.55)
-        add_box(bm, uv, (1.58, 0.16, 1.40), (0.0, 2.08, 0.0), M_LIME, bevel=0.022, uv_scale=0.55)
-        add_box(bm, uv, (1.68, 0.18, 1.50), (0.0, 2.25, 0.0), M_LIME, bevel=0.025, uv_scale=0.55)
+        add_box(bm, uv, (1.40, 1.68, 1.22), (0.0, 1.48, 0.0), M_LIME, bevel=0.022, uv_scale=0.50)
+        # Alternating rusticated corner quoins (gneiss & limestone blocks)
+        for qi, qy in enumerate((0.82, 1.14, 1.46, 1.78, 2.10)):
+            qmat = M_GNEISS if (qi % 2 == 0) else M_LIME
+            qw = 0.24 if (qi % 2 == 0) else 0.18
+            for qx in (-0.66, 0.66):
+                for qz in (-0.57, 0.57):
+                    add_box(bm, uv, (qw, 0.28, 0.20), (qx, qy, qz), qmat, bevel=0.016, uv_scale=0.58)
+        # Bronze-accented belt moulding & heavy overhanging cornice cap
+        add_box(bm, uv, (1.48, 0.08, 1.30), (0.0, 0.72, 0.0), M_GNEISS, bevel=0.016, uv_scale=0.55)
+        add_box(bm, uv, (1.62, 0.14, 1.44), (0.0, 2.34, 0.0), M_LIME, bevel=0.022, uv_scale=0.55)
+        add_box(bm, uv, (1.76, 0.18, 1.58), (0.0, 2.50, 0.0), M_LIME, bevel=0.026, uv_scale=0.55)
+        add_box(bm, uv, (1.50, 0.04, 1.32), (0.0, 2.61, 0.0), M_BRZ, bevel=0.008)
         # Sculpted stepped pyramidal Valais stone cap
-        add_box(bm, uv, (1.36, 0.14, 1.18), (0.0, 2.41, 0.0), M_LIME, bevel=0.025, uv_scale=0.55)
-        add_box(bm, uv, (0.94, 0.14, 0.80), (0.0, 2.55, 0.0), M_LIME, bevel=0.02, uv_scale=0.55)
+        add_box(bm, uv, (1.38, 0.14, 1.20), (0.0, 2.70, 0.0), M_LIME, bevel=0.025, uv_scale=0.55)
+        add_box(bm, uv, (0.96, 0.14, 0.82), (0.0, 2.84, 0.0), M_GNEISS, bevel=0.020, uv_scale=0.55)
 
         # Bronze bezel frames + OPEN non-mirrored plaques on +Z ("LE RHONE") and -Z ("LA BORGNE")
         # Front +Z plaque (atlas top half: v=[0.5, 1.0])
-        add_box(bm, uv, (1.02, 0.56, 0.05), (0.0, 1.38, 0.595), M_BRZ, bevel=0.008)
+        add_box(bm, uv, (1.06, 0.58, 0.055), (0.0, 1.56, 0.615), M_BRZ, bevel=0.008)
         add_oriented_quad(
             bm, uv,
-            center_g=(0.0, 1.38, 0.628),
+            center_g=(0.0, 1.56, 0.650),
             right_g=(1.0, 0.0, 0.0),   # looking from +Z toward origin: right is +X, normal=+Z
             up_g=(0.0, 1.0, 0.0),
-            width=0.92, height=0.46,
+            width=0.96, height=0.48,
             u0=0.0, v0=0.5, u1=1.0, v1=1.0,
             mat_idx=M_PLAQ,
             label="pylon_front_le_rhone",
         )
         # Back -Z plaque (atlas bottom half: v=[0.0, 0.5]; flipped viewer-right = -X!)
-        add_box(bm, uv, (1.02, 0.56, 0.05), (0.0, 1.38, -0.595), M_BRZ, bevel=0.008)
+        add_box(bm, uv, (1.06, 0.58, 0.055), (0.0, 1.56, -0.615), M_BRZ, bevel=0.008)
         add_oriented_quad(
             bm, uv,
-            center_g=(0.0, 1.38, -0.628),
+            center_g=(0.0, 1.56, -0.650),
             right_g=(-1.0, 0.0, 0.0),  # looking from -Z toward origin: right is -X, normal=-Z
             up_g=(0.0, 1.0, 0.0),
-            width=0.92, height=0.46,
+            width=0.96, height=0.48,
             u0=0.0, v0=0.0, u1=1.0, v1=0.5,
             mat_idx=M_PLAQ,
             label="pylon_back_la_borgne",
         )
 
-        # Wrought-iron heritage lantern mount + scrolled corner brackets + glowing hexagonal lantern
-        add_box(bm, uv, (0.48, 0.05, 0.48), (0.0, 2.645, 0.0), M_IRON, bevel=0.006)
-        add_cyl(bm, uv, 0.065, 0.048, 0.48, (0.0, 2.91, 0.0), M_IRON, segs=8, smooth=False)
+        # Tall wrought-iron heritage abutment lantern + ornate scroll brackets + glowing hexagonal glass
+        add_box(bm, uv, (0.56, 0.06, 0.56), (0.0, 2.94, 0.0), M_IRON, bevel=0.008)
+        add_cyl(bm, uv, 0.085, 0.058, 0.62, (0.0, 3.28, 0.0), M_IRON, segs=8, smooth=False)
+        add_cyl(bm, uv, 0.115, 0.115, 0.05, (0.0, 3.30, 0.0), M_BRZ, segs=8, smooth=False)
         for ang in (0, 90, 180, 270):
             rad = math.radians(ang)
             cx, cz = math.cos(rad), math.sin(rad)
             pts = [
-                (cx * 0.20, 2.66, cz * 0.20),
-                (cx * 0.24, 2.86, cz * 0.24),
-                (cx * 0.14, 3.04, cz * 0.14),
-                (cx * 0.06, 3.12, cz * 0.06),
+                (cx * 0.25, 2.96, cz * 0.25),
+                (cx * 0.30, 3.22, cz * 0.30),
+                (cx * 0.18, 3.44, cz * 0.18),
+                (cx * 0.08, 3.54, cz * 0.08),
             ]
-            add_tube(bm, uv, pts, 0.015, M_IRON, segs=6)
-        # Lantern base, glowing hexagonal glass cage, corner mullions, peaked roof & finial
-        add_cyl(bm, uv, 0.14, 0.18, 0.08, (0.0, 3.17, 0.0), M_IRON, segs=6, smooth=False)
-        add_cyl(bm, uv, 0.16, 0.20, 0.42, (0.0, 3.42, 0.0), M_GLOW, segs=6, smooth=False)
+            add_tube(bm, uv, pts, 0.018, M_IRON, segs=6)
+        # Lantern base, warm glowing hexagonal glass cage, corner mullions, peaked roof & bronze finial
+        add_cyl(bm, uv, 0.18, 0.24, 0.10, (0.0, 3.60, 0.0), M_IRON, segs=6, smooth=False)
+        add_cyl(bm, uv, 0.21, 0.26, 0.54, (0.0, 3.92, 0.0), M_GLOW, segs=6, smooth=False)
         for k in range(6):
             a = k * math.pi / 3.0
             pts = [
-                (math.cos(a) * 0.17, 3.19, math.sin(a) * 0.17),
-                (math.cos(a) * 0.21, 3.63, math.sin(a) * 0.21),
+                (math.cos(a) * 0.22, 3.62, math.sin(a) * 0.22),
+                (math.cos(a) * 0.27, 4.19, math.sin(a) * 0.27),
             ]
-            add_tube(bm, uv, pts, 0.012, M_IRON, segs=5)
-        add_cyl(bm, uv, 0.25, 0.07, 0.22, (0.0, 3.74, 0.0), M_IRON, segs=6, smooth=False)
-        add_cyl(bm, uv, 0.032, 0.010, 0.20, (0.0, 3.95, 0.0), M_BRZ, segs=6, smooth=False)
+            add_tube(bm, uv, pts, 0.015, M_IRON, segs=5)
+        add_cyl(bm, uv, 0.32, 0.09, 0.26, (0.0, 4.32, 0.0), M_IRON, segs=6, smooth=False)
+        add_cyl(bm, uv, 0.10, 0.10, 0.05, (0.0, 4.46, 0.0), M_BRZ, segs=6, smooth=False)
+        add_cyl(bm, uv, 0.038, 0.010, 0.26, (0.0, 4.61, 0.0), M_BRZ, segs=6, smooth=False)
 
         return finish_mesh("bridge_abutment_pylon", bm, ml)
 
@@ -965,15 +983,25 @@ def _build_in_blender(out_dir: pathlib.Path, preview_dir: pathlib.Path | None) -
         add_box(bm, uv, (6.02, 1.06, 1.66), (0.0, -0.47, -0.18), M_GNEISS, bevel=0.015, uv_scale=0.45)
         add_box(bm, uv, (6.00, 0.10, 1.56), (0.0, 0.05, -0.22), M_LIME, bevel=0.015, uv_scale=0.42)
 
-        # Stone canal-bank parapet wall along +Z water edge (top y=0.92 m, buried down to -1.00 m!)
-        add_box(bm, uv, (6.02, 1.78, 0.50), (0.0, -0.11, 0.42), M_LIME, bevel=0.018, uv_scale=0.48)
+        # Stone canal-bank low floodwall along +Z water edge (top y=0.92 m, buried down to -1.00 m!)
+        add_box(bm, uv, (6.02, 1.38, 0.54), (0.0, -0.31, 0.42), M_GNEISS, bevel=0.016, uv_scale=0.46)
+        add_box(bm, uv, (6.02, 0.46, 0.50), (0.0, 0.58, 0.42), M_LIME, bevel=0.018, uv_scale=0.48)
         # Bevelled overhanging coping slabs with joint reveals
         for cx in (-1.98, 0.0, 1.98):
             add_box(bm, uv, (1.94, 0.14, 0.62), (cx, 0.85, 0.42), M_LIME, bevel=0.022, uv_scale=0.52)
+        # Galvanized steel safety rail crowning the low floodwall
+        for rx in (-2.42, -0.82, 0.82, 2.42):
+            add_cyl(bm, uv, 0.020, 0.020, 0.24, (rx, 1.03, 0.42), M_ANT, segs=6, smooth=False)
+        add_tube(bm, uv, [(-2.60, 1.15, 0.42), (2.60, 1.15, 0.42)], 0.024, M_GALV, segs=8)
         # End return stone piers framing the 6 m bay
         for px in (-2.76, 2.76):
             add_box(bm, uv, (0.52, 1.06, 0.64), (px, 0.50, 0.42), M_LIME, bevel=0.022, uv_scale=0.55)
-            add_box(bm, uv, (0.60, 0.12, 0.72), (px, 1.06, 0.42), M_LIME, bevel=0.022, uv_scale=0.55)
+            add_box(bm, uv, (0.60, 0.12, 0.72), (px, 1.06, 0.42), M_GNEISS, bevel=0.022, uv_scale=0.55)
+
+        # Compact galvanized Swiss promenade litter bin on right end of apron (matching rhone_promenade_way.jpg)
+        add_cyl(bm, uv, 0.04, 0.04, 0.72, (2.18, 0.46, -0.34), M_ANT, segs=8, smooth=False)
+        add_cyl(bm, uv, 0.17, 0.18, 0.52, (2.18, 0.68, -0.34), M_GALV, segs=10, smooth=True)
+        add_cyl(bm, uv, 0.19, 0.15, 0.10, (2.18, 0.98, -0.34), M_ANT, segs=10, smooth=False)
 
         # Integrated cantilevered Alpine larch & anthracite-steel bench facing the river (+Z)
         for lx in (-1.12, 0.0, 1.12):
@@ -1546,7 +1574,7 @@ def _place_in_venv(out_dir: pathlib.Path, preview_dir: pathlib.Path | None) -> N
             for sz in (-half_depth, 0.0, half_depth):
                 pts.append((x + sx * rx + sz * fx, z + sx * rz + sz * fz))
         for px, pz in pts:
-            if not (-900 <= px <= 1280 and -200 <= pz <= 1100):
+            if not (-900 <= px <= 1280 and -760 <= pz <= 1100):
                 return False, "bbox"
             if water_alpha(px, pz) > 20:
                 return False, "water"
@@ -1579,7 +1607,7 @@ def _place_in_venv(out_dir: pathlib.Path, preview_dir: pathlib.Path | None) -> N
     # Decked/apron props lift slightly ABOVE max corner DEM while keeping buried skirt > 0.25m underground!
     ASSET_GROUNDING = {
         "bridge_parapet_bay_8m":      (-1.50, None),
-        "bridge_abutment_pylon":      (-1.20, None),
+        "bridge_abutment_pylon":      (-1.40, None),
         "bridge_twin_luminaire":      (-0.80, None),
         "river_flood_gauge_pier":     (-1.50, 0.40),
         "canal_parapet_bench_bay_6m": (-1.00, 0.10),
@@ -1613,19 +1641,19 @@ def _place_in_venv(out_dir: pathlib.Path, preview_dir: pathlib.Path | None) -> N
         skirt_margin = min_y - (cy + y_off + skirt_y)
         return y_off, round(cy, 3), skirt_margin, (cy + y_off + (deck_top if deck_top is not None else 0.0)) - max_y
 
-    # Trace main Rhone banks inside Z in [-195, 1090]
+    # Trace main Rhone banks inside Z in [-720, 1090] (covers Pont d'Herens, Route 572, Dixence & Aval!)
     bank_rows: list[tuple[float, float, float]] = []
-    prev_cx = 600.0
-    for wz in range(-195, 1095, 6):
+    prev_cx = 920.0
+    for wz in range(-720, 1095, 6):
         mz = int(np.clip((wz + 1536.0) / 3072.0 * mh, 0, mh - 1))
         wxs = np.where(smask[mz, :, 3] > 60)[0]
         wx_vals = (wxs + 0.5) / mw * 3072.0 - 1536.0
-        near = wx_vals[np.abs(wx_vals - prev_cx) < 160]
+        near = wx_vals[np.abs(wx_vals - prev_cx) < 180]
         if len(near) < 8:
             continue
         near = np.sort(near)
         splits = np.where(np.diff(near) > 8.0)[0] + 1
-        runs = [r for r in np.split(near, splits) if len(r) >= 12]
+        runs = [r for r in np.split(near, splits) if len(r) >= 10]
         if not runs:
             continue
         main = max(runs, key=len)
@@ -1674,13 +1702,16 @@ def _place_in_venv(out_dir: pathlib.Path, preview_dir: pathlib.Path | None) -> N
             s += step
         return out
 
-    # Target bridge/embankment corridors spanning the full W6-B zone with balanced per-corridor caps
+    # Target bridge/embankment corridors spanning Pont d'Herens, Route 572, Pont de la Dixence & Rhone Aval
     corridors = [
+        ("rhone_herens_west_bank",   "W", -710.0, -480.0, {"parapet": 4, "pylon": 3, "luminaire": 3, "gauge": 1, "canal_bench": 3, "balcony": 1}),
+        ("rhone_herens_east_bank",   "E", -710.0, -480.0, {"parapet": 4, "pylon": 3, "luminaire": 3, "gauge": 1, "canal_bench": 3, "balcony": 1}),
         ("rhone_north_west_bank",    "W", -190.0,  260.0, {"parapet": 5, "pylon": 4, "luminaire": 4, "gauge": 2, "canal_bench": 4, "balcony": 2}),
-        ("rhone_north_east_bank",    "E", -190.0,  320.0, {"parapet": 5, "pylon": 4, "luminaire": 4, "gauge": 2, "canal_bench": 4, "balcony": 2}),
-        ("rhone_crossing_mid",       "E",  320.0,  490.0, {"parapet": 3, "pylon": 2, "luminaire": 2, "gauge": 1, "canal_bench": 2, "balcony": 1}),
-        ("rhone_south_west_bank",    "W",  400.0, 1070.0, {"parapet": 5, "pylon": 3, "luminaire": 3, "gauge": 2, "canal_bench": 3, "balcony": 2}),
-        ("rhone_aval_east_bank",     "E",  660.0, 1070.0, {"parapet": 3, "pylon": 2, "luminaire": 2, "gauge": 1, "canal_bench": 2, "balcony": 1}),
+        ("rhone_north_east_bank",    "E", -190.0,  310.0, {"parapet": 5, "pylon": 4, "luminaire": 4, "gauge": 2, "canal_bench": 4, "balcony": 2}),
+        ("rhone_dixence_west_bank",  "W",  290.0,  540.0, {"parapet": 6, "pylon": 4, "luminaire": 3, "gauge": 2, "canal_bench": 4, "balcony": 2}),
+        ("rhone_dixence_east_bank",  "E",  310.0,  540.0, {"parapet": 6, "pylon": 4, "luminaire": 3, "gauge": 2, "canal_bench": 4, "balcony": 2}),
+        ("rhone_south_west_bank",    "W",  540.0, 1070.0, {"parapet": 4, "pylon": 3, "luminaire": 3, "gauge": 2, "canal_bench": 3, "balcony": 1}),
+        ("rhone_aval_east_bank",     "E",  640.0, 1070.0, {"parapet": 3, "pylon": 2, "luminaire": 2, "gauge": 1, "canal_bench": 2, "balcony": 1}),
     ]
 
     placed: list[dict[str, Any]] = []
@@ -1725,50 +1756,50 @@ def _place_in_venv(out_dir: pathlib.Path, preview_dir: pathlib.Path | None) -> N
         return True
 
     targets = {
-        "parapet": 20,
-        "pylon": 14,
-        "luminaire": 14,
-        "gauge": 8,
-        "canal_bench": 14,
-        "balcony": 8,
+        "parapet": 34,
+        "pylon": 24,
+        "luminaire": 22,
+        "gauge": 11,
+        "canal_bench": 24,
+        "balcony": 11,
     }
     made = Counter()
 
     def try_place_corridor(grp: str, side: str, z0: float, z1: float, caps: dict[str, int]) -> None:
         curve = build_bank_curve(side, z0, z1)
-        frames = resample_frames(curve, 8.2, side)
+        frames = resample_frames(curve, 7.5, side)
         if not frames:
             return
         local_made = Counter()
 
-        # A) Steel-arch pedestrian bridge parapet bays (8 m)
+        # A) Steel-arch pedestrian bridge parapet & low floodwall bays (8 m)
         for bx, bz, tx, tz, nix, niz, nwx, nwz in frames:
             if made["parapet"] >= targets["parapet"] or local_made["parapet"] >= caps["parapet"]:
                 break
             yw = yaw_facing(nwx, nwz)
-            for off in (8.0, 10.5, 13.5, 17.0, 21.0, 26.0):
+            for off in (5.5, 7.5, 10.0, 13.0, 16.5, 20.5, 25.0):
                 px, pz = bx + nix * off, bz + niz * off
-                if min_same_cat(px, pz, "parapet") < 26.0:
+                if min_same_cat(px, pz, "parapet") < 18.0:
                     continue
-                ok, _ = footprint_clear(px, pz, yw, 4.02, 0.35, water_pad=2.8, max_slope=15.0, max_corner_drop=1.05)
-                if ok and can_space(px, pz, 4.2):
-                    if add_prop("bridge_parapet_bay_8m", grp, px, pz, yw, 4.02, 0.32, sink=0.14, scale=1.0, cull_m=850.0, cat="parapet", space_r=4.2):
+                ok, _ = footprint_clear(px, pz, yw, 4.02, 0.35, water_pad=2.6, max_slope=15.5, max_corner_drop=1.05)
+                if ok and can_space(px, pz, 4.1):
+                    if add_prop("bridge_parapet_bay_8m", grp, px, pz, yw, 4.02, 0.32, sink=0.14, scale=1.0, cull_m=850.0, cat="parapet", space_r=4.1):
                         made["parapet"] += 1
                         local_made["parapet"] += 1
                         break
 
-        # B) Historic dressed-limestone bridge abutment & corner pylons
+        # B) Historic dressed-limestone bridge abutment & corner pylons with heritage lanterns
         for bx, bz, tx, tz, nix, niz, nwx, nwz in frames:
             if made["pylon"] >= targets["pylon"] or local_made["pylon"] >= caps["pylon"]:
                 break
             yw = yaw_facing(nwx, nwz)
-            for off in (7.5, 10.0, 13.0, 16.5, 21.0, 27.0):
+            for off in (5.5, 7.5, 10.0, 13.0, 16.5, 21.0, 26.0):
                 px, pz = bx + nix * off, bz + niz * off
-                if min_same_cat(px, pz, "pylon") < 44.0:
+                if min_same_cat(px, pz, "pylon") < 32.0:
                     continue
-                ok, _ = footprint_clear(px, pz, yw, 0.86, 0.78, water_pad=2.6, max_slope=15.5, max_corner_drop=0.90)
+                ok, _ = footprint_clear(px, pz, yw, 0.92, 0.82, water_pad=2.5, max_slope=15.5, max_corner_drop=0.90)
                 if ok and can_space(px, pz, 2.2):
-                    if add_prop("bridge_abutment_pylon", grp, px, pz, yw, 0.86, 0.76, sink=0.12, scale=1.0, cull_m=900.0, cat="pylon", space_r=2.2):
+                    if add_prop("bridge_abutment_pylon", grp, px, pz, yw, 0.92, 0.82, sink=0.14, scale=1.0, cull_m=900.0, cat="pylon", space_r=2.2):
                         made["pylon"] += 1
                         local_made["pylon"] += 1
                         break
@@ -1778,11 +1809,11 @@ def _place_in_venv(out_dir: pathlib.Path, preview_dir: pathlib.Path | None) -> N
             if made["luminaire"] >= targets["luminaire"] or local_made["luminaire"] >= caps["luminaire"]:
                 break
             yw = yaw_facing(nwx, nwz)
-            for off in (11.0, 14.0, 17.5, 22.0, 27.0, 32.0):
+            for off in (8.5, 11.0, 14.0, 17.5, 22.0, 27.0):
                 px, pz = bx + nix * off, bz + niz * off
-                if min_same_cat(px, pz, "luminaire") < 46.0:
+                if min_same_cat(px, pz, "luminaire") < 36.0:
                     continue
-                ok, _ = footprint_clear(px, pz, yw, 2.15, 0.55, water_pad=3.2, max_slope=14.0, max_corner_drop=0.80)
+                ok, _ = footprint_clear(px, pz, yw, 2.15, 0.55, water_pad=3.0, max_slope=14.0, max_corner_drop=0.80)
                 if ok and can_space(px, pz, 2.4):
                     if add_prop("bridge_twin_luminaire", grp, px, pz, yw, 0.45, 0.45, sink=0.10, scale=1.0, cull_m=950.0, cat="luminaire", space_r=2.4):
                         made["luminaire"] += 1
@@ -1794,9 +1825,9 @@ def _place_in_venv(out_dir: pathlib.Path, preview_dir: pathlib.Path | None) -> N
             if made["gauge"] >= targets["gauge"] or local_made["gauge"] >= caps["gauge"]:
                 break
             yw = yaw_facing(nwx, nwz)
-            for off in (6.5, 9.0, 12.0, 15.5, 19.5):
+            for off in (6.0, 8.5, 11.5, 15.0, 19.0):
                 px, pz = bx + nix * off, bz + niz * off
-                if min_same_cat(px, pz, "gauge") < 85.0:
+                if min_same_cat(px, pz, "gauge") < 72.0:
                     continue
                 ok, _ = footprint_clear(px, pz, yw, 1.62, 1.15, water_pad=2.5, max_slope=16.0, max_corner_drop=1.10)
                 if ok and can_space(px, pz, 2.8):
@@ -1805,16 +1836,16 @@ def _place_in_venv(out_dir: pathlib.Path, preview_dir: pathlib.Path | None) -> N
                         local_made["gauge"] += 1
                         break
 
-        # E) Swiss canal-bank stone parapet & pedestrian bench bays (6 m)
+        # E) Swiss canal-bank stone floodwall & pedestrian bench bays (6 m)
         for bx, bz, tx, tz, nix, niz, nwx, nwz in frames:
             if made["canal_bench"] >= targets["canal_bench"] or local_made["canal_bench"] >= caps["canal_bench"]:
                 break
             yw = yaw_facing(nwx, nwz)
-            for off in (9.5, 12.5, 16.0, 20.0, 25.0):
+            for off in (7.5, 10.0, 13.0, 16.5, 20.5, 25.0):
                 px, pz = bx + nix * off, bz + niz * off
-                if min_same_cat(px, pz, "canal_bench") < 42.0:
+                if min_same_cat(px, pz, "canal_bench") < 30.0:
                     continue
-                ok, _ = footprint_clear(px, pz, yw, 3.02, 0.96, water_pad=2.8, max_slope=14.0, max_corner_drop=0.90)
+                ok, _ = footprint_clear(px, pz, yw, 3.02, 0.96, water_pad=2.6, max_slope=14.0, max_corner_drop=0.90)
                 if ok and can_space(px, pz, 3.6):
                     if add_prop("canal_parapet_bench_bay_6m", grp, px, pz, yw, 3.02, 0.95, sink=0.14, scale=1.0, cull_m=760.0, cat="canal_bench", space_r=3.6):
                         made["canal_bench"] += 1
@@ -1826,11 +1857,11 @@ def _place_in_venv(out_dir: pathlib.Path, preview_dir: pathlib.Path | None) -> N
             if made["balcony"] >= targets["balcony"] or local_made["balcony"] >= caps["balcony"]:
                 break
             yw = yaw_facing(nwx, nwz)
-            for off in (8.0, 10.5, 13.5, 17.5, 22.0):
+            for off in (7.0, 9.5, 12.5, 16.5, 21.0):
                 px, pz = bx + nix * off, bz + niz * off
-                if min_same_cat(px, pz, "balcony") < 95.0:
+                if min_same_cat(px, pz, "balcony") < 80.0:
                     continue
-                ok, _ = footprint_clear(px, pz, yw, 2.42, 1.65, water_pad=2.8, max_slope=15.5, max_corner_drop=1.10)
+                ok, _ = footprint_clear(px, pz, yw, 2.42, 1.65, water_pad=2.6, max_slope=15.5, max_corner_drop=1.10)
                 if ok and can_space(px, pz, 3.4):
                     if add_prop("footbridge_obs_balcony", grp, px, pz, yw, 2.42, 1.60, sink=0.18, scale=1.0, cull_m=820.0, cat="balcony", space_r=3.4):
                         made["balcony"] += 1
@@ -1840,26 +1871,26 @@ def _place_in_venv(out_dir: pathlib.Path, preview_dir: pathlib.Path | None) -> N
     for grp, side, z0, z1, caps in corridors:
         try_place_corridor(grp, side, z0, z1, caps)
 
-    # Second pass if below 74 placements: relax spacing slightly along still-open bank spans
-    if len(placed) < 74:
+    # Second pass if below 100 placements: relax spacing slightly along still-open bank spans
+    if len(placed) < 100:
         for grp, side, z0, z1, _caps in corridors:
             curve = build_bank_curve(side, z0, z1)
-            frames = resample_frames(curve, 12.0, side)
+            frames = resample_frames(curve, 11.0, side)
             for bx, bz, tx, tz, nix, niz, nwx, nwz in frames:
-                if len(placed) >= 78:
+                if len(placed) >= 120:
                     break
                 yw = yaw_facing(nwx, nwz)
                 for asset, cat, hl, hd, sink, sr, cm in [
-                    ("bridge_parapet_bay_8m",      "parapet",     4.02, 0.32, 0.14, 4.2, 850.0),
+                    ("bridge_parapet_bay_8m",      "parapet",     4.02, 0.32, 0.14, 4.1, 850.0),
                     ("canal_parapet_bench_bay_6m", "canal_bench", 3.02, 0.95, 0.14, 3.6, 760.0),
                     ("bridge_twin_luminaire",      "luminaire",   0.45, 0.45, 0.10, 2.4, 950.0),
-                    ("bridge_abutment_pylon",      "pylon",       0.86, 0.76, 0.12, 2.2, 900.0),
+                    ("bridge_abutment_pylon",      "pylon",       0.92, 0.82, 0.14, 2.2, 900.0),
                 ]:
                     if made[cat] >= targets[cat]:
                         continue
-                    for off in (8.5, 11.5, 15.0, 19.5, 25.0, 31.0):
+                    for off in (6.5, 9.5, 13.0, 17.5, 23.0, 29.0):
                         px, pz = bx + nix * off, bz + niz * off
-                        if min_same_cat(px, pz, cat) < 20.0:
+                        if min_same_cat(px, pz, cat) < 18.0:
                             continue
                         ok, _ = footprint_clear(px, pz, yw, hl, hd, water_pad=2.5, max_slope=16.0, max_corner_drop=1.10)
                         if ok and can_space(px, pz, sr):
@@ -1870,7 +1901,7 @@ def _place_in_venv(out_dir: pathlib.Path, preview_dir: pathlib.Path | None) -> N
     # Hard assertion gate on EVERY placed instance!
     asset_fp = {
         "bridge_parapet_bay_8m":      (4.02, 0.32),
-        "bridge_abutment_pylon":      (0.86, 0.76),
+        "bridge_abutment_pylon":      (0.92, 0.82),
         "bridge_twin_luminaire":      (0.45, 0.45),
         "river_flood_gauge_pier":     (1.60, 1.12),
         "canal_parapet_bench_bay_6m": (3.02, 0.95),
@@ -1912,8 +1943,8 @@ def _place_in_venv(out_dir: pathlib.Path, preview_dir: pathlib.Path | None) -> N
             failures.append((idx, p["asset"], p["x"], p["z"], f"positive_yOffset_{p['yOffset']}"))
     if failures:
         raise RuntimeError(f"Clearance audit FAILED ({len(failures)} issues): {failures[:6]}")
-    if not (60 <= len(placed) <= 85):
-        raise RuntimeError(f"Placement count {len(placed)} outside required [60, 85] range!")
+    if not (85 <= len(placed) <= 135):
+        raise RuntimeError(f"Placement count {len(placed)} outside required [85, 135] range!")
     assert min_bldg_d >= 3.5, f"Building clearance {min_bldg_d:.2f} < 3.5m!"
     assert min_tree_d >= 3.5, f"Tree clearance {min_tree_d:.2f} < 3.5m!"
     assert min_exist_d >= 3.5, f"Existing prop clearance {min_exist_d:.2f} < 3.5m!"

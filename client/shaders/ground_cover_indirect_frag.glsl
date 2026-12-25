@@ -68,11 +68,11 @@ float evalScreenSpaceGrassShadow(vec3 worldPos, vec3 sunDir, float camDist, floa
     const int STEPS = 12;
     const float INV_STEPS = 1.0 / float(STEPS);
 
-    // Start beyond ContactShadowsCompositorEffect's 0..0.65m near contact range so mid-range building/wall/tree
-    // shadows blend smoothly without double-darkening or coarse near-field IGN stipple.
+    // Start beyond ContactShadowsCompositorEffect's 0..0.55m near contact range with tight low-jitter progression
+    // so mid-range building/wall/tree shadows blend smoothly with ZERO dot-dithered IGN stipple in single-frame captures.
     for (int i = 0; i < STEPS; ++i) {
-        float s = (float(i) + 0.42 + ign * 0.36) * INV_STEPS;
-        float stepDist = 0.70 + rayLen * (0.22 * s + 0.78 * s * s);
+        float s = (float(i) + 0.45 + ign * 0.10) * INV_STEPS;
+        float stepDist = 0.55 + rayLen * (0.22 * s + 0.78 * s * s);
         vec3 sampleWorld = rayOrigin + sunDir * stepDist;
         vec4 clip = u_frame.viewProj * vec4(sampleWorld, 1.0);
         if (clip.w <= zNear) {
@@ -97,7 +97,7 @@ float evalScreenSpaceGrassShadow(vec3 worldPos, vec3 sunDir, float camDist, floa
         float bias = max(0.09, rayLinearZ * 0.005 + stepDist * 0.015);
         float maxThick = clamp(0.65 + stepDist * 0.45 + rayLinearZ * 0.025, 0.65, 6.5);
         if (delta > bias && delta < maxThick) {
-            float hitNear = smoothstep(bias, bias * 3.2, delta);
+            float hitNear = smoothstep(bias, bias * 4.0, delta);
             float hitFar = 1.0 - smoothstep(maxThick * 0.62, maxThick, delta);
             float rayFade = 1.0 - s * 0.28;
             occ = max(occ, hitNear * hitFar * rayFade * edgeFade);
@@ -107,7 +107,7 @@ float evalScreenSpaceGrassShadow(vec3 worldPos, vec3 sunDir, float camDist, floa
         }
     }
 
-    return 1.0 - occ * 0.80 * distFade;
+    return 1.0 - occ * 0.68 * distFade;
 }
 
 float hash21(vec2 p) {
@@ -221,15 +221,15 @@ void main() {
     vec3 flowerTipCol = vec3(0.0);
 
     if (biomeKind < 0.10) {
-        // Valais Meadow Dry Steppe Grass (fescue/brome): olive-sage base -> warm sunlit dry-ochre tips
-        baseAlbedo = vec3(0.060, 0.078, 0.038);
-        tipAlbedo = mix(vec3(0.104, 0.126, 0.058), vec3(0.158, 0.144, 0.072), bladeHash);
-        strawAlbedo = vec3(0.168, 0.146, 0.076);
+        // Valais Meadow Steppe Grass (fescue/brome): rich olive-green base -> sunlit alpine green/ochre tips
+        baseAlbedo = vec3(0.052, 0.088, 0.036);
+        tipAlbedo = mix(vec3(0.092, 0.132, 0.052), vec3(0.144, 0.146, 0.066), bladeHash);
+        strawAlbedo = vec3(0.158, 0.144, 0.072);
     } else if (biomeKind < 0.19) {
-        // Valais Rocky Steppe Bunchgrass: sunlit parched sage-olive to dry straw tips
-        baseAlbedo = vec3(0.058, 0.070, 0.036);
-        tipAlbedo = mix(vec3(0.108, 0.116, 0.058), vec3(0.164, 0.146, 0.076), bladeHash);
-        strawAlbedo = vec3(0.172, 0.148, 0.078);
+        // Valais Rocky Steppe Alpine Fescue: sunlit warm olive-green tufts hugging limestone scree (matched to refs/tourbillon_path.jpg)
+        baseAlbedo = vec3(0.054, 0.088, 0.038);
+        tipAlbedo = mix(vec3(0.098, 0.136, 0.054), vec3(0.156, 0.152, 0.072), bladeHash);
+        strawAlbedo = vec3(0.164, 0.148, 0.076);
     } else if (biomeKind < 0.32) {
         // Shaggy Weeds & Dry Seed Stalks (12-16%): dusty grey-green mugwort/thistle/dock -> dry tan seed plumes
         bool isTallStalk = (bladePhase < 0.10 || (bladePhase > 0.30 && bladePhase < 0.50) || bladePhase > 0.70);
@@ -277,17 +277,18 @@ void main() {
         tipAlbedo = mix(vec3(0.125, 0.092, 0.042), vec3(0.165, 0.122, 0.056), rndSeed);
         strawAlbedo = vec3(0.155, 0.115, 0.052);
     } else if (biomeKind < 6.5) {
-        // Biome 6: Valais angular limestone/schist scree (linear HDR matched to Valere cliff & limestone talus)
-        vec3 coolSchist = vec3(0.145, 0.148, 0.152);
-        vec3 neutralLime = vec3(0.205, 0.192, 0.170);
-        vec3 warmBuff = vec3(0.255, 0.232, 0.196);
+        // Biome 6: Weathered Valais calcareous limestone scree cobbles (warm buff-grey matched to Tourbillon/Valere talus)
+        vec3 coolLime = vec3(0.178, 0.174, 0.162);
+        vec3 neutralLime = vec3(0.215, 0.204, 0.184);
+        vec3 warmBuff = vec3(0.258, 0.242, 0.210);
         vec3 stoneCol = (rndSeed < 0.5)
-            ? mix(coolSchist, neutralLime, rndSeed * 2.0)
+            ? mix(coolLime, neutralLime, rndSeed * 2.0)
             : mix(neutralLime, warmBuff, (rndSeed - 0.5) * 2.0);
-        float grain = valueNoise(v_worldPos.xz * 7.5 + vec2(v_worldPos.y * 4.0, rndSeed * 19.0));
-        stoneCol *= mix(0.86, 1.14, grain);
-        baseAlbedo = stoneCol * 0.82;
-        tipAlbedo = stoneCol * 1.08;
+        float grain = valueNoise(v_worldPos.xz * 9.5 + vec2(v_worldPos.y * 5.0, rndSeed * 19.0)) * 0.65
+                    + valueNoise(v_worldPos.xz * 24.0 + vec2(rndSeed * 7.0, v_worldPos.y * 12.0)) * 0.35;
+        stoneCol *= mix(0.84, 1.16, grain);
+        baseAlbedo = stoneCol * 0.80;
+        tipAlbedo = stoneCol * 1.06;
     } else {
         // Biome 7: Desert ironstone / sandstone scree
         vec3 rockCol = mix(vec3(0.22, 0.105, 0.050), vec3(0.35, 0.185, 0.082), rndSeed);
@@ -303,11 +304,13 @@ void main() {
 
     vec3 albedo = mix(baseAlbedo, tipAlbedo, clamp(tip, 0.0, 1.0));
     if (isOpaqueBlade) {
-        // Procedural blade-vein & dry-tip variation for opaque steppe blades (zero texture fetch)
+        // Procedural fine-strand blade striation & dry-tip variation for wispy alpine steppe blades (zero texture fetch)
         float midrib = 1.0 - abs(v_uv.x - 0.5) * 2.0;
-        float dryTip = smoothstep(0.54, 0.96, tip) * mix(0.28, 0.82, bladeHash);
+        float fiber = 0.5 + 0.5 * sin(v_uv.x * 18.84955 + bladeHash * 6.28318);
+        float nearFade = 1.0 - smoothstep(4.0, 18.0, camDist);
+        float dryTip = smoothstep(0.46, 0.94, tip) * mix(0.32, 0.86, bladeHash);
         albedo = mix(albedo, strawAlbedo, dryTip);
-        albedo *= mix(0.88, 1.08, midrib);
+        albedo *= mix(0.92, 1.05, midrib) * mix(1.0, mix(0.88, 1.10, fiber), nearFade * 0.65);
         if (isFlowerTip) {
             albedo = mix(albedo, flowerTipCol, smoothstep(0.76, 0.90, tip));
         }
@@ -328,15 +331,19 @@ void main() {
         vec3 surfSrgb = textureLod(u_surfaceTex, worldUv, 1.0).rgb;
         vec3 surfLin = pow(max(surfSrgb, vec3(0.0)), vec3(2.2));
         bool isTurf = (!isRock && biomeKind < 0.50);
-        // Clamp ortho surface sample to matte Valais range so bright ortho patches never make grass glow
+        // Clamp & desaturate summer ortho surface sample to dry Valais steppe range so bright lawns never tint grass neon
         float surfLum = dot(surfLin, vec3(0.2126, 0.7152, 0.0722));
-        vec3 clampedSurf = (surfLum > 0.165) ? (surfLin * (0.165 / surfLum)) : surfLin;
+        vec3 clampedSurf = (surfLum > 0.155) ? (surfLin * (0.155 / surfLum)) : surfLin;
+        float surfGExcess = max(0.0, clampedSurf.g - clampedSurf.r * 1.04);
+        clampedSurf = mix(clampedSurf, vec3(surfLum * 1.05, surfLum * 1.01, surfLum * 0.74), 0.48);
+        clampedSurf.g = max(0.015, clampedSurf.g - surfGExcess * 0.32);
+        clampedSurf.r += surfGExcess * 0.18;
         if (isTurf) {
             float rootBlend = mix(0.65, 0.15, smoothstep(0.0, 0.58, tip));
             albedo = mix(albedo, clampedSurf * 0.96, rootBlend);
         } else {
             float rootBlend = isRock
-                ? ((1.0 - tip) * 0.28)
+                ? ((1.0 - tip) * 0.52)
                 : (pow(clamp(1.0 - tip, 0.0, 1.0), 1.5) * 0.28 * mix(0.35, 1.0, leafMask));
             albedo = mix(albedo, clampedSurf * 0.92, rootBlend);
         }
@@ -369,6 +376,7 @@ void main() {
         }
     }
     if (isRock) {
+        // Smooth weathered limestone normal + procedural rock micro-bump (kills sharp flat-shaded 4-triangle wedge look)
         vec3 faceCross = cross(dFdx(v_worldPos), dFdy(v_worldPos));
         float fcLen = length(faceCross);
         if (fcLen > 1e-6) {
@@ -376,8 +384,12 @@ void main() {
             if (dot(faceN, n) < 0.0) {
                 faceN = -faceN;
             }
-            n = normalize(mix(n, faceN, 0.62));
+            n = normalize(mix(n, faceN, 0.18));
         }
+        float rnC = valueNoise(v_worldPos.xz * 14.0 + vec2(v_worldPos.y * 8.0, rndSeed * 11.0));
+        float rnX = valueNoise((v_worldPos.xz + vec2(0.05, 0.0)) * 14.0 + vec2(v_worldPos.y * 8.0, rndSeed * 11.0));
+        float rnZ = valueNoise((v_worldPos.xz + vec2(0.0, 0.05)) * 14.0 + vec2(v_worldPos.y * 8.0, rndSeed * 11.0));
+        n = normalize(n + vec3((rnC - rnX) * 0.85, 0.0, (rnC - rnZ) * 0.85));
         // Solid opaque rock faces never face away from camera on visible outer shell
         if (dot(n, -viewDir) < 0.0) {
             n = -n;
@@ -437,7 +449,7 @@ void main() {
         float sunGrazing = smoothstep(-0.15, 0.65, sunDir.y + 0.25) * max(0.0, dot(n, sunDir) * 0.5 + 0.5);
         float glintDistFade = 1.0 - smoothstep(28.0, 65.0, camDist);
         vec3 glintTint = mix(sunColor, vec3(0.92, 0.88, 0.74), 0.35);
-        float glintStrength = isShrub ? 0.04 : 0.045;
+        float glintStrength = isShrub ? 0.036 : 0.024;
         waxyGlint = glintTint * sunEnergy * (specSharp * 0.65 + fresnel * sunGrazing * 0.25)
             * tipGlintMask * glintStrength * (0.72 + 0.56 * rndSeed) * glintDistFade * directVis * (1.0 - nightFactor);
     }
@@ -450,8 +462,8 @@ void main() {
     } else {
         skyIbl = skyZenith * (isShrub ? 0.72 : (isRock ? 0.60 : 0.54));
     }
-    // Match AtmosphereSystem's night AmbientLightColor=(0.14,0.20,0.34) + moon sky bounce so night grass matches terrain (~21-31 sRGB, never pitch-black or glowing)
-    skyIbl += vec3(0.075, 0.115, 0.165) * nightFactor;
+    // Match AtmosphereSystem's night AmbientLightColor=(0.14,0.20,0.34) + moon sky bounce so night grass matches terrain (~21-33 sRGB, cleanly under 35.0 ceiling)
+    skyIbl += vec3(0.060, 0.092, 0.134) * nightFactor;
 
     // Unified 0..far aerial perspective & cloud ground shadows are applied downstream by volumetric_composite.glsl (single owner, zero double-fogging).
     vec3 radiance = albedo * (directSun + skyIbl * ao) + (subsurface + waxyGlint) * ao;

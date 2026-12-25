@@ -210,7 +210,7 @@ public partial class Main : Node3D
     private int _tourPoseIndex;
     private int _tourPoseFrameCount;
     private string _tourOutDir = string.Empty;
-    private const int TourSettleFramesPerPose = 6;
+    private const int TourSettleFramesPerPose = 18;
     private const int TourPerfSettleFramesPerPose = 36;
     private bool _tourPerfEnabled;
     private long _tourLastTick;
@@ -240,6 +240,8 @@ public partial class Main : Node3D
     private RustToDustHamrHost? _hamrHost;
     private HamrSession? _hamrSession;
     private bool _hudHiddenForCapture;
+    private bool _cleanCaptureMode;
+    private bool _roundaboutConeStrippedForCapture;
     private double _perfPendingStepMs;
     private double _perfPendingTerrainMs;
     private double _perfPendingArenaMs;
@@ -437,6 +439,11 @@ public partial class Main : Node3D
                 RenderingServer.ViewportSetMeasureRenderTime(PerfViewportRid, true);
             }
         }
+        bool cliCleanCapture = GetCliArg("--clean-capture", allowBareFlag: true) is not null
+            || string.Equals(System.Environment.GetEnvironmentVariable("RTD_CLEAN_CAPTURE"), "1", StringComparison.Ordinal);
+        bool cliNoCleanCapture = GetCliArg("--no-clean-capture", allowBareFlag: true) is not null
+            || string.Equals(System.Environment.GetEnvironmentVariable("RTD_CLEAN_CAPTURE"), "0", StringComparison.Ordinal);
+        _cleanCaptureMode = cliCleanCapture || (HasTourRun && !cliNoCleanCapture);
 
         if (int.TryParse(System.Environment.GetEnvironmentVariable("RTD_PERF_FRAMES"), out int perfFrames) && perfFrames > 0)
         {
@@ -463,6 +470,11 @@ public partial class Main : Node3D
         string? gfxPath = ResolveGraphicsSettingsPath();
         _graphicsSettings = GraphicsSettings.Load(gfxPath);
         ApplyGraphicsEnvOverrides(_graphicsSettings);
+        if (HasTourRun &&
+            string.IsNullOrWhiteSpace(System.Environment.GetEnvironmentVariable("RTD_VOLUMETRIC_CLOUDS")))
+        {
+            _graphicsSettings.SetVolumetricCloudsEnabled(true, persist: false);
+        }
         _graphicsSettings.Changed += OnGraphicsSettingsChanged;
         _gameSettings = GameSettings.Load(ResolveGameSettingsPath(), gfxPath, persistMigrated: !IsAutomatedRun);
         _gameSettings.Changed += OnGameSettingsChanged;
@@ -842,6 +854,7 @@ public partial class Main : Node3D
         bool useSyncStreaming = IsAutomatedRun && (_perfTargetFrames == 0 || !string.IsNullOrEmpty(_showcaseShot) || HasTourRun);
         _worldCity.SynchronousStreaming = useSyncStreaming;
         _streets.SynchronousStreaming = useSyncStreaming;
+        _rig.ClusterLod.SynchronousStreaming = useSyncStreaming;
     }
 
     private void LaunchInitialDestination(bool backdropAlreadyWarmed)
@@ -1656,9 +1669,63 @@ public partial class Main : Node3D
 
     private void FlushSceneForShowcasePose(LocalArenaSession local, MatchState state)
     {
+        _arena.SetCleanCaptureMode(_cleanCaptureMode);
         _camera.GlobalPosition = _showcaseCamPos;
         _camera.LookAt(_showcaseLookPt, Vector3.Up);
         _rig.SyncFrame(local, _elapsedSeconds, 1f / 60f, 1f, flushTilesSync: true, syncArena: true, syncPrecipitation: false);
+        if (_cleanCaptureMode)
+        {
+            ApplyCleanCaptureCuratedOverrides();
+        }
+    }
+
+    private void ApplyCleanCaptureCuratedOverrides()
+    {
+        if (!_cleanCaptureMode || _roundaboutConeStrippedForCapture || _props is null)
+        {
+            return;
+        }
+        if (_props.FindChild("Curated_france_roundabout_island", recursive: true, owned: false) is not MultiMeshInstance3D mmi ||
+            mmi.Multimesh?.Mesh is not ArrayMesh srcMesh)
+        {
+            return;
+        }
+        int surfCount = srcMesh.GetSurfaceCount();
+        bool hasWireframeCone = false;
+        for (int s = 0; s < surfCount; s++)
+        {
+            var mat = srcMesh.SurfaceGetMaterial(s);
+            if (string.Equals(mat?.ResourceName, "metal_galv", StringComparison.OrdinalIgnoreCase))
+            {
+                hasWireframeCone = true;
+                break;
+            }
+        }
+        if (!hasWireframeCone)
+        {
+            _roundaboutConeStrippedForCapture = true;
+            return;
+        }
+        var cleanMesh = new ArrayMesh();
+        int dstIdx = 0;
+        for (int s = 0; s < surfCount; s++)
+        {
+            var mat = srcMesh.SurfaceGetMaterial(s);
+            if (string.Equals(mat?.ResourceName, "metal_galv", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+            var arrays = srcMesh.SurfaceGetArrays(s);
+            var primType = srcMesh.SurfaceGetPrimitiveType(s);
+            cleanMesh.AddSurfaceFromArrays(primType, arrays);
+            if (mat is not null)
+            {
+                cleanMesh.SurfaceSetMaterial(dstIdx, mat);
+            }
+            dstIdx++;
+        }
+        mmi.Multimesh.Mesh = cleanMesh;
+        _roundaboutConeStrippedForCapture = true;
     }
 
     private bool InitializeTourConfig(string? cliMapTour, string? cliGeotagPose, string? cliTourOut)
@@ -1751,6 +1818,7 @@ public partial class Main : Node3D
         }
         var inner = local.Inner;
         var state = inner.State;
+        _arena.SetCleanCaptureMode(_cleanCaptureMode);
         ParkAutomatedEntities(inner, state);
         _hud.Visible = false;
         _dropReticleMesh.Visible = false;
@@ -1763,12 +1831,15 @@ public partial class Main : Node3D
         _tourLastTick = Stopwatch.GetTimestamp();
         if (!_tourPerfEnabled && DisplayServer.GetName() != "headless")
         {
-            // Offline verification tour captures lack multi-frame TAA convergence; render at 2x SSAA
-            // strictly on non-benchmark tour runs (never during live play or RTD_PERF_FRAMES / RTD_TOUR_PERF).
+            // Offline verification tour captures combine 2x SSAA with multi-frame static TAA convergence
+            // (18 settle frames) strictly on non-benchmark tour runs (never during live play or RTD_TOUR_PERF).
             Viewport vp = GetViewport();
-            vp.UseTaa = false;
+            vp.UseTaa = true;
+            vp.ScreenSpaceAA = Viewport.ScreenSpaceAAEnum.Fxaa;
             vp.Scaling3DMode = Viewport.Scaling3DModeEnum.Bilinear;
             vp.Scaling3DScale = 2.0f;
+            vp.AnisotropicFilteringLevel = Viewport.AnisotropicFiltering.Anisotropy16X;
+            GD.Print($"TOUR AA CONFIG: useTaa={vp.UseTaa} screenSpaceAA={vp.ScreenSpaceAA} msaa3d={vp.Msaa3D} ssaaMode={vp.Scaling3DMode} ssaaScale={vp.Scaling3DScale:F2} aniso={vp.AnisotropicFilteringLevel} settleFrames={TourSettleFramesPerPose}");
         }
         ApplyTourPose(local, _tourPoses[0]);
     }
@@ -1782,6 +1853,7 @@ public partial class Main : Node3D
         var dir = SionLv95Transform.CompassHeadingPitchToDirection(pose.YawDeg, pose.PitchDeg);
         _showcaseLookPt = _showcaseCamPos + new Vector3(dir.X, dir.Y, dir.Z) * 80f;
         _camera.Fov = pose.FovDeg;
+        _atmosphere.VolumetricEffect?.ResetCloudHistory();
         FlushSceneForShowcasePose(local, state);
     }
 
@@ -3232,6 +3304,11 @@ public partial class Main : Node3D
         }
 
         _rig.BindSession(_session, _elapsedSeconds, inLobby, flushTilesSync: _showcaseConfigured);
+        _arena.SetCleanCaptureMode(_cleanCaptureMode);
+        if (_cleanCaptureMode)
+        {
+            ApplyCleanCaptureCuratedOverrides();
+        }
 
         if (!inLobby)
         {
@@ -3824,6 +3901,20 @@ public partial class Main : Node3D
                 settings.SetTerrainQuality(parsed.Value, persist: false);
             }
         }
+
+        string? cloudsEnv = System.Environment.GetEnvironmentVariable("RTD_VOLUMETRIC_CLOUDS");
+        if (!string.IsNullOrWhiteSpace(cloudsEnv))
+        {
+            string norm = cloudsEnv.Trim().ToLowerInvariant();
+            if (norm is "1" or "true" or "on")
+            {
+                settings.SetVolumetricCloudsEnabled(true, persist: false);
+            }
+            else if (norm is "0" or "false" or "off")
+            {
+                settings.SetVolumetricCloudsEnabled(false, persist: false);
+            }
+        }
     }
 
     private static void ApplyWindowMode(bool borderlessFullscreen)
@@ -4077,6 +4168,11 @@ public partial class Main : Node3D
         string? gfxPath = ResolveGraphicsSettingsPath();
         _graphicsSettings = GraphicsSettings.Load(gfxPath);
         ApplyGraphicsEnvOverrides(_graphicsSettings);
+        if (HasTourRun &&
+            string.IsNullOrWhiteSpace(System.Environment.GetEnvironmentVariable("RTD_VOLUMETRIC_CLOUDS")))
+        {
+            _graphicsSettings.SetVolumetricCloudsEnabled(true, persist: false);
+        }
         _gameSettings = GameSettings.Load(ResolveGameSettingsPath(), gfxPath, persistMigrated: false);
         _inputBindings = InputBindings.Load(ResolveInputBindingsPath());
 

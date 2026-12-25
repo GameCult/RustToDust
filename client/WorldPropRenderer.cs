@@ -55,6 +55,7 @@ public partial class WorldPropRenderer : Node3D
     private int _syncedLanternRenderVersion = -1;
     private Shader? _flagShader;
     private StandardMaterial3D? _opaqueVertexMat;
+    private StandardMaterial3D? _vineFoliageMat;
     private StandardMaterial3D? _lanternMat;
     private StandardMaterial3D? _glassMat;
     private WorldLodBudget _lodBudget = GraphicsSettings.GetWorldLodBudget(TerrainQuality.High);
@@ -416,13 +417,26 @@ public partial class WorldPropRenderer : Node3D
             CullMode = BaseMaterial3D.CullModeEnum.Disabled
         };
 
+        _vineFoliageMat = new StandardMaterial3D
+        {
+            VertexColorUseAsAlbedo = true,
+            AlbedoTexture = BuildGrapevineLeafTexture(256),
+            Roughness = 0.90f,
+            Metallic = 0.0f,
+            MetallicSpecular = 0.05f,
+            Transparency = BaseMaterial3D.TransparencyEnum.AlphaScissor,
+            AlphaScissorThreshold = 0.38f,
+            CullMode = BaseMaterial3D.CullModeEnum.Disabled,
+            TextureFilter = BaseMaterial3D.TextureFilterEnum.LinearWithMipmapsAnisotropic
+        };
+
         var valaisMat = new ShaderMaterial { Shader = _flagShader };
         valaisMat.SetShaderParameter("flag_kind", 0);
 
         var sionMat = new ShaderMaterial { Shader = _flagShader };
         sionMat.SetShaderParameter("flag_kind", 1);
 
-        _batches[0] = CreateBatch("Prop_VineTrellises", BuildVineTrellisMesh(), _opaqueVertexMat, useCustom: false, shadows: false);
+        _batches[0] = CreateBatch("Prop_VineTrellises", BuildVineTrellisMesh(_opaqueVertexMat, _vineFoliageMat), mat: null, useCustom: false, shadows: false);
         _batches[1] = CreateBatch("Prop_LaPosteMailboxes", BuildMailboxMesh(), _opaqueVertexMat, useCustom: false, shadows: false);
         _batches[2] = CreateBatch("Prop_PostAutoShelters", BuildShelterMesh(), _opaqueVertexMat, useCustom: false, shadows: _lodBudget.ShelterShadow);
         _batches[3] = CreateBatch("Prop_StreetLanterns", BuildLanternMesh(), _lanternMat, useCustom: false, shadows: false);
@@ -432,7 +446,7 @@ public partial class WorldPropRenderer : Node3D
         _batches[7] = CreateBatch("Prop_PostAutoShelterGlass", BuildShelterGlassMesh(), _glassMat, useCustom: false, shadows: false);
     }
 
-    private PropBatch CreateBatch(string name, ArrayMesh mesh, Material mat, bool useCustom, bool shadows)
+    private PropBatch CreateBatch(string name, ArrayMesh mesh, Material? mat, bool useCustom, bool shadows)
     {
         var mm = new MultiMesh
         {
@@ -723,29 +737,218 @@ public partial class WorldPropRenderer : Node3D
         }
     }
 
-    private static ArrayMesh BuildVineTrellisMesh()
+    private static float VineHash(int a, int b)
     {
-        var mb = new MeshBuilder();
-        var woodCol = new Color(0.26f, 0.19f, 0.12f);
-        var wireCol = new Color(0.32f, 0.33f, 0.34f);
-        var vineOlive = new Color(0.20f, 0.35f, 0.11f);
-        var vineEmerald = new Color(0.27f, 0.46f, 0.13f);
-        var vineSunlit = new Color(0.35f, 0.50f, 0.14f);
+        uint h = (uint)(a * 374761393 + b * 668265263);
+        h = (h ^ (h >> 13)) * 1274126177u;
+        return ((h ^ (h >> 16)) & 0x00FFFFFFu) / 16777215f;
+    }
 
-        // Single slim sunlit vineyard trellis row aligned along contour (+X), embedded 0.25m into slope
+    /// <summary>
+    /// Procedural alpha-scissored late-autumn Valais grapevine (<c>Vitis vinifera</c>) leaf-spray
+    /// cluster texture: 28 overlapping broad palmate/lobed vine leaves around gnarled shoot stems.
+    /// </summary>
+    private static ImageTexture BuildGrapevineLeafTexture(int n)
+    {
+        var rgba = new byte[n * n * 4];
+        const int LeafCount = 28;
+        var lx = new float[LeafCount];
+        var ly = new float[LeafCount];
+        var lRad = new float[LeafCount];
+        var lAng = new float[LeafCount];
+        var lTone = new float[LeafCount];
+        var lWarm = new float[LeafCount];
+
+        float golden = 2.39996323f;
+        for (int i = 0; i < LeafCount; i++)
+        {
+            float t = (i + 0.5f) / LeafCount;
+            float r = 0.06f + 0.34f * MathF.Sqrt(t);
+            float ang = i * golden + (VineHash(i, 3) - 0.5f) * 0.5f;
+            lx[i] = 0.50f + MathF.Cos(ang) * r * 1.05f;
+            ly[i] = 0.50f + MathF.Sin(ang) * r * 0.96f;
+            lRad[i] = 0.082f + 0.046f * VineHash(i, 7);
+            lAng[i] = ang + (VineHash(i, 11) - 0.5f) * 1.2f;
+            lTone[i] = 0.66f + 0.38f * VineHash(i, 17);
+            lWarm[i] = VineHash(i, 23);
+        }
+
+        for (int y = 0; y < n; y++)
+        {
+            float v = (y + 0.5f) / n;
+            for (int x = 0; x < n; x++)
+            {
+                float u = (x + 0.5f) / n;
+                int idx = (y * n + x) * 4;
+
+                float alpha = 0f;
+                float bestZ = -1f;
+                // Mipmap-safe neutral olive-ochre background color
+                float rCol = 0.78f, gCol = 0.80f, bCol = 0.58f;
+
+                // Woody vine shoot cane running diagonally across cluster
+                float caneDist = MathF.Abs((u - 0.50f) * 0.45f + (v - 0.54f) * 0.89f - MathF.Sin(u * 8f) * 0.025f);
+                if (u > 0.14f && u < 0.86f && caneDist < 0.014f)
+                {
+                    alpha = 1f;
+                    bestZ = 0.10f;
+                    rCol = 0.44f; gCol = 0.34f; bCol = 0.24f;
+                }
+
+                for (int i = 0; i < LeafCount; i++)
+                {
+                    float dx = u - lx[i];
+                    float dy = v - ly[i];
+                    float dist = MathF.Sqrt(dx * dx + dy * dy);
+                    if (dist > lRad[i] * 1.28f) continue;
+
+                    // 5-lobed palmate grapevine leaf silhouette modulation
+                    float theta = MathF.Atan2(dy, dx) - lAng[i];
+                    float lobes = 0.80f + 0.22f * MathF.Cos(theta * 5.0f) + 0.08f * MathF.Cos(theta * 3.0f);
+                    float effR = lRad[i] * lobes;
+                    float nr = dist / MathF.Max(1e-4f, effR);
+                    if (nr < 1.0f)
+                    {
+                        float cov = Math.Clamp((1.0f - nr) * 4.5f, 0f, 1f);
+                        float vein = MathF.Pow(MathF.Max(0f, MathF.Cos(theta * 5.0f)), 4f) * (1.0f - nr);
+                        float z = 0.2f + i * 0.02f + (1.0f - nr) * 0.15f;
+                        if (z > bestZ || cov > alpha)
+                        {
+                            alpha = MathF.Max(alpha, cov);
+                            bestZ = z;
+                            float tone = lTone[i] * (0.86f + 0.18f * (1.0f - nr)) * (1.0f + 0.08f * vein);
+                            // Dappled sunlit olive-green to warm golden-ochre leaf variation
+                            rCol = Math.Clamp(tone * (0.94f + 0.18f * lWarm[i]), 0f, 1f);
+                            gCol = Math.Clamp(tone * (1.02f - 0.06f * lWarm[i]), 0f, 1f);
+                            bCol = Math.Clamp(tone * (0.76f - 0.10f * lWarm[i]), 0f, 1f);
+                        }
+                    }
+                }
+
+                rgba[idx + 0] = (byte)Math.Clamp((int)(rCol * 255f + 0.5f), 0, 255);
+                rgba[idx + 1] = (byte)Math.Clamp((int)(gCol * 255f + 0.5f), 0, 255);
+                rgba[idx + 2] = (byte)Math.Clamp((int)(bCol * 255f + 0.5f), 0, 255);
+                rgba[idx + 3] = (byte)Math.Clamp((int)(alpha * 255f + 0.5f), 0, 255);
+            }
+        }
+
+        var img = Image.CreateFromData(n, n, false, Image.Format.Rgba8, rgba);
+        img.GenerateMipmaps();
+        return ImageTexture.CreateFromImage(img);
+    }
+
+    private static ArrayMesh BuildVineTrellisMesh(Material woodMat, Material foliageMat)
+    {
+        var wood = new MeshBuilder();
+        var stakeCol = new Color(0.28f, 0.22f, 0.16f);
+        var trunkCol = new Color(0.22f, 0.16f, 0.11f);
+        var wireCol = new Color(0.36f, 0.37f, 0.38f);
+
+        // Weathered wooden trellis stakes aligned along contour (+X), embedded 0.25m into slope
         foreach (float sx in new[] { -1.85f, 0.0f, +1.85f })
         {
-            mb.AddBox(new Vector3(sx, 0.325f, 0f), new Vector3(0.06f, 1.15f, 0.06f), woodCol);
+            wood.AddBox(new Vector3(sx, 0.34f, 0f), new Vector3(0.055f, 1.18f, 0.055f), stakeCol);
         }
-        mb.AddBox(new Vector3(0f, 0.42f, 0f), new Vector3(3.75f, 0.025f, 0.025f), wireCol);
-        mb.AddBox(new Vector3(0f, 0.74f, 0f), new Vector3(3.75f, 0.025f, 0.025f), wireCol);
+        // Galvanized Guyot training wires
+        wood.AddBox(new Vector3(0f, 0.42f, 0f), new Vector3(3.75f, 0.018f, 0.018f), wireCol);
+        wood.AddBox(new Vector3(0f, 0.76f, 0f), new Vector3(3.75f, 0.018f, 0.018f), wireCol);
 
-        // Slender airy leafy vine canopy strips (0.22m wide, 0.45..1.15m height)
-        mb.AddBox(new Vector3(0f, 0.61f, 0f), new Vector3(3.55f, 0.32f, 0.22f), vineOlive);
-        mb.AddBox(new Vector3(-1.12f, 0.88f, +0.01f), new Vector3(0.98f, 0.28f, 0.19f), vineEmerald);
-        mb.AddBox(new Vector3(0.0f, 0.94f, -0.01f), new Vector3(1.06f, 0.32f, 0.20f), vineSunlit);
-        mb.AddBox(new Vector3(+1.12f, 0.87f, +0.01f), new Vector3(0.96f, 0.26f, 0.18f), vineEmerald);
-        return mb.ToArrayMesh();
+        // 5 gnarled Valais vine stocks (woody trunk + horizontal Guyot fruiting cane)
+        float[] stockX = { -1.44f, -0.72f, 0.0f, +0.72f, +1.44f };
+        for (int s = 0; s < stockX.Length; s++)
+        {
+            float x = stockX[s];
+            float leanZ = (VineHash(s, 5) - 0.5f) * 0.05f;
+            wood.AddBox(new Vector3(x, 0.18f, leanZ), new Vector3(0.055f, 0.56f, 0.055f), trunkCol);
+            wood.AddBox(new Vector3(x + 0.16f, 0.44f, leanZ * 0.5f), new Vector3(0.54f, 0.035f, 0.038f), trunkCol);
+        }
+
+        // Organic, sunlit late-autumn Valais grapevine leaf-spray canopy (Surface 1, alpha-scissored)
+        var foliage = new MeshBuilder();
+        Color[] autumnPalette =
+        {
+            new Color(0.38f, 0.45f, 0.19f), // sunlit Valais vine olive-green
+            new Color(0.49f, 0.50f, 0.20f), // warm golden-olive
+            new Color(0.60f, 0.48f, 0.19f), // late-autumn Valais amber-gold
+            new Color(0.30f, 0.37f, 0.16f), // deep shaded vine leaf
+            new Color(0.54f, 0.36f, 0.17f), // russet-bronze autumn accent
+        };
+
+        const int ClusterCount = 46;
+        for (int i = 0; i < ClusterCount; i++)
+        {
+            float t = (i + 0.5f) / ClusterCount;
+            float h1 = VineHash(i, 13);
+            float h2 = VineHash(i, 29);
+            float h3 = VineHash(i, 47);
+            float h4 = VineHash(i, 71);
+
+            float cx = -1.78f + t * 3.56f + (h1 - 0.5f) * 0.18f;
+            // Undulating organic top profile peaking gently over the 5 vine stocks
+            float stockWave = 0.5f + 0.5f * MathF.Cos(cx * 4.35f);
+            float cy = 0.48f + h2 * (0.46f + 0.22f * stockWave);
+            float cz = (h3 - 0.5f) * 0.38f;
+            var center = new Vector3(cx, cy, cz);
+
+            float sz = 0.40f + 0.26f * h4;
+            float hw = sz * 0.55f;
+            float hh = sz * 0.50f;
+
+            // Alternate along-row, oblique, and sun-catching canopy orientations
+            float yaw = (i % 3) switch
+            {
+                0 => (h1 - 0.5f) * 0.55f,             // facing front/back of terrace row
+                1 => 1.5707963f + (h2 - 0.5f) * 0.7f, // cross-row depth fill
+                _ => 0.78f + (h3 - 0.5f) * 1.1f       // oblique sunlit shoots
+            };
+            float pitch = (h4 - 0.45f) * 0.85f;
+            var right = new Vector3(MathF.Cos(yaw), MathF.Sin(pitch) * 0.36f, MathF.Sin(yaw)).Normalized();
+            var up = new Vector3(-MathF.Sin(yaw) * MathF.Sin(pitch) * 0.42f, MathF.Cos(pitch) * 0.86f + 0.22f, MathF.Cos(yaw) * MathF.Sin(pitch) * 0.42f).Normalized();
+
+            // Upward + outward hemisphere-biased normal so alpine sun illuminates leaf clusters softly
+            var outZ = cz >= 0f ? Vector3.Back : Vector3.Forward;
+            var nBase = (Vector3.Up * 0.76f + outZ * 0.42f + right * ((h1 - 0.5f) * 0.25f)).Normalized();
+
+            // Upper sunlit shoots lean warmer golden-amber; lower interior clusters stay richer olive
+            int palIdx = cy > 0.86f
+                ? (h3 > 0.58f ? 2 : (h3 > 0.22f ? 1 : 4))
+                : (cy < 0.62f ? (h2 > 0.45f ? 3 : 0) : (h4 > 0.65f ? 1 : 0));
+            var col = autumnPalette[palIdx];
+            float shade = 0.84f + 0.26f * Math.Clamp((cy - 0.42f) / 0.72f, 0f, 1f);
+            col = new Color(col.R * shade, col.G * shade, col.B * shade, 1f);
+
+            float u0 = (i & 1) == 0 ? 0f : 1f;
+            float u1 = 1f - u0;
+            int vBase = foliage.Pos.Count;
+            foliage.Pos.Add(center - right * hw - up * hh);
+            foliage.Pos.Add(center + right * hw - up * hh);
+            foliage.Pos.Add(center + right * hw + up * hh);
+            foliage.Pos.Add(center - right * hw + up * hh);
+
+            foliage.Norm.Add(nBase); foliage.Norm.Add(nBase); foliage.Norm.Add(nBase); foliage.Norm.Add(nBase);
+            foliage.Uv.Add(new Vector2(u0, 1f));
+            foliage.Uv.Add(new Vector2(u1, 1f));
+            foliage.Uv.Add(new Vector2(u1, 0f));
+            foliage.Uv.Add(new Vector2(u0, 0f));
+            foliage.Col.Add(col); foliage.Col.Add(col); foliage.Col.Add(col); foliage.Col.Add(col);
+
+            foliage.Idx.Add(vBase + 0); foliage.Idx.Add(vBase + 1); foliage.Idx.Add(vBase + 2);
+            foliage.Idx.Add(vBase + 0); foliage.Idx.Add(vBase + 2); foliage.Idx.Add(vBase + 3);
+        }
+
+        var mesh = wood.ToArrayMesh();
+        mesh.SurfaceSetMaterial(0, woodMat);
+
+        var arr = new Godot.Collections.Array();
+        arr.Resize((int)Mesh.ArrayType.Max);
+        arr[(int)Mesh.ArrayType.Vertex] = foliage.Pos.ToArray();
+        arr[(int)Mesh.ArrayType.Normal] = foliage.Norm.ToArray();
+        arr[(int)Mesh.ArrayType.TexUV] = foliage.Uv.ToArray();
+        arr[(int)Mesh.ArrayType.Color] = foliage.Col.ToArray();
+        arr[(int)Mesh.ArrayType.Index] = foliage.Idx.ToArray();
+        mesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, arr);
+        mesh.SurfaceSetMaterial(1, foliageMat);
+        return mesh;
     }
 
     private static ArrayMesh BuildMailboxMesh()

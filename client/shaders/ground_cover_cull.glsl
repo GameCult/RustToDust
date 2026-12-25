@@ -196,6 +196,22 @@ float resolveSurfaceHeight(vec2 worldXz, float halfArena, bool isSion, out bool 
     }
 }
 
+bool isInTourbillonPathCorridor(vec2 worldXz) {
+    // Hard exclusion for Bram's Tourbillon cobbled steps, left kerb wall & right limestone parapet/handrail
+    // (mirrors _emit_tourbillon_cobbled_path in bake_sion_streets_planar.py: cam=(241.351, -512.0), yaw=257.544 deg)
+    vec2 rel = worldXz - vec2(241.351, -512.0);
+    const vec2 fwd = vec2(-0.9764625, 0.2156873);
+    const vec2 right = vec2(-0.2156873, -0.9764625);
+    float s = dot(rel, fwd);
+    if (s < -3.5 || s > 47.0) {
+        return false;
+    }
+    float lat = dot(rel, right);
+    float latCurve = (s > 12.0) ? (-0.018 * pow(s - 12.0, 1.35)) : 0.0;
+    float dLat = lat - latCurve;
+    return (dLat >= -1.65 && dLat <= 1.80);
+}
+
 void main() {
     uint stage = u_push.dispatchParams.x;
     if (stage == 0u) {
@@ -271,6 +287,9 @@ void main() {
     vec4 sionMask = vec4(0.0);
     vec2 innerUv = vec2(0.0);
     if (isSion) {
+        if (borderDist <= 0.0 && isInTourbillonPathCorridor(worldXz)) {
+            return;
+        }
         innerUv = clamp((worldXz + halfArena) / mapSize, vec2(0.0), vec2(1.0));
         if (borderDist <= 0.0) {
             if (textureLod(u_bldgExclTex, innerUv, 0.0).r >= 0.50) {
@@ -290,7 +309,7 @@ void main() {
                 sionMask = mix(sionMask, vec4(om.r, om.g, om.b, 0.0), ow);
             }
         }
-        if (sionMask.b >= 0.30 || sionMask.a >= 0.08) {
+        if (sionMask.b >= 0.24 || sionMask.a >= 0.08) {
             return;
         }
     }
@@ -396,15 +415,16 @@ void main() {
         bool hasLidarVeg = hasVegDensityBit && vegDens.a > 0.5 && borderDist <= 0.0;
 
         if (ringId == 0u) {
-            // Ring 1 (Cmd 2): Close-in 3D angular Valais limestone scree chunks on rocky/sloped terrain (UNCHANGED)
-            if (!blockedForScree && camDist <= 75.0 && slopeNy >= 0.32 && (mask.r > 0.22 || slopeNy < 0.80 || craterDelta > 0.15)) {
+            // Ring 1 (Cmd 2): Close-in embedded Valais limestone scree cobbles (compact & deeply seated, zero giant 4-tri wedges)
+            if (!blockedForScree && camDist <= 68.0 && slopeNy >= 0.34 && (mask.r > 0.24 || slopeNy < 0.78 || craterDelta > 0.15)) {
                 float rndRockKeep = hash21(cellId + vec2(113.7, 59.1));
-                if (rndRockKeep < 0.34) {
+                if (rndRockKeep < 0.30) {
                     uint rockLocal = atomicAdd(u_indirect.cmds[2].instanceCount, 1u);
                     if (rockLocal < CMD2_MAX_INSTANCES) {
-                        float rockFade = 1.0 - smoothstep(55.0, 75.0, camDist);
-                        float rockScale = mix(0.30, 0.92, rndScale) * mix(0.65, 1.0, rockFade);
-                        float rockY = groundY - (0.06 + (1.0 - slopeNy) * 0.42) * rockScale;
+                        float rockNearCompact = mix(0.52, 1.0, smoothstep(3.0, 14.0, camDist));
+                        float rockFade = 1.0 - smoothstep(48.0, 68.0, camDist);
+                        float rockScale = mix(0.10, 0.28, rndScale) * rockNearCompact * mix(0.65, 1.0, rockFade);
+                        float rockY = groundY - (0.14 + (1.0 - slopeNy) * 0.46) * rockScale;
                         float rockSun = smoothstep(-0.18, 0.45, dot(normal, u_frame.sunDirEnergy.xyz));
                         GroundCoverInstance rockInst;
                         rockInst.posScale = vec4(worldXz.x, rockY, worldXz.y, rockScale);
@@ -417,27 +437,30 @@ void main() {
 
             // Ring 1 (Cmd 0): 100% Opaque Valais Dry Steppe Grass, Shaggy Weeds & Sparse Patchy Floral Specks
             // Feathered meadow-to-forest & road-verge transitions via u_vegDensityTex + u_baseMaskTex + 3-octave ecoPatch fBm
-            bool isRockySteppe = (mask.r > 0.20 || slopeNy < 0.80);
-            bool isRoadVerge = (mask.b > 0.06 && mask.b < 0.28);
+            bool isRockySteppe = (mask.r > 0.14 || slopeNy < 0.86 || groundY > 35.0);
+            bool isRoadVerge = (mask.b > 0.05 && mask.b < 0.22);
             float vegFeather = smoothstep(0.08, 0.32, mask.g + (ecoPatch - 0.5) * 0.16);
             float rockFeather = smoothstep(0.16, 0.42, mask.r + (ecoPatch - 0.5) * 0.12) * smoothstep(0.42, 0.62, slopeNy);
             float surfaceFeather = max(vegFeather, rockFeather);
-            float roadVergeFeather = smoothstep(0.28, 0.10, mask.b);
+            float roadVergeFeather = smoothstep(0.22, 0.07, mask.b);
             float forestFeather = hasLidarVeg ? mix(1.0, 0.34, smoothstep(0.45, 0.88, vegDens.r)) : 1.0;
             if (blockedForFoliage || slopeNy < 0.42 || surfaceFeather <= 0.02 || roadVergeFeather <= 0.02) {
                 return;
             }
 
-            // Dense continuous near-field turf (0.60m spacing) with smooth mid-range thinning inside 131,072 Cmd 0 budget
-            float nearBoost = mix(0.95, 0.62, smoothstep(22.0, 56.0, camDist));
+            // Dense continuous near-field turf (0.60m spacing) with lush, low-hugging alpine fescue cushions on rocky scree slopes
+            float nearBoost = isRockySteppe
+                ? mix(1.48, 0.92, smoothstep(22.0, 56.0, camDist))
+                : mix(1.00, 0.62, smoothstep(20.0, 56.0, camDist));
+            float rockyClump = ecoPatch * 0.54 + driftMicro * 0.46;
             float driftWeight = isRockySteppe
-                ? smoothstep(0.26, 0.74, ecoPatch)
+                ? smoothstep(0.12, 0.44, rockyClump)
                 : smoothstep(0.22, 0.70, ecoPatch);
             float patchFactor = isRockySteppe
-                ? mix(0.18, 0.96, driftWeight)
+                ? mix(0.76, 1.00, driftWeight)
                 : mix(0.22, 1.00, driftWeight);
-            float slopeKeep = mix(0.45, 1.0, smoothstep(0.42, 0.68, slopeNy));
-            float distKeep = mix(1.0, 0.14, smoothstep(34.0, maxR, camDist));
+            float slopeKeep = mix(0.55, 1.0, smoothstep(0.42, 0.68, slopeNy));
+            float distKeep = mix(1.0, 0.18, smoothstep(38.0, maxR, camDist));
             float keepProb = min(1.0, nearBoost * patchFactor * surfaceFeather * roadVergeFeather * forestFeather * slopeKeep * distKeep * u_push.ringExtents.z);
             if (rndKeep > keepProb) {
                 return;
@@ -445,34 +468,39 @@ void main() {
 
             // Deterministic Valais Steppe Species Prevalence (mirrors GroundCoverLayout.ClassifyValaisSteppeSpecies):
             // 80-85% coarse dry steppe fescue/brome grass, 12-16% shaggy weeds & dry seed stalks, <= 1-2% localized faint floral specks.
+            // On rocky Tourbillon/Valere slopes, suppress tall spiky weed stalks in favor of compact fine alpine fescue cushions.
             float speciesRnd = hash21(cellId + vec2(157.3, 83.1));
             float floraPatch = valueNoise(worldXz * 0.032 + vec2(4.7, -8.3)) * 0.65
                              + valueNoise(worldXz * 0.110 + vec2(-3.1, 6.2)) * 0.35;
             bool isRoadOrRockyVerge = isRockySteppe || isRoadVerge;
-            float weedThresh = 0.145 + (isRoadOrRockyVerge ? 0.030 : 0.0);
+            float weedThresh = isRockySteppe ? 0.060 : (0.145 + (isRoadVerge ? 0.030 : 0.0));
 
             float speciesScale = 1.0;
             if (floraPatch > 0.68 && speciesRnd < 0.10) {
                 // <= 1-2% localized faint floral specks: 0.36 = dusty off-white yarrow, 0.42 = dull faded hawkweed
                 biomeKind = (hash21(cellId + vec2(211.7, 97.3)) < 0.60) ? 0.36 : 0.42;
-                speciesScale = mix(0.95, 1.28, rndScale);
+                speciesScale = isRockySteppe ? mix(0.48, 0.72, rndScale) : mix(0.78, 1.08, rndScale);
             } else if (speciesRnd < weedThresh) {
-                // 12-16% shaggy weeds & dry seed stalks (mugwort/thistle/dock/plantain)
+                // Shaggy weeds & dry seed stalks (mugwort/thistle/dock/plantain) — compact on steep rocky paths (zero X-spikes)
                 biomeKind = isRoadOrRockyVerge ? 0.26 : 0.22;
-                speciesScale = mix(1.12, 1.52, rndScale);
+                speciesScale = isRockySteppe
+                    ? mix(0.42, 0.64, rndScale)
+                    : mix(0.92, 1.24, rndScale);
             } else {
-                // 80-85% coarse dry steppe fescue/brome tussocks
+                // 80-93% dry steppe fescue/brome tussocks — dense fine low-hugging alpine cushions on limestone scree
                 biomeKind = isRockySteppe ? 0.12 : 0.02;
                 speciesScale = isRockySteppe
-                    ? mix(0.66, 1.18, rndScale)
-                    : mix(0.78, 1.32, rndScale);
+                    ? mix(0.54, 0.86, rndScale)
+                    : mix(0.68, 1.12, rndScale);
             }
 
             float edgeTaper = mix(1.0, 0.58, smoothstep(maxR * 0.80, maxR, camDist));
-            float patchScale = mix(0.68, 1.34, driftWeight) * mix(0.72, 1.0, surfaceFeather);
+            float patchScale = isRockySteppe
+                ? (mix(0.74, 1.14, driftWeight) * mix(0.82, 1.0, surfaceFeather))
+                : (mix(0.68, 1.34, driftWeight) * mix(0.72, 1.0, surfaceFeather));
             finalScale = u_push.ringExtents.y * speciesScale * patchScale * mix(1.0, 1.28, smoothstep(50.0, maxR * 0.90, camDist)) * edgeTaper;
-            // Extra slope sink (vertex shader adds base 0.03m) so cliff-shelf tussocks hug steep rock without floating
-            groundY -= (1.0 - slopeNy) * 0.16;
+            // Gentle slope sink (vertex shader adds base 0.03m) so alpine tussocks hug slopes without sinking underground
+            groundY -= (1.0 - slopeNy) * 0.06;
         } else {
             // Ring 2 (<= ring2MaxM) and Ring 3 (ring3MinM..ring3MaxM) -> Cmd 1 Woody Shrubs & Vineyard Canes
             if (slopeNy < 0.34) {
@@ -505,11 +533,11 @@ void main() {
 
             if (isVineyardZone) {
                 float rowBand = fract(groundY * 0.52);
-                if (rowBand > 0.62) {
+                if (rowBand > 0.72) {
                     return;
                 }
-                float vineCluster = hasLidarVeg ? mix(0.10, 1.38, vegDens.r) : 1.0;
-                float keepProb = (ringId == 1u ? 0.78 : 0.70) * vineCluster * ringBlend * u_push.ringExtents.z;
+                float vineCluster = hasLidarVeg ? mix(0.16, 1.42, vegDens.r) : 1.0;
+                float keepProb = (ringId == 1u ? 0.88 : 0.78) * vineCluster * ringBlend * u_push.ringExtents.z;
                 if (rndKeep > keepProb) {
                     return;
                 }
@@ -523,15 +551,17 @@ void main() {
                     : (mix(1.00, 1.42, rndScale) * vineNear * vineFarBoost);
                 finalScale = u_push.ringExtents.y * vineScale;
             } else if (isCliffScrub) {
-                float keepProb = (ringId == 1u ? 0.78 : 0.62) * shrubCluster * ringBlend * u_push.ringExtents.z;
+                // Clustered dry Valais alpine scrub cushions hugging limestone ledges (stronger micro-patch grouping)
+                float cliffPatch = smoothstep(0.30, 0.78, ecoPatch);
+                float keepProb = (ringId == 1u ? 0.84 : 0.66) * mix(0.28, 1.28, cliffPatch) * shrubCluster * ringBlend * u_push.ringExtents.z;
                 if (rndKeep > keepProb) {
                     return;
                 }
                 biomeKind = 1.0 + atlasVar;
-                // Compact gnarled woody Valais cliff scrub (0.6..1.3m, or LiDAR height when present)
+                // Compact gnarled woody Valais cliff scrub (0.55..1.35m, or LiDAR height when present)
                 float baseCliffScale = hasLidarVeg
                     ? clamp(lidarHeightM / 1.45, 0.35, 1.45)
-                    : mix(0.36, 0.68, clamp(rndScale * 0.65 + ecoPatch * 0.35, 0.0, 1.0));
+                    : mix(0.38, 0.76, clamp(rndScale * 0.55 + cliffPatch * 0.45, 0.0, 1.0));
                 finalScale = u_push.ringExtents.y * baseCliffScale;
             } else if (isEmbankment) {
                 float keepProb = (ringId == 1u ? 0.62 : 0.52) * shrubCluster * ringBlend * u_push.ringExtents.z;

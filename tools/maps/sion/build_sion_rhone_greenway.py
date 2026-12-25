@@ -607,6 +607,7 @@ def _build_in_blender(out_dir: pathlib.Path, preview_dir: pathlib.Path | None) -
             "galv_steel": _make_pbr_mat("GalvanizedSteel", None, base_col=(0.64, 0.67, 0.70, 1.0), roughness=0.38, metallic=0.85),
             "dark_steel": _make_pbr_mat("DarkSteel", None, base_col=(0.06, 0.07, 0.08, 1.0), roughness=0.36, metallic=0.88),
             "swiss_red": _make_pbr_mat("SuisseMobileRed", None, base_col=(0.64, 0.025, 0.030, 1.0), roughness=0.32, metallic=0.10),
+            "swiss_yellow": _make_pbr_mat("SwissPathYellow", None, base_col=(0.88, 0.72, 0.06, 1.0), roughness=0.58, metallic=0.0),
             "vita_green": _make_pbr_mat("VitaParcoursGreen", None, base_col=(0.025, 0.24, 0.09, 1.0), roughness=0.36, metallic=0.18),
             "stainless": _make_pbr_mat("StainlessSteel", None, base_col=(0.78, 0.80, 0.82, 1.0), roughness=0.20, metallic=0.96),
             "solar": _make_pbr_mat("SolarPanelCells", tex["solar"], roughness=0.16, metallic=0.35),
@@ -781,9 +782,14 @@ def _build_in_blender(out_dir: pathlib.Path, preview_dir: pathlib.Path | None) -
         # -1.00 m buried concrete skirt + pad_top = +0.14 m
         mb.add_box((0, 0, -0.50), (2.28, 1.48, 1.00), mat="concrete", uv_scale=0.55)
         mb.add_box((0, 0, 0.07), (2.40, 1.60, 0.14), mat="concrete", uv_scale=0.60)
-        # Subtle border curb
+        # Subtle stone border curb + Swiss yellow shared-path lane stripe (matching rhone_promenade_way.jpg)
         mb.add_box((0, 0.74, 0.155), (2.40, 0.12, 0.03), mat="stone_rubble", uv_scale=0.8)
         mb.add_box((0, -0.74, 0.155), (2.40, 0.12, 0.03), mat="stone_rubble", uv_scale=0.8)
+        mb.add_box((0, -0.56, 0.143), (2.28, 0.09, 0.008), mat="swiss_yellow")
+        # Compact galvanized Swiss greenway litter bin on far-right corner
+        mb.add_cyl((1.02, 0.44, 0.48), 0.035, 0.035, 0.68, segs=8, mat="dark_steel")
+        mb.add_cyl((1.02, 0.44, 0.68), 0.14, 0.15, 0.44, segs=10, mat="galv_steel")
+        mb.add_cyl((1.02, 0.44, 0.94), 0.16, 0.12, 0.08, segs=10, mat="dark_steel")
 
         # Left: Iconic Swiss red SuisseMobile wayfinding & map totem
         mb.add_box((-0.55, 0.08, 0.20), (0.34, 0.28, 0.12), mat="dark_steel")
@@ -842,19 +848,23 @@ def _build_in_blender(out_dir: pathlib.Path, preview_dir: pathlib.Path | None) -
 
     def build_timber_overlook_deck(mats):
         mb = MeshBuilder("rhone_timber_overlook_deck", mats)
-        # -1.40 m buried stone-crib skirt for levee banks
+        # -1.40 m buried stone-crib skirt for levee banks + chamfered stone floodwall collar
         mb.add_box((0, 0, -0.70), (4.42, 2.62, 1.40), mat="stone_rubble", uv_scale=0.42)
+        mb.add_box((0, 0, -0.02), (4.54, 2.74, 0.12), mat="concrete", uv_scale=0.48)
         # Steel perimeter ledger frame
         mb.add_box((0, 0, 0.09), (4.60, 2.80, 0.18), mat="dark_steel")
         # Weathered larch planked deck surface (pad_top = +0.24 m)
         mb.add_box((0, 0, 0.21), (4.56, 2.76, 0.06), mat="larch", uv_scale=0.50)
 
-        # Heavy corner & intermediate larch guardrail posts (front overlooking river is -Y)
+        # Heavy corner & intermediate larch guardrail posts with dark-steel base shoes (front overlooking river is -Y)
         post_h = 1.08
         pz = 0.24 + post_h * 0.5
         for px in (-2.18, -0.74, 0.74, 2.18):
+            mb.add_box((px, -1.28, 0.28), (0.16, 0.16, 0.08), mat="dark_steel")
             mb.add_box((px, -1.28, pz), (0.12, 0.12, post_h), mat="larch_dark")
         for py in (-0.42, 0.42, 1.28):
+            mb.add_box((-2.18, py, 0.28), (0.16, 0.16, 0.08), mat="dark_steel")
+            mb.add_box((2.18, py, 0.28), (0.16, 0.16, 0.08), mat="dark_steel")
             mb.add_box((-2.18, py, pz), (0.12, 0.12, post_h), mat="larch_dark")
             mb.add_box((2.18, py, pz), (0.12, 0.12, post_h), mat="larch_dark")
 
@@ -875,11 +885,15 @@ def _build_in_blender(out_dir: pathlib.Path, preview_dir: pathlib.Path | None) -
         mb.add_cyl((1.27, -0.94, 1.48), 0.055, 0.068, 0.28, segs=10, rot_deg=(82, 0, 0), mat="stainless")
         mb.add_cyl((1.43, -0.94, 1.48), 0.055, 0.068, 0.28, segs=10, rot_deg=(82, 0, 0), mat="stainless")
 
-        # Built-in weathered larch viewing bench along left side
+        # Built-in weathered larch viewing bench with slatted backrest along left side
         mb.add_box((-1.62, 0.18, 0.44), (0.48, 0.10, 0.40), mat="dark_steel")
         mb.add_box((-1.62, -0.78, 0.44), (0.48, 0.10, 0.40), mat="dark_steel")
         for sx in (-1.78, -1.62, -1.46):
             mb.add_box((sx, -0.30, 0.66), (0.12, 1.46, 0.05), mat="larch")
+        for by in (-0.78, 0.18):
+            mb.add_box((-1.88, by, 0.86), (0.06, 0.08, 0.44), rot_deg=(0, -10, 0), mat="dark_steel")
+        for bz in (0.82, 0.98):
+            mb.add_box((-1.90, -0.30, bz), (0.045, 1.46, 0.11), rot_deg=(0, -10, 0), mat="larch")
 
         # Bronze birdwatching / elevation plaque mounted on front-left handrail facing deck (+Y)
         mb.add_box((-0.10, -1.19, 1.16), (0.86, 0.05, 0.34), mat="dark_steel")
@@ -1060,6 +1074,12 @@ def _build_in_blender(out_dir: pathlib.Path, preview_dir: pathlib.Path | None) -
         mb.add_box((0, 0, -0.50), (4.06, 2.46, 1.00), mat="stone_rubble", uv_scale=0.45)
         mb.add_box((0, 0, 0.07), (4.20, 2.60, 0.14), mat="dark_steel")
         mb.add_box((0, 0, 0.14), (4.16, 2.56, 0.04), mat="larch", uv_scale=0.52)
+        # Low Valais river-stone floodwall edge & galvanized safety rail along river-facing (-Y) front
+        mb.add_box((0, -1.24, 0.34), (4.12, 0.22, 0.38), mat="stone_rubble", uv_scale=0.55)
+        mb.add_box((0, -1.24, 0.56), (4.18, 0.28, 0.07), mat="concrete", uv_scale=0.55)
+        for rx in (-1.85, 0.0, 1.85):
+            mb.add_cyl((rx, -1.24, 0.72), 0.022, 0.022, 0.28, segs=8, mat="dark_steel")
+        mb.add_cyl_between((-1.95, -1.24, 0.86), (1.95, -1.24, 0.86), 0.022, 0.022, segs=8, mat="galv_steel")
 
         # Twin ergonomic slatted timber wave loungers
         def add_wave_lounger(cx: float):
@@ -1323,8 +1343,8 @@ def _place_in_venv(out_dir: pathlib.Path) -> None:
         return False
 
     # 4) Load FULL RSTR & FULL 3x3 RCGA neighborhood covering all candidate zones
-    # Target region: x in [-260, 1280], z in [160, 1180]
-    WX0, WX1, WZ0, WZ1 = -260.0, 1280.0, 160.0, 1180.0
+    # Target region: x in [-260, 1280], z in [-720, 1180] (covers Pont d'Herens, Route 572, Dixence & Domaine des Iles!)
+    WX0, WX1, WZ0, WZ1 = -260.0, 1280.0, -720.0, 1180.0
     print("[GREENWAY] Indexing RSTR & FULL 3x3 RCGA tiles...", flush=True)
     rstr = pcp.RstrIndex(SION_MAP_DIR / "streets_sion.rstr")
     rstr_grid: dict[tuple[int, int], list[Any]] = {}
@@ -1620,6 +1640,22 @@ def _place_in_venv(out_dir: pathlib.Path) -> None:
     # 9) Compose authentic Valais riverside greenway zones along Rhone, Domaine des Iles & Borgne!
     rng = random.Random(202612215)
     zones = [
+        # Zone 0A: Pont d'Herens North Rhone Greenway (x: 740..1020, z: -700..-460)
+        ("rhone_herens_north_greenway", 740, 1020, -700, -460, [
+            "suissemobile_cycling_kiosk", "suissemobile_cycling_kiosk",
+            "rhone_timber_overlook_deck", "rhone_timber_overlook_deck",
+            "valais_riverside_grill_shelter",
+            "willow_boardwalk_lounger_bay", "willow_boardwalk_lounger_bay", "willow_boardwalk_lounger_bay",
+        ]),
+        # Zone 0B: Route 572 / Vissigen Rhone Greenway (x: 460..720, z: -180..200)
+        ("rhone_vissigen_572_greenway", 460, 720, -180, 200, [
+            "suissemobile_cycling_kiosk", "suissemobile_cycling_kiosk",
+            "rhone_timber_overlook_deck", "rhone_timber_overlook_deck", "rhone_timber_overlook_deck",
+            "alpine_calisthenics_workout_rig",
+            "valais_riverside_grill_shelter",
+            "ofev_hydrology_gauge_cabin",
+            "willow_boardwalk_lounger_bay", "willow_boardwalk_lounger_bay", "willow_boardwalk_lounger_bay",
+        ]),
         # Zone 1: Upper Rhone East Bank south of Vissigen (x: 650..1240, z: 200..440)
         ("rhone_east_vissigen_south", 650, 1240, 200, 440, [
             "suissemobile_cycling_kiosk", "suissemobile_cycling_kiosk",
@@ -1724,8 +1760,8 @@ def _place_in_venv(out_dir: pathlib.Path) -> None:
                 z_placed += 1
         print(f"  [ZONE] {zname:30s}: placed {z_placed:2d} / {len(assets):2d}", flush=True)
 
-    if not (65 <= len(placed) <= 85):
-        print(f"[GREENWAY] WARNING: placed count {len(placed)} outside 65-85 target window!", flush=True)
+    if not (85 <= len(placed) <= 125):
+        print(f"[GREENWAY] WARNING: placed count {len(placed)} outside 85-125 target window!", flush=True)
 
     # Save placements.json following exact SionCuratedPropsRenderer schema
     counts_by_asset = Counter(p["asset"] for p in placed)

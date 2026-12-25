@@ -1049,6 +1049,58 @@ namespace RustToDust.Core
         }
 
         /// <summary>
+        /// Expands a GPU feedback bitset of directly drawn pages (<paramref name="usedPageMask"/>)
+        /// bottom-up across the DAG so every ancestor parent page and sibling child page required
+        /// by <see cref="ComputePrefixResidentGroups"/> to keep those drawn clusters reachable is
+        /// also marked used and protected from LRU self-eviction.
+        /// </summary>
+        public void ExpandUsedPagesWithAncestors(ReadOnlySpan<uint> usedPageMask, Span<uint> outExpandedPageMask)
+        {
+            int requiredWords = PageBitsetWordCount;
+            if (outExpandedPageMask.Length < requiredWords)
+            {
+                throw new ArgumentException($"outExpandedPageMask length ({outExpandedPageMask.Length}) < PageBitsetWordCount ({requiredWords}).", nameof(outExpandedPageMask));
+            }
+            outExpandedPageMask.Clear();
+            int copyWords = Math.Min(requiredWords, usedPageMask.Length);
+            usedPageMask.Slice(0, copyWords).CopyTo(outExpandedPageMask);
+
+            if (_groupsTopDown.Length == 0)
+            {
+                return;
+            }
+
+            for (int gi = _groupsTopDown.Length - 1; gi >= 0; gi--)
+            {
+                ref readonly var g = ref _groupsTopDown[gi];
+                bool anyChildUsed = false;
+                for (int ci = 0; ci < g.Children.Length; ci++)
+                {
+                    int cPid = _clusters[g.Children[ci]].PageId;
+                    if (((outExpandedPageMask[cPid >> 5] >> (cPid & 31)) & 1u) != 0u)
+                    {
+                        anyChildUsed = true;
+                        break;
+                    }
+                }
+                if (!anyChildUsed)
+                {
+                    continue;
+                }
+                for (int ci = 0; ci < g.Children.Length; ci++)
+                {
+                    int cPid = _clusters[g.Children[ci]].PageId;
+                    outExpandedPageMask[cPid >> 5] |= 1u << (cPid & 31);
+                }
+                for (int pi = 0; pi < g.Parents.Length; pi++)
+                {
+                    int pPid = _clusters[g.Parents[pi]].PageId;
+                    outExpandedPageMask[pPid >> 5] |= 1u << (pPid & 31);
+                }
+            }
+        }
+
+        /// <summary>
         /// Expands a GPU-populated <paramref name="requestedGroupBitset"/> into the deduplicated list of
         /// non-resident child page IDs required to refine those groups.
         /// </summary>

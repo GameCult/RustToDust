@@ -1,0 +1,33 @@
+{
+  "landmark": "chateau_de_la_majorie_vidomnat",
+  "kit": "landmarks/majorie_vidomnat",
+  "coordinate_space": "sion_gltf_yup_meters",
+  "reference": "swisstopo swissSURFACE3D 0.5m LiDAR DSM (bids 2648, 2694, 2727, 2737) + refs/closeups/majorie_burgenwelt.jpg + refs/valere_majorie.jpg",
+  "replaces_cga_bids": [
+    2648,
+    2694,
+    2727,
+    2737
+  ],
+  "replaces_notes": "Suppress RCGA Majorie/Vidomnat keeps (2648 Musee d'Art wing, 2694 Main Keep, 2727 East Wing, 2737 Front Gatehouse).",
+  "total_bytes": 2066316,
+  "total_tris": 6361,
+  "placements": [
+    {
+      "kit": "landmarks/majorie_vidomnat",
+      "asset": "majorie_vidomnat",
+      "glb": "majorie_vidomnat.glb",
+      "x": -124.0,
+      "y": 60.0,
+      "z": -268.0,
+      "yOffset": 0.0,
+      "yaw_deg": 0.0,
+      "yawDeg": 0.0,
+      "scale": 1.0,
+      "alignToSlope": false,
+      "cullDistM": 2400.0,
+      "shadow": true,
+      "note": "LiDAR-fitted Chateau de la Majorie & Vidomnat: narrow SW-NE keep with dual crow-stepped gables & SE D-shaped stair turret, vaulted gatehouse loggia, east wing, L-shaped notched Musee d'Art with courtyard crow-stepped gable & banner, low stepped grey rubble terrace wall & east bastion"
+    }
+  ]
+}

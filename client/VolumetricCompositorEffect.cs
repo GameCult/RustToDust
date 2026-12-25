@@ -515,9 +515,9 @@ public sealed partial class VolumetricCompositorEffect : CompositorEffect
             out System.Numerics.Vector4 lv2,
             out System.Numerics.Vector4 lv3);
 
-        float precipOrFog = Math.Clamp(MathF.Max(precipAbs, farFogStrength * 0.55f), 0f, 1f);
-        float cloudBaseY = Mathf.Lerp(810f, 560f, precipOrFog);
-        float cloudTopY = cloudBaseY + Mathf.Lerp(1400f, 5700f, SmoothStep(0.15f, 1.0f, cloudType));
+        float stormFog = Math.Clamp(MathF.Max(precipAbs, MathF.Max(0f, farFogStrength - 0.80f) / 0.20f * 0.65f), 0f, 1f);
+        float cloudBaseY = Mathf.Lerp(2250f, 560f, stormFog);
+        float cloudTopY = cloudBaseY + Mathf.Lerp(1500f, 5700f, SmoothStep(0.15f, 1.0f, cloudType));
         int cloudMarchSteps = volSamples switch
         {
             VolumetricSamples.Low => 20,
@@ -529,7 +529,7 @@ public sealed partial class VolumetricCompositorEffect : CompositorEffect
 
         bool volFirstEmit = emitterCount > 0 && !_hadSmokeLastFrame;
         bool resetVolHistory = !_hasPrevViewProj || resetHistoryReq || volTexturesRecreated || camJumped || volFirstEmit;
-        bool godraysEnabled = cloudsEnabled && cloudCover >= 0.05f;
+        bool godraysEnabled = cloudsEnabled && (cloudCover >= 0.42f || precipAbs >= 0.05f || (farFogDensity >= 0.00035f && farFogStrength >= 0.76f));
         uint cloudFlags = (cloudsEnabled ? 1u : 0u)
                         | (resetHistory ? 2u : 0u)
                         | (godraysEnabled ? 4u : 0u)

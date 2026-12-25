@@ -62,7 +62,10 @@ class TestSionPlanarStreetsCut43c(unittest.TestCase):
             tb, g0, g1, n, n, bsp.CURB_RISE_M, bsp.CURB_RISE_M,
             0.0, 5.0, 40, add_collision=False,
         )
-        self.assertEqual(len(tb.r_tris), 6)
+        non_skirt = [t for t, f in zip(tb.r_tris, tb.r_feat) if (f & bsp.FEAT_OUTER_SKIRT) == 0]
+        skirt = [t for t, f in zip(tb.r_tris, tb.r_feat) if (f & bsp.FEAT_OUTER_SKIRT) != 0]
+        self.assertEqual(len(non_skirt), 6)
+        self.assertEqual(len(skirt), 4)
         self.assertTrue(all(s == bsp.SURF_GRANITE_CURB for s in tb.r_surf))
         self.assertAlmostEqual(float(cop0[1] - g0[1]), 0.14, places=3)
         self.assertAlmostEqual(float(cop1[1] - g1[1]), 0.14, places=3)
@@ -182,8 +185,12 @@ class TestSionPlanarStreetsCut43c(unittest.TestCase):
     def _measure_horiz_overlap_m2(tiles: dict) -> tuple[float, int]:
         from shapely.strtree import STRtree
 
-        polys = []
+        overlap_a = 0.0
+        pairs = 0
+        # Measure strictly within each tile: adjacent tiles intentionally overlap by
+        # TILE_SEAM_OVERLAP_M (10 mm each side) to prevent int16 quantization skybox slits.
         for tb in tiles.values():
+            polys = []
             for tri, surf, feat in zip(tb.r_tris, tb.r_surf, tb.r_feat):
                 if (feat & bsp.FEAT_OUTER_SKIRT) != 0 or surf == bsp.SURF_GRANITE_CURB:
                     continue
@@ -194,22 +201,20 @@ class TestSionPlanarStreetsCut43c(unittest.TestCase):
                 p = Polygon([(tri[0][0], tri[0][2]), (tri[1][0], tri[1][2]), (tri[2][0], tri[2][2])])
                 if p.is_valid and p.area > 1e-4:
                     polys.append(p)
-        if not polys:
-            return 0.0, 0
-        tree = STRtree(polys)
-        overlap_a = 0.0
-        pairs = 0
-        for i, pi in enumerate(polys):
-            for j in tree.query(pi):
-                j = int(j)
-                if j <= i:
-                    continue
-                pj = polys[j]
-                if pi.intersects(pj):
-                    a = float(pi.intersection(pj).area)
-                    if a > 1e-4:
-                        overlap_a += a
-                        pairs += 1
+            if len(polys) < 2:
+                continue
+            tree = STRtree(polys)
+            for i, pi in enumerate(polys):
+                for j in tree.query(pi):
+                    j = int(j)
+                    if j <= i:
+                        continue
+                    pj = polys[j]
+                    if pi.intersects(pj):
+                        a = float(pi.intersection(pj).area)
+                        if a > 1e-4:
+                            overlap_a += a
+                            pairs += 1
         return overlap_a, pairs
 
     def test_stairs_subtracted_from_decks_zero_xz_overlap(self) -> None:
@@ -291,8 +296,8 @@ class TestSionPlanarStreetsCut43c(unittest.TestCase):
         emitted_surfs = set()
         polys = []
         for b in per_tile.values():
-            for tri, s, hw in zip(b["r_tris"], b["r_surf"], b["r_hw"]):
-                if hw != bsrw.SETBACK_APRON_HW_DM:
+            for tri, s, feat, hw in zip(b["r_tris"], b["r_surf"], b["r_c1"], b["r_hw"]):
+                if hw != bsrw.SETBACK_APRON_HW_DM or (int(feat) & bsp.FEAT_OUTER_SKIRT) != 0:
                     continue
                 emitted_surfs.add(int(s))
                 p = Polygon([(tri[0][0], tri[0][2]), (tri[1][0], tri[1][2]), (tri[2][0], tri[2][2])])
@@ -309,6 +314,102 @@ class TestSionPlanarStreetsCut43c(unittest.TestCase):
                 if j > i and pi.intersects(polys[j]):
                     ov_a += float(pi.intersection(polys[j]).area)
         self.assertLess(ov_a, 0.01, f"Expected 0 self-overlap among setback CDT tris, got {ov_a:.4f} m^2")
+
+    def test_water_crossing_road_bridge_continuous_deck_and_piers(self) -> None:
+        # 60 m road bridge crossing a 44 m river channel where riverbed drops 7 m below banks
+        g = np.full((bsp.C2_GRID_RES, bsp.C2_GRID_RES), 9.0, dtype=np.float32)
+        ix_lo = int((-22.0 + bsp.HALF_EXTENT_M) / bsp.C2_CELL_M)
+        ix_hi = int((22.0 + bsp.HALF_EXTENT_M) / bsp.C2_CELL_M)
+        g[:, ix_lo:ix_hi] = 2.0  # riverbed at y=2.0 m, banks at y=9.0 m
+        field = bsp.LidarGroundField(g, g.copy(), np.ones_like(g, dtype=bool))
+
+        water_poly = Polygon([(-22.0, -40.0), (22.0, -40.0), (22.0, 40.0), (-22.0, 40.0)])
+        br_edge = _make_edge(0, [(-30.0, 0.0), (30.0, 0.0)], obj=9, old_town=False, road_surf=bsp.SURF_ASPHALT)
+        br_edge["kun"] = 200
+        br_edge["stufe"] = 1
+        br_edge["z3d"] = np.array([9.0, 9.0], dtype=np.float64)
+
+        res = bsp.build_planar_streets(
+            field, [br_edge], [], [], [], [], [water_poly], [], [], None, emit_collision=True,
+        )
+        self.assertEqual(res["n_road_bridges"], 1)
+        self.assertFalse(res["poly_road_bridge"].is_empty)
+        # Verify continuous asphalt deck triangles exist right over the river center (|x| < 10) at bank height (~9 m)
+        mid_deck_ys = []
+        struct_tris = 0
+        for tb in res["tiles"].values():
+            for tri, surf, hw in zip(tb.r_tris, tb.r_surf, tb.r_hw_dm):
+                mx = float(tri[:, 0].mean())
+                my = float(tri[:, 1].mean())
+                if surf == bsp.SURF_ASPHALT and abs(mx) < 10.0:
+                    mid_deck_ys.append(my)
+                if hw == bsp.BRIDGE_STRUCT_HW_DM:
+                    struct_tris += 1
+        self.assertGreater(len(mid_deck_ys), 0, "Expected continuous asphalt bridge deck over river center")
+        self.assertGreater(min(mid_deck_ys), 8.5, f"Bridge deck sagged into river: min_y={min(mid_deck_ys):.2f}")
+        self.assertGreater(struct_tris, 40, "Expected bridge parapets, girders, soffit, abutments, and river piers")
+
+    def test_fill_urban_terrain_pits_raises_enclosed_pit_only(self) -> None:
+        # 512x512 grid (256 m x 256 m @ 0.5 m) with a 3.5 m deep enclosed urban pit + a river channel
+        g = np.full((512, 512), 10.0, dtype=np.float32)
+        g[180:210, 180:210] = 6.5  # 15m x 15m enclosed 3.5 m pit
+        g[350:390, :] = 3.0        # river channel (should NOT be filled when masked as water)
+        w2048 = np.zeros((512, 512), dtype=bool)
+        w2048[350:390, :] = True
+        urb = np.ones((512, 512), dtype=bool)
+
+        filled, reps = bsp.fill_urban_terrain_pits(g, water_mask_2048=w2048, urban_ref_mask_05m=urb, cell_m=0.5)
+        self.assertGreaterEqual(len(reps), 1)
+        self.assertGreater(float(filled[195, 195]), 9.2, "Enclosed urban pit should be raised smoothly to rim")
+        self.assertAlmostEqual(float(filled[370, 256]), 3.0, places=3, msg="Water channel must never be filled")
+
+    def test_signature_inlays_and_tourbillon_cobbled_path(self) -> None:
+        field = _make_flat_field(28.0)
+        # Place de la Planta plaza + Rue du Grand-Pont edge + Tourbillon path
+        planta_poly = Polygon([(-420.0, -130.0), (-350.0, -130.0), (-350.0, -60.0), (-420.0, -60.0)])
+        gp_edge = _make_edge(0, [(-182.0, -310.0), (-176.0, -370.0)], obj=9, old_town=True, road_surf=bsp.SURF_OLD_TOWN_PAVES)
+        bldg_l = Polygon([(-195.0, -365.0), (-186.0, -365.0), (-186.0, -315.0), (-195.0, -315.0)])
+        bldg_r = Polygon([(-172.0, -365.0), (-162.0, -365.0), (-162.0, -315.0), (-172.0, -315.0)])
+
+        res = bsp.build_planar_streets(
+            field, [gp_edge], [], [], [(planta_poly, bsp.SURF_PLAZA_PAVES)],
+            [bldg_l, bldg_r], [], [], [], None,
+            emit_collision=True, emit_tourbillon_path=True,
+        )
+        self.assertGreater(res["n_inlays"], 100, "Expected Planta diagonal bands & Grand-Pont diamond inlays")
+        self.assertGreater(res["n_tourbillon_tris"], 400, "Expected Tourbillon cobbled path, walls & handrail")
+        ov_a, ov_p = self._measure_horiz_overlap_m2(res["tiles"])
+        self.assertLess(ov_a, 0.01, f"Expected 0 inlay-vs-deck overlap, got {ov_a:.4f} m^2 ({ov_p} pairs)")
+        surfs = {s for tb in res["tiles"].values() for s in tb.r_surf}
+        self.assertIn(bsp.SURF_OLD_TOWN_PAVES, surfs)
+        self.assertIn(bsp.SURF_GRANITE_CURB, surfs)
+        self.assertIn(bsp.SURF_STEEL_RAIL_TIMBER, surfs)
+
+        # Verify Tourbillon mountain footpath sculpts rising right limestone cliff & open left slope
+        # and tags all footpath triangles with FEAT_OUTER_SKIRT so Cut 3 retaining walls never kink beside it.
+        hm_test = np.full((bsp.C2_GRID_RES, bsp.C2_GRID_RES), 156.0, dtype=np.float32)
+        field_t = bsp.LidarGroundField(hm_test.copy(), hm_test.copy(), np.ones_like(hm_test, dtype=bool))
+        tiles_t = {(tx, tz): bsp.TileStreetBuilder(tx, tz) for tz in range(bsp.TILE_GRID) for tx in range(bsp.TILE_GRID)}
+        n_tp, _ = bsp._emit_tourbillon_cobbled_path(tiles_t, field_t, hm_05m=hm_test, emit_collision=True)
+        self.assertGreater(n_tp, 400)
+        for tb in tiles_t.values():
+            for feat in tb.r_feat:
+                self.assertNotEqual(feat & bsp.FEAT_OUTER_SKIRT, 0, "Tourbillon footpath must carry FEAT_OUTER_SKIRT")
+        # Check cross-section at s=6 m along Tourbillon descent: right (+5 m) rises > +2 m, left (-5 m) stays <= 0 m
+        import math as _m
+        yaw = _m.radians(257.544)
+        fx, fz = _m.sin(yaw), -_m.cos(yaw)
+        rx, rz = -fz, fx
+        cx, cz = 241.351 + fx * 6.0, -512.0 + fz * 6.0
+        def _sh(x: float, z: float) -> float:
+            ix = int(round((x + bsp.HALF_EXTENT_M) / bsp.C2_CELL_M))
+            iz = int(round((z + bsp.HALF_EXTENT_M) / bsp.C2_CELL_M))
+            return float(hm_test[iz, ix])
+        yc = _sh(cx, cz)
+        yr = _sh(cx + rx * 5.0, cz + rz * 5.0)
+        yl = _sh(cx - rx * 5.0, cz - rz * 5.0)
+        self.assertGreater(yr - yc, 2.5, f"Expected rising right limestone cliff, got yr-yc={yr - yc:.2f} m")
+        self.assertLess(yl - yc, 0.25, f"Expected open left slope, got yl-yc={yl - yc:.2f} m")
 
 
 if __name__ == "__main__":

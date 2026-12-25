@@ -207,8 +207,10 @@ float evalCloudDensity(
     vec3 detN = textureLod(u_cloudDetailTex, (pAdv + curlTurb * 0.30) * 0.0016, 0.0).rgb;
     float detFbm = dot(detN, vec3(0.625, 0.25, 0.125));
     float hfMod = mix(detFbm, 1.0 - detFbm, clamp(hNorm * 10.0, 0.0, 1.0));
-    float eroded = remap(covC, hfMod * 0.26, 1.0, 0.0, 1.0);
-    return eroded * densityScale * precipDens;
+    float erosionAmt = mix(0.38, 0.24, weather.g);
+    float eroded = remap(covC, hfMod * erosionAmt, 1.0, 0.0, 1.0);
+    float fairDensityScale = mix(0.76, 1.0, weather.g);
+    return eroded * densityScale * precipDens * fairDensityScale;
 }
 
 void main() {
@@ -291,7 +293,7 @@ void main() {
         }
     }
 
-    tEnd = min(tEnd, min(tSceneMax, 38000.0));
+    tEnd = min(tEnd, min(tSceneMax, 48000.0));
     if (tSceneMax < tStart + 50.0) {
         tEnd = tStart;
     }
@@ -390,27 +392,30 @@ void main() {
                             densityScale, false, sw, sh, spDens) * (farWeight * sunStep) * spDens;
                     }
 
-                    // Dual-octave Beer-Powder + Dual-lobe HG
+                    // Dual-octave Beer-Powder + isotropic multiple-scattering floor so sunlit Alpine cumulus crests stay white
                     float optSun = tauSun * 0.052;
-                    float beer = max(exp(-optSun * 1.15), exp(-optSun * 0.22) * 0.45);
+                    float beer1 = exp(-optSun * 1.15);
+                    float beer2 = exp(-optSun * 0.22) * 0.52;
                     float powder = 1.0 - exp(-optSun * 2.2);
-                    float lightEnergy = 2.05 * beer * mix(0.68, powder, clamp(cosTheta * 0.5 + 0.5, 0.16, 0.86));
+                    float powderTerm = mix(0.72, powder, clamp(cosTheta * 0.5 + 0.5, 0.16, 0.86));
+                    float msPhase = mix(0.18, phase, 0.30);
+                    float scatterTerm = (beer1 * phase + beer2 * msPhase) * 2.15 * powderTerm;
 
                     // Cool slate-indigo storm underside vs sunlit cauliflower crest
-                    vec3 ambCrest = mix(max(crestSky * 1.15, vec3(0.32, 0.38, 0.50) * daySkyScale), vec3(0.018, 0.026, 0.045), nightFactor);
+                    vec3 ambCrest = mix(max(crestSky * 0.85, vec3(0.24, 0.34, 0.50) * daySkyScale), vec3(0.018, 0.026, 0.045), nightFactor);
                     vec3 stormBaseCol = mix(vec3(0.055, 0.075, 0.125), vec3(0.004, 0.006, 0.012), nightFactor);
-                    vec3 ambBase = mix(horizonSky * 0.42, stormBaseCol, clamp(wSample.g * 0.95 + 0.15, 0.0, 1.0));
+                    vec3 ambBase = mix(horizonSky * 0.32, stormBaseCol, clamp(wSample.g * 0.95 + 0.15, 0.0, 1.0));
                     vec3 ambScatter = mix(ambBase, ambCrest, smoothstep(0.10, 0.72, hNorm));
                     ambScatter *= (1.0 - 0.55 * wSample.g * smoothstep(0.45, 0.0, hNorm));
 
-                    vec3 directScatter = sunRad * (lightEnergy * phase * 2.05);
+                    vec3 directScatter = sunRad * (scatterTerm * 2.05);
                     float ext = dens * 0.075;
                     vec3 sampleRad = (directScatter + ambScatter * 0.90) * ext;
                     float stepT = exp(-ext * ds);
                     vec3 integ = (sampleRad - sampleRad * stepT) / max(1e-5, ext);
 
-                    // Aerial perspective blend toward horizon haze at extreme distances
-                    float aerialT = exp(-t * 0.000010);
+                    // Light aerial perspective blend on high-altitude clouds so distant sunlit cumulus stays crisp white
+                    float aerialT = exp(-t * 0.0000025);
                     integ = mix(horizonHaze * (1.0 - stepT), integ, aerialT);
 
                     L += T * integ;
@@ -427,7 +432,7 @@ void main() {
         }
     }
 
-    // High-altitude planar cirrus overlay (7,800 m world Y)
+    // High-altitude wispy fibrous Alpine cirrus overlay (7,800 m world Y)
     if (T > 0.05 && highCover > 0.02) {
         float rCirrus = EARTH_BASE_R + 7800.0;
         float tC0, tC1;
@@ -436,10 +441,24 @@ void main() {
             if (tCirrus > 20.0 && tCirrus < min(tSceneMax, 75000.0)) {
                 vec3 pCirrus = ro + rd * tCirrus;
                 float cCov = textureLod(u_cloudWeatherTex, pCirrus.xz * (1.0 / 32768.0), 0.0).a;
-                if (cCov > 0.02) {
-                    float cAlpha = clamp(cCov * 0.42, 0.0, 0.48);
-                    vec3 cCol = mix(crestSky * 1.15, sunRad * (0.45 + 0.55 * hgPhase(cosTheta, 0.65)), 0.55);
-                    float aerialC = exp(-tCirrus * 0.000012);
+                if (cCov > 0.01) {
+                    vec2 cAxis = safeNorm(vec3(windDirXZ.x * 0.76 - windDirXZ.y * 0.65, windDirXZ.x * 0.65 + windDirXZ.y * 0.76, 0.0)).xy;
+                    vec2 cOrtho = vec2(-cAxis.y, cAxis.x);
+                    vec2 cLocal = vec2(dot(pCirrus.xz, cAxis), dot(pCirrus.xz, cOrtho)) + vec2(elapsed * 18.0, 0.0);
+                    vec3 warp = textureLod(u_cloudShapeTex, vec3(pCirrus.xz * 0.000038, 0.31), 0.0).rgb;
+                    vec2 streakUv = vec2(cLocal.x * 0.000032, cLocal.y * 0.00019) + (warp.xy - 0.5) * 0.18;
+                    float fiberMacro = textureLod(u_cloudShapeTex, vec3(streakUv, 0.19 + warp.z * 0.25), 0.0).r;
+                    float fiberMid = textureLod(u_cloudShapeTex, vec3(cLocal.x * 0.000085, cLocal.y * 0.00042, 0.67) + (warp.yzx - 0.5) * 0.14, 0.0).g;
+                    float fiberFine = textureLod(u_cloudDetailTex, vec3(cLocal.x * 0.00016, cLocal.y * 0.00082, 0.42) + (warp.zxy - 0.5) * 0.10, 0.0).r;
+                    float wispMask = smoothstep(0.35, 0.80, fiberMacro * 0.40 + fiberMid * 0.32 + fiberFine * 0.28);
+                    float macroBand = smoothstep(0.05, 0.46, cCov);
+                    float horizonCirrusFade = smoothstep(0.015, 0.095, rd.y);
+                    float cAlpha = clamp(macroBand * mix(0.08, 1.0, wispMask) * 0.62 * horizonCirrusFade, 0.0, 0.62);
+                    vec3 cCol = mix(
+                        max(crestSky * 1.40, vec3(0.58, 0.65, 0.78) * daySkyScale),
+                        sunRad * (0.62 + 0.30 * hgPhase(cosTheta, 0.55)),
+                        0.74);
+                    float aerialC = exp(-tCirrus * 0.000003);
                     cCol = mix(horizonHaze, cCol, aerialC);
                     L += T * cCol * cAlpha;
                     float wC = T * cAlpha;

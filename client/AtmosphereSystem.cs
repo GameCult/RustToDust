@@ -121,23 +121,23 @@ public partial class AtmosphereSystem : Node
             BackgroundMode = Godot.Environment.BGMode.Sky,
             Sky = _sky,
             AmbientLightSource = Godot.Environment.AmbientSource.Sky,
-            AmbientLightSkyContribution = 0.72f,
-            AmbientLightEnergy = 0.48f,
+            AmbientLightSkyContribution = 0.78f,
+            AmbientLightEnergy = 0.68f,
 
             // SDFGI permanently disabled; SkyVisibilitySystem + clamped sky cubemap is the single GI/ambient authority
             SdfgiEnabled = false,
 
-            // Punchy AgX alpine tonemapping: crisp sunlit limestone/snow vs deep cool shadows
+            // Natural Valais AgX tonemapping: crisp sunlit limestone/snow with lifted cool-sky shadow detail
             TonemapMode = Godot.Environment.ToneMapper.Agx,
             TonemapAgxWhite = 6.0f,
-            TonemapAgxContrast = 1.48f,
-            TonemapExposure = 0.96f,
+            TonemapAgxContrast = 1.34f,
+            TonemapExposure = 1.02f,
 
-            // Restrained post-tonemap grading for high-altitude Valais punch without cartoon saturation
+            // Restrained post-tonemap grading for high-altitude Valais clarity without shadow crush
             AdjustmentEnabled = true,
             AdjustmentBrightness = 1.0f,
-            AdjustmentContrast = 1.06f,
-            AdjustmentSaturation = 1.12f,
+            AdjustmentContrast = 1.00f,
+            AdjustmentSaturation = 1.03f,
 
             // Normalized additive bloom strictly above GlowHdrThreshold=1.0 (zero diffuse screen smear)
             GlowEnabled = true,
@@ -160,13 +160,13 @@ public partial class AtmosphereSystem : Node
             // Screen-space ambient occlusion for mech foot & building contact grounding
             SsaoEnabled = true,
             SsaoRadius = 1.15f,
-            SsaoIntensity = 1.85f,
-            SsaoPower = 1.5f,
+            SsaoIntensity = 1.35f,
+            SsaoPower = 1.25f,
             SsaoDetail = 0.45f,
             SsaoHorizon = 0.06f,
             SsaoSharpness = 0.98f,
             SsaoLightAffect = 0.12f,
-            SsaoAOChannelAffect = 0.5f,
+            SsaoAOChannelAffect = 0.42f,
 
             // Tier 1: Froxel volumetric fog (enabled strictly for storm/mist presets; 0ms in clear weather)
             VolumetricFogEnabled = false,
@@ -220,7 +220,7 @@ public partial class AtmosphereSystem : Node
             {
                 RayLengthMeters = 0.50f,
                 BaseMaxThicknessMeters = 0.28f,
-                Strength = 0.58f,
+                Strength = 0.42f,
                 MaxDistanceMeters = 3200f
             };
             _compositor = new Compositor
@@ -272,8 +272,8 @@ public partial class AtmosphereSystem : Node
         Shader grainShader = GD.Load<Shader>("res://film_grain.gdshader")
             ?? throw new InvalidOperationException("Failed to load res://film_grain.gdshader");
         _filmGrainMat = new ShaderMaterial { Shader = grainShader };
-        _filmGrainMat.SetShaderParameter("grain_strength", 0.018f);
-        _filmGrainMat.SetShaderParameter("rcas_sharpness", 0.30f);
+        _filmGrainMat.SetShaderParameter("grain_strength", 0.0045f);
+        _filmGrainMat.SetShaderParameter("rcas_sharpness", 0.02f);
 
         _filmGrainLayer = new CanvasLayer
         {
@@ -516,6 +516,10 @@ public partial class AtmosphereSystem : Node
             : 0f;
         Color goldenSunColor = new(1.0f, 0.74f, 0.42f);
         Color daySunColor = baked.SunLightColor.Lerp(goldenSunColor, goldenWarmth);
+        if (_currentMapKind == ArenaMapKind.Sion && nightFactor < 0.5f && goldenWarmth < 0.25f)
+        {
+            daySunColor = daySunColor.Lerp(new Color(1.0f, 0.91f, 0.76f), 0.16f);
+        }
         float dayEnergy = baked.SunLightEnergy * overcastDim * twilightDip * dayElevAtten;
         float moonEnergy = 0.44f * (1.0f - 0.30f * _visualWeather.PrecipitationIntensity);
         float sunCrossoverFade = useDynamicSolar ? SmoothStep(0.5f, 0.18f, nightFactor) : 1.0f;
@@ -528,13 +532,17 @@ public partial class AtmosphereSystem : Node
             : dayEnergy * sunCrossoverFade;
         _sun.ShadowBlur = Mathf.Lerp(1.25f, 2.6f, cloudSoft);
 
-        float skyExp = Mathf.Lerp(1.0f, 0.62f, _visualWeather.LowCloudCover * (0.40f + 0.60f * _visualWeather.PrecipitationIntensity));
+        float fogMix = Math.Clamp((_visualWeather.ValleyFogDensity - 0.12f) / 0.88f, 0f, 1f);
+        float overcastT = Math.Clamp((1.0f - overcastDim) / 0.66f, 0f, 1f);
+        float sionSkyScale = _currentMapKind == ArenaMapKind.Sion ? Mathf.Lerp(1.02f, 0.98f, overcastT) : 1.0f;
+        float skyExp = Mathf.Lerp(1.0f, 0.62f, _visualWeather.LowCloudCover * (0.40f + 0.60f * _visualWeather.PrecipitationIntensity)) * sionSkyScale;
         skyExp *= Mathf.Lerp(1.0f, 0.20f, nightFactor);
         _liveSkyExposure = skyExp;
+        float sionAureoleScale = _currentMapKind == ArenaMapKind.Sion ? Mathf.Lerp(0.55f, 1.0f, fogMix) : 1.0f;
         _skyMat.SetShaderParameter("sun_dir", activeLightDir);
         _skyMat.SetShaderParameter("sky_exposure", skyExp);
         _skyMat.SetShaderParameter("sun_disc_intensity", preset.SunDiscIntensity * (1.0f - nightFactor) * (1.0f - _visualWeather.LowCloudCover * 0.7f));
-        _skyMat.SetShaderParameter("mie_aureole_strength", preset.MieAureoleStrength * Mathf.Lerp(1.0f, 0.25f, nightFactor));
+        _skyMat.SetShaderParameter("mie_aureole_strength", preset.MieAureoleStrength * sionAureoleScale * Mathf.Lerp(1.0f, 0.25f, nightFactor));
 
         _lastNightFactor = nightFactor;
         _lastOvercastDim = overcastDim;
@@ -542,7 +550,6 @@ public partial class AtmosphereSystem : Node
         UpdateAmbientLight();
         _skyVis.UpdateSunBounce(_liveSunDir, _sun.LightEnergy, _sun.LightColor, nightFactor, overcastDim, _currentMapKind);
 
-        float fogMix = Math.Clamp((_visualWeather.ValleyFogDensity - 0.12f) / 0.88f, 0f, 1f);
         Color stormHaze = new(0.36f, 0.42f, 0.49f);
         Color haze = baked.HazeColor.Lerp(stormHaze, fogMix * 0.75f);
         if (goldenWarmth > 0.01f)
@@ -589,10 +596,15 @@ public partial class AtmosphereSystem : Node
 
         if (_volumetricEffect is not null)
         {
-            Color ambCol = new(
-                MathF.Max(0.05f, haze.R * 0.55f),
-                MathF.Max(0.06f, haze.G * 0.55f),
-                MathF.Max(0.08f, haze.B * 0.58f));
+            Color ambCol = _currentMapKind == ArenaMapKind.Sion
+                ? new Color(
+                    MathF.Max(0.10f, haze.R * 0.65f),
+                    MathF.Max(0.13f, haze.G * 0.68f),
+                    MathF.Max(0.18f, haze.B * 0.76f))
+                : new Color(
+                    MathF.Max(0.05f, haze.R * 0.55f),
+                    MathF.Max(0.06f, haze.G * 0.55f),
+                    MathF.Max(0.08f, haze.B * 0.58f));
             _volumetricEffect.SetAtmosphere(
                 activeLightDir,
                 MathF.Max(0.08f, _sun.LightEnergy),
@@ -601,24 +613,35 @@ public partial class AtmosphereSystem : Node
                 extinctionScale: _currentMapKind == ArenaMapKind.Sion ? 0.95f : 0.85f,
                 nightFactor: nightFactor);
 
+            bool isSionClearDay = _currentMapKind == ArenaMapKind.Sion &&
+                                  _visualWeather.Mode == WeatherMode.Clear &&
+                                  nightFactor < 0.2f;
             float farFogDensity = _currentMapKind == ArenaMapKind.Sion
-                ? Mathf.Lerp(0.00018f, 0.0022f, fogMix)
+                ? Mathf.Lerp(0.000158f, 0.0019f, fogMix)
                 : Mathf.Lerp(0.00008f, 0.0012f, fogMix);
+            float farFogHeightFalloff = _currentMapKind == ArenaMapKind.Sion
+                ? Mathf.Lerp(0.00080f, 0.0042f, fogMix)
+                : 0.0075f;
+            float farFogBaseY = _currentMapKind == ArenaMapKind.Sion ? Mathf.Lerp(-48f, -20f, fogMix) : -8f;
             float farFogStrength = _currentMapKind == ArenaMapKind.Sion
-                ? Math.Clamp(0.62f + fogMix * 0.38f, 0f, 1f)
+                ? Math.Clamp(Mathf.Lerp(0.80f, 0.96f, fogMix), 0f, 1f)
                 : Mathf.Lerp(0.32f, 0.85f, fogMix);
-            float cloudShadowStrength = 0.88f * (1.0f - 0.55f * nightFactor);
+            float effCloudCover = isSionClearDay ? MathF.Max(_visualWeather.CloudCover, 0.06f) : _visualWeather.CloudCover;
+            float effLowCover = isSionClearDay ? _visualWeather.LowCloudCover : _visualWeather.LowCloudCover;
+            float effHighCover = isSionClearDay ? MathF.Max(_visualWeather.HighCloudCover, 0.96f) : _visualWeather.HighCloudCover;
+            float effCloudType = isSionClearDay ? MathF.Max(_visualWeather.CloudType, 0.48f) : _visualWeather.CloudType;
+            float cloudShadowStrength = (isSionClearDay ? 0.08f : 0.88f) * (1.0f - 0.55f * nightFactor);
             _volumetricEffect.SetWeather(
                 windVel,
                 farFogDensity,
-                farFogHeightFalloff: 0.0075f,
-                farFogBaseY: -8f,
+                farFogHeightFalloff: farFogHeightFalloff,
+                farFogBaseY: farFogBaseY,
                 farFogStrength,
                 haze,
-                _visualWeather.CloudCover,
-                _visualWeather.LowCloudCover,
-                _visualWeather.HighCloudCover,
-                _visualWeather.CloudType,
+                effCloudCover,
+                effLowCover,
+                effHighCover,
+                effCloudType,
                 _visualWeather.PrecipitationIntensity,
                 cloudShadowStrength);
         }
@@ -674,11 +697,15 @@ public partial class AtmosphereSystem : Node
         // Supply clamped sky-hemisphere + cool mineral ground-bounce fill so shadowed
         // canyon facades, streets, and rain banks lift off #000000 with warm-sun vs cool-shade contrast.
         float overcastT = Math.Clamp((1.0f - _lastOvercastDim) / 0.66f, 0f, 1f);
-        float skyContrib = Mathf.Lerp(0.72f, 0.76f, overcastT);
-        float daySkyEnergy = Mathf.Lerp(0.46f, 0.54f, overcastT);
+        float skyContrib = _currentMapKind == ArenaMapKind.Sion
+            ? Mathf.Lerp(0.85f, 0.86f, overcastT)
+            : Mathf.Lerp(0.72f, 0.76f, overcastT);
+        float daySkyEnergy = _currentMapKind == ArenaMapKind.Sion
+            ? Mathf.Lerp(0.86f, 0.74f, overcastT)
+            : Mathf.Lerp(0.46f, 0.54f, overcastT);
         Color clearGroundBounce = _currentMapKind == ArenaMapKind.Desert
             ? new Color(0.64f, 0.47f, 0.32f)
-            : new Color(0.42f, 0.48f, 0.56f);
+            : new Color(0.50f, 0.60f, 0.75f);
         Color overcastGroundBounce = new(0.42f, 0.44f, 0.48f);
         Color nightFill = new(0.14f, 0.22f, 0.40f);
         Color groundBounce = clearGroundBounce.Lerp(overcastGroundBounce, overcastT).Lerp(nightFill, _lastNightFactor);

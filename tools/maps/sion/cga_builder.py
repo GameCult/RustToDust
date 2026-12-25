@@ -176,7 +176,11 @@ def compute_procedural_window_cols(
         ):
             return 0
         return max(1, min(255, int(round(bay_len / 2.5))))
-    if not (PAL_CREPIS_OCHRE <= wall_pal <= PAL_CREPIS_SAND or wall_pal == PAL_SANDSTONE_CIVIC):
+    if not (
+        PAL_CREPIS_OCHRE <= wall_pal <= PAL_CREPIS_SAND
+        or wall_pal == PAL_SANDSTONE_CIVIC
+        or (wall_pal == PAL_DRY_STONE_WALL and micro_zone == MICRO_OLD_TOWN)
+    ):
         return 0
     if micro_zone == MICRO_CLAVAU and bay_len < 2.0:
         return 0
@@ -245,6 +249,15 @@ HERO_LANDMARK_NAMES: dict[str, str] = {
     **{u: "Stade de Tourbillon Stand" for u in UUID_STADE_STANDS},
     UUID_GARE_SBB: "Gare CFF de Sion",
 }
+
+MAJORIE_KEEP_UUIDS = {
+    "{97DF40A2-7476-4D51-B34B-D48AA276F4AE}",
+    "{6F8B5B08-11ED-4864-8E8F-920047FF4FC0}#S0",
+    "{6F8B5B08-11ED-4864-8E8F-920047FF4FC0}#S1",
+    "{116E877C-FCB7-47B9-A1C6-7258775B5301}",
+}
+UUID_MAJORIE_MAIN_KEEP = "{6F8B5B08-11ED-4864-8E8F-920047FF4FC0}#S0"
+UUID_VIDOMNAT_MUSEE = "{97DF40A2-7476-4D51-B34B-D48AA276F4AE}"
 
 MAX_ZONES_PER_BUILDING = 64
 UV_QUANT_SCALE = 1024.0
@@ -1062,8 +1075,6 @@ def classify_sion_micro_zone(
 
     # Av. de France / Place de la Gare urban commercial corridor (outside Old Town)
     if 2593350.0 <= ce <= 2594200.0 and 1119520.0 <= cn < 1120080.0:
-        if u_up in ("{87E1E412-96FA-4498-9B4D-5AFC15361E4C}", "{D890AD2D-D9C5-41CA-B0BE-31EB52FFBE83}"):
-            return MICRO_CIVIC, ARCH_RESIDENTIAL
         if non_industrial_obj:
             return MICRO_MODERN_COMMERCIAL, ARCH_RESIDENTIAL
 
@@ -1139,31 +1150,90 @@ def _choose_building_palette(
         }
     if micro_zone == MICRO_OLD_TOWN:
         is_hdv = u_up == UUID_HOTEL_DE_VILLE
-        default_roof = PAL_ROOF_LAUZES if (is_hdv or (b_hash // 5) % 4 == 0) else PAL_ROOF_TERRACOTTA
+        is_palais_gouv = u_up == "{C5E5118D-B365-42C2-ACB9-5D2B3968D5BD}"
+        is_majorie_keep = u_up in MAJORIE_KEEP_UUIDS
+        if is_majorie_keep:
+            # Chateau de la Majorie & Musee d'art du Valais (Vidomnat): weathered medieval Valais
+            # moellons fieldstone keeps with pale dressed limestone trims/coping & dark ardoise slate roofs.
+            return {
+                "plinth": PAL_DRY_STONE_WALL,
+                "wall": PAL_DRY_STONE_WALL,
+                "interior": PAL_INTERIOR_PLASTER,
+                "slab": PAL_DRY_STONE_WALL,
+                "trim": PAL_STONE_TRIM,
+                "roof": PAL_ROOF_LAUZES,
+                "shutter": PAL_ROOF_LAUZES,
+                "wall_class": MAT_CLASS_MASONRY,
+                "roof_class": MAT_CLASS_MASONRY,
+                "plinth_class": MAT_CLASS_FORTRESS_STONE,
+            }
+        default_roof = PAL_ROOF_LAUZES if (is_hdv or is_palais_gouv or (b_hash // 5) % 5 != 0) else PAL_ROOF_TERRACOTTA
         return {
             "plinth": PAL_PLINTH_STONE,
-            "wall": PAL_SANDSTONE_CIVIC if is_hdv else crepis_choices[b_hash % len(crepis_choices)],
+            "wall": PAL_CREPIS_VENETIAN_RED if is_palais_gouv else (PAL_SANDSTONE_CIVIC if is_hdv else crepis_choices[b_hash % len(crepis_choices)]),
             "interior": PAL_INTERIOR_PLASTER,
             "slab": PAL_CONCRETE_SLAB,
-            "trim": PAL_SANDSTONE_CIVIC if is_hdv else PAL_STONE_TRIM,
-            "roof": valid_ortho_roof if valid_ortho_roof is not None else default_roof,
-            "shutter": shutter_choices[(b_hash // 7) % len(shutter_choices)],
+            "trim": PAL_CREPIS_OCHRE if is_palais_gouv else (PAL_SANDSTONE_CIVIC if is_hdv else PAL_STONE_TRIM),
+            "roof": PAL_ROOF_LAUZES if is_palais_gouv else (valid_ortho_roof if valid_ortho_roof is not None else default_roof),
+            "shutter": PAL_SHUTTER_RED if is_palais_gouv else shutter_choices[(b_hash // 7) % len(shutter_choices)],
             "wall_class": MAT_CLASS_MASONRY,
             "roof_class": MAT_CLASS_MASONRY,
             "plinth_class": MAT_CLASS_FORTRESS_STONE,
         }
     if micro_zone == MICRO_CLAVAU:
-        is_guerite = area_approx <= 150.0
-        default_roof = PAL_ROOF_LAUZES if (is_guerite and (b_hash % 2 == 0)) else PAL_ROOF_TERRACOTTA
+        # True Valais vineyard guerites are small <= 42 m^2 stone huts; larger hillside villas &
+        # apartment houses span 6 distinct Swiss Valais archetypes (ochre-yellow, dusty-rose,
+        # butter-sand + clay tile, crisp modern white/slate, rubble-stone chalet, pale sage)
+        # to eliminate SimCity-cloned monochrome hillside boxes (Daria Rule 3).
+        is_guerite = area_approx <= 42.0
+        if is_guerite:
+            return {
+                "plinth": PAL_DRY_STONE_WALL,
+                "wall": PAL_FORTRESS_STONE,
+                "interior": PAL_INTERIOR_PLASTER,
+                "slab": PAL_CONCRETE_SLAB,
+                "trim": PAL_STONE_TRIM,
+                "roof": PAL_ROOF_LAUZES,
+                "shutter": PAL_SHUTTER_BROWN,
+                "wall_class": MAT_CLASS_FORTRESS_STONE,
+                "roof_class": MAT_CLASS_MASONRY,
+                "plinth_class": MAT_CLASS_FORTRESS_STONE,
+            }
+        arch_id = (b_hash // 3) % 6
+        if arch_id == 0:
+            # Archetype 0: Warm Valais ochre-yellow stucco apartment/villa + terracotta or ortho roof
+            w_pal, tr_pal, pl_pal, sh_pal = PAL_CREPIS_OCHRE, PAL_STONE_TRIM, PAL_PLINTH_STONE, PAL_SHUTTER_BROWN
+            r_pal = valid_ortho_roof if valid_ortho_roof in (PAL_ROOF_TERRACOTTA, PAL_ROOF_LAUZES) else PAL_ROOF_TERRACOTTA
+        elif arch_id == 1:
+            # Archetype 1: Terracotta / dusty-rose Valais townhouse + cool blue-grey slate
+            w_pal, tr_pal, pl_pal, sh_pal = PAL_CREPIS_VENETIAN_RED, PAL_STONE_TRIM, PAL_PLINTH_STONE, PAL_SHUTTER_GREEN
+            r_pal = PAL_ROOF_TERRACOTTA if valid_ortho_roof == PAL_ROOF_TERRACOTTA else PAL_ROOF_LAUZES
+        elif arch_id == 2:
+            # Archetype 2: Warm butter-sand alpine villa + warm clay terracotta tile roof
+            w_pal, tr_pal, pl_pal, sh_pal = PAL_CREPIS_SAND, PAL_SANDSTONE_CIVIC, PAL_DRY_STONE_WALL, PAL_SHUTTER_RED
+            r_pal = PAL_ROOF_TERRACOTTA
+        elif arch_id == 3:
+            # Archetype 3: Crisp modern Swiss cream/white stucco block + dark slate
+            w_pal, tr_pal, pl_pal, sh_pal = PAL_CREPIS_CREAM, PAL_CONCRETE_SLAB, PAL_CONCRETE_SLAB, PAL_SHUTTER_BROWN
+            r_pal = PAL_ROOF_TERRACOTTA if valid_ortho_roof == PAL_ROOF_TERRACOTTA else PAL_ROOF_LAUZES
+        elif arch_id == 4:
+            # Archetype 4: Traditional Valais dry-stone / ochre winegrower chalet + lauzes slate
+            w_pal = PAL_DRY_STONE_WALL if area_approx <= 165.0 else PAL_CREPIS_OCHRE
+            tr_pal, pl_pal, sh_pal = PAL_STONE_TRIM, PAL_DRY_STONE_WALL, PAL_SHUTTER_BROWN
+            r_pal = PAL_ROOF_LAUZES
+        else:
+            # Archetype 5: Pale sage Valais villa + mixed terracotta/slate roof
+            w_pal, tr_pal, pl_pal, sh_pal = PAL_CREPIS_SAGE, PAL_STONE_TRIM, PAL_PLINTH_STONE, PAL_SHUTTER_GREEN
+            r_pal = PAL_ROOF_TERRACOTTA if (valid_ortho_roof == PAL_ROOF_TERRACOTTA or (b_hash % 2 == 0)) else PAL_ROOF_LAUZES
         return {
-            "plinth": PAL_DRY_STONE_WALL if is_guerite else PAL_PLINTH_STONE,
-            "wall": PAL_FORTRESS_STONE if is_guerite else crepis_choices[(b_hash + 1) % 3],
+            "plinth": pl_pal,
+            "wall": w_pal,
             "interior": PAL_INTERIOR_PLASTER,
             "slab": PAL_CONCRETE_SLAB,
-            "trim": PAL_STONE_TRIM,
-            "roof": valid_ortho_roof if valid_ortho_roof is not None else default_roof,
-            "shutter": shutter_choices[(b_hash // 3) % len(shutter_choices)],
-            "wall_class": MAT_CLASS_FORTRESS_STONE if is_guerite else MAT_CLASS_MASONRY,
+            "trim": tr_pal,
+            "roof": r_pal,
+            "shutter": sh_pal,
+            "wall_class": MAT_CLASS_MASONRY,
             "roof_class": MAT_CLASS_MASONRY,
             "plinth_class": MAT_CLASS_FORTRESS_STONE,
         }
@@ -1226,6 +1296,39 @@ def _choose_building_palette(
             "plinth_class": MAT_CLASS_CONCRETE,
         }
     if micro_zone == MICRO_MODERN_COMMERCIAL:
+        # Av. de France left foreground apartment block (refs/av_de_france.jpg):
+        # warm pale dusty-salmon plaster + east gable mural wall instead of grim dark-grey concrete.
+        if u_up == "{7102FCF4-FE81-4301-A2B4-F12ED74578AA}":
+            return {
+                "plinth": PAL_PLINTH_STONE,
+                "wall": PAL_CREPIS_VENETIAN_RED,
+                "interior": PAL_INTERIOR_PLASTER,
+                "slab": PAL_CONCRETE_SLAB,
+                "trim": PAL_STONE_TRIM,
+                "roof": PAL_ROOF_LAUZES,
+                "shutter": PAL_BRIDGE_ASPHALT,
+                "wall_class": MAT_CLASS_MASONRY,
+                "roof_class": MAT_CLASS_MASONRY,
+                "plinth_class": MAT_CLASS_MASONRY,
+            }
+        # Av. de France / C&A glazed commercial corner complex: warm cream limestone piers + dark glazed retail
+        if u_up in (
+            "{87E1E412-96FA-4498-9B4D-5AFC15361E4C}",
+            "{D890AD2D-D9C5-41CA-B0BE-31EB52FFBE83}",
+            "{CF75BAA5-6104-474E-B0C0-03B80653F37E}",
+        ):
+            return {
+                "plinth": PAL_CONCRETE_SLAB,
+                "wall": PAL_CREPIS_CREAM,
+                "interior": PAL_INTERIOR_PLASTER,
+                "slab": PAL_CONCRETE_SLAB,
+                "trim": PAL_STONE_TRIM,
+                "roof": PAL_ROOF_INDUSTRIAL,
+                "shutter": PAL_BRIDGE_ASPHALT,
+                "wall_class": MAT_CLASS_MASONRY,
+                "roof_class": MAT_CLASS_CONCRETE,
+                "plinth_class": MAT_CLASS_CONCRETE,
+            }
         # Gare / Av. de France / Place du Scex: weighted Swiss commercial mix (crepis/stone + concrete + glass)
         comm_choices = [
             (PAL_CREPIS_CREAM, MAT_CLASS_MASONRY),
@@ -1268,26 +1371,47 @@ def _choose_building_palette(
             "roof_class": MAT_CLASS_STEEL if is_stade else MAT_CLASS_MASONRY,
             "plinth_class": MAT_CLASS_CONCRETE if is_stade else MAT_CLASS_FORTRESS_STONE,
         }
-    # Suburban: cool off-white/cream/sage Valais apartment blocks mixed with warm crepis
-    suburban_choices = [
-        PAL_CREPIS_CREAM,
-        PAL_CREPIS_CREAM,
-        PAL_CREPIS_SAGE,
-        PAL_CREPIS_OCHRE,
-        PAL_CREPIS_VENETIAN_RED,
-        PAL_CREPIS_SAND,
-    ]
-    default_roof = PAL_ROOF_TERRACOTTA if (b_hash % 3) != 0 else PAL_ROOF_LAUZES
+    # Suburban: 6 distinct Swiss Valais residential archetypes (ochre-yellow, dusty-rose,
+    # butter-sand + clay tile, modern cream/gravel, alpine stone-trimmed, pale sage/aggregate)
+    arch_id = (b_hash // 3) % 6
+    if arch_id == 0:
+        w_pal, tr_pal, pl_pal, sh_pal = PAL_CREPIS_OCHRE, PAL_STONE_TRIM, PAL_PLINTH_STONE, PAL_SHUTTER_BROWN
+        sub_roof = PAL_ROOF_TERRACOTTA if (valid_ortho_roof != PAL_ROOF_LAUZES or (b_hash % 3 == 0)) else PAL_ROOF_LAUZES
+        w_cls = MAT_CLASS_MASONRY
+    elif arch_id == 1:
+        w_pal, tr_pal, pl_pal, sh_pal = PAL_CREPIS_VENETIAN_RED, PAL_STONE_TRIM, PAL_PLINTH_STONE, PAL_SHUTTER_GREEN
+        sub_roof = PAL_ROOF_TERRACOTTA if valid_ortho_roof == PAL_ROOF_TERRACOTTA else PAL_ROOF_LAUZES
+        w_cls = MAT_CLASS_MASONRY
+    elif arch_id == 2:
+        w_pal, tr_pal, pl_pal, sh_pal = PAL_CREPIS_SAND, PAL_SANDSTONE_CIVIC, PAL_CONCRETE_SLAB, PAL_SHUTTER_RED
+        sub_roof = PAL_ROOF_TERRACOTTA
+        w_cls = MAT_CLASS_MASONRY
+    elif arch_id == 3:
+        w_pal, tr_pal, pl_pal, sh_pal = PAL_CREPIS_CREAM, PAL_CONCRETE_SLAB, PAL_CONCRETE_SLAB, PAL_SHUTTER_BROWN
+        sub_roof = PAL_ROOF_INDUSTRIAL if (area_approx > 360.0 and valid_ortho_roof == PAL_ROOF_INDUSTRIAL) else PAL_ROOF_LAUZES
+        w_cls = MAT_CLASS_MASONRY
+    elif arch_id == 4:
+        w_pal = PAL_DRY_STONE_WALL if area_approx <= 140.0 else PAL_CREPIS_OCHRE
+        tr_pal, pl_pal, sh_pal = PAL_STONE_TRIM, PAL_DRY_STONE_WALL, PAL_SHUTTER_BROWN
+        sub_roof = PAL_ROOF_LAUZES
+        w_cls = MAT_CLASS_MASONRY
+    else:
+        is_modern_agg = area_approx > 320.0 and (b_hash % 3 == 0)
+        w_pal = PAL_CONCRETE_AGGREGATE if is_modern_agg else PAL_CREPIS_SAGE
+        tr_pal = PAL_CONCRETE_SLAB if is_modern_agg else PAL_STONE_TRIM
+        pl_pal, sh_pal = PAL_CONCRETE_SLAB, PAL_SHUTTER_GREEN
+        sub_roof = PAL_ROOF_INDUSTRIAL if is_modern_agg else (PAL_ROOF_TERRACOTTA if (b_hash % 2 == 0) else PAL_ROOF_LAUZES)
+        w_cls = MAT_CLASS_CONCRETE if is_modern_agg else MAT_CLASS_MASONRY
     return {
-        "plinth": PAL_CONCRETE_SLAB,
-        "wall": suburban_choices[(b_hash // 3) % len(suburban_choices)],
+        "plinth": pl_pal,
+        "wall": w_pal,
         "interior": PAL_INTERIOR_PLASTER,
         "slab": PAL_CONCRETE_SLAB,
-        "trim": PAL_STONE_TRIM,
-        "roof": valid_ortho_roof if valid_ortho_roof is not None else default_roof,
-        "shutter": shutter_choices[(b_hash // 5) % len(shutter_choices)],
-        "wall_class": MAT_CLASS_MASONRY,
-        "roof_class": MAT_CLASS_MASONRY,
+        "trim": tr_pal,
+        "roof": sub_roof,
+        "shutter": sh_pal,
+        "wall_class": w_cls,
+        "roof_class": MAT_CLASS_CONCRETE if sub_roof == PAL_ROOF_INDUSTRIAL else MAT_CLASS_MASONRY,
         "plinth_class": MAT_CLASS_CONCRETE,
     }
 
@@ -3414,6 +3538,239 @@ def _geom_vertices_xz(geom) -> np.ndarray:
     return np.vstack(pts) if pts else np.empty((0, 2), dtype=np.float64)
 
 
+def _build_valais_hipped_roof_prism(
+    mrr_poly: Polygon,
+    y_eave: float,
+    y_ridge: float,
+    mat_top: int,
+    mat_trim: int,
+    eave_overhang_m: float = 0.24,
+) -> tuple[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray], np.ndarray] | None:
+    """
+    Closed, outward-wound 6-vertex, 8-triangle (V-E+F = 6-12+8 = 2) watertight 2-manifold
+    4-slope Valais hipped roof prism built from a footprint's minimum rotated rectangle.
+    """
+    coords = list(mrr_poly.exterior.coords)[:-1]
+    if len(coords) != 4:
+        return None
+    pts = np.array(coords, dtype=np.float64)
+    # Orient so edge 0->1 is the long axis (L >= W)
+    e01 = pts[1] - pts[0]
+    e12 = pts[2] - pts[1]
+    l01 = float(np.hypot(e01[0], e01[1]))
+    l12 = float(np.hypot(e12[0], e12[1]))
+    if l01 < 1.5 or l12 < 1.5 or (y_ridge - y_eave) < 0.75:
+        return None
+    if l12 > l01:
+        pts = np.roll(pts, -1, axis=0)
+        e01 = pts[1] - pts[0]
+        e12 = pts[2] - pts[1]
+        l01, l12 = l12, l01
+
+    ctr = pts.mean(axis=0)
+    u2 = e01 / l01
+    v2 = np.array([-u2[1], u2[0]], dtype=np.float64)
+    if float(np.dot(v2, e12)) < 0.0:
+        v2 = -v2
+    # Ensure right-handed XZ frame so cross(u3, v3) == +Y (u3.x * v3.z - u3.z * v3.x < 0)
+    if (u2[0] * v2[1] - u2[1] * v2[0]) > 0.0:
+        v2 = -v2
+
+    hl = 0.5 * l01 + eave_overhang_m
+    hw = 0.5 * l12 + eave_overhang_m
+    ridge_hl = max(0.25, hl - min(hw, 0.44 * (2.0 * hl)))
+
+    def p3(du: float, dv: float, y: float) -> np.ndarray:
+        xz = ctr + du * u2 + dv * v2
+        return np.array([xz[0], y, xz[1]], dtype=np.float64)
+
+    b0 = p3(-hl, -hw, y_eave)
+    b1 = p3(+hl, -hw, y_eave)
+    b2 = p3(+hl, +hw, y_eave)
+    b3 = p3(-hl, +hw, y_eave)
+    r0 = p3(-ridge_hl, 0.0, y_ridge)
+    r1 = p3(+ridge_hl, 0.0, y_ridge)
+
+    # Outward-wound 8 triangles (cross(u3, v3) == +Y -> b0,b1,b2,b3 CCW from +Y):
+    #   bottom (-Y): (b0, b2, b1), (b0, b3, b2)
+    #   -v slope (+Y, -v): (b0, b1, r1), (b0, r1, r0)
+    #   +u hip (+Y, +u): (b1, b2, r1)
+    #   +v slope (+Y, +v): (b2, b3, r0), (b2, r0, r1)
+    #   -u hip (+Y, -u): (b3, b0, r0)
+    tris = np.array([
+        [b0, b2, b1], [b0, b3, b2],
+        [b0, b1, r1], [b0, r1, r0],
+        [b1, b2, r1],
+        [b2, b3, r0], [b2, r0, r1],
+        [b3, b0, r0],
+    ], dtype=np.float64)
+    # Verify positive signed volume (outward normals)
+    ref = np.array([ctr[0], 0.5 * (y_eave + y_ridge), ctr[1]], dtype=np.float64)
+    sv = float(np.sum(np.einsum("ij,ij->i", tris[:, 0] - ref, np.cross(tris[:, 1] - ref, tris[:, 2] - ref))))
+    if sv < 0.0:
+        tris = tris[:, [0, 2, 1], :]
+
+    mats = np.array([
+        mat_trim, mat_trim,
+        mat_top, mat_top,
+        mat_top,
+        mat_top, mat_top,
+        mat_top,
+    ], dtype=np.uint8)
+    ao = np.array([
+        [165, 165, 165], [165, 165, 165],
+        [218, 218, 248], [218, 248, 248],
+        [218, 218, 248],
+        [218, 218, 248], [218, 248, 248],
+        [218, 218, 248],
+    ], dtype=np.uint8)
+    l2 = float(2.0 * hl)
+    w2 = float(2.0 * hw)
+    s_len = float(math.hypot(hw, y_ridge - y_eave))
+    uvs = np.array([
+        [[0.0, 0.0], [l2, w2], [l2, 0.0]], [[0.0, 0.0], [0.0, w2], [l2, w2]],
+        [[0.0, 0.0], [l2, 0.0], [hl + ridge_hl, s_len]], [[0.0, 0.0], [hl + ridge_hl, s_len], [hl - ridge_hl, s_len]],
+        [[0.0, 0.0], [w2, 0.0], [hw, s_len]],
+        [[0.0, 0.0], [l2, 0.0], [hl + ridge_hl, s_len]], [[0.0, 0.0], [hl + ridge_hl, s_len], [hl - ridge_hl, s_len]],
+        [[0.0, 0.0], [w2, 0.0], [hw, s_len]],
+    ], dtype=np.float32)
+    c3 = np.array([ctr[0], y_eave + 0.45 * (y_ridge - y_eave), ctr[1]], dtype=np.float64)
+    return (tris, mats, ao, uvs), c3
+
+
+def _build_valais_poly_pitched_roof_prism(
+    fp_poly: Polygon,
+    y_eave: float,
+    y_ridge: float,
+    mat_top: int,
+    mat_trim: int,
+) -> tuple[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray], np.ndarray] | None:
+    """
+    Watertight 2-manifold Valais mansard/hipped pitched roof prism directly over an arbitrary
+    simple polygon (L-shaped, T-shaped, chamfered, or >420 m^2 footprints), strictly inside fp_poly
+    so it introduces 0 overhang violations and 0 open/non-manifold edges.
+    """
+    if (y_ridge - y_eave) < 0.66 or fp_poly is None or fp_poly.is_empty:
+        return None
+    outer = _clean_polygon_2d(Polygon(fp_poly.exterior.coords).simplify(0.18, preserve_topology=True), min_area=6.0)
+    if outer is None or len(outer.interiors) > 0:
+        outer = _clean_polygon_2d(Polygon(fp_poly.exterior.coords).simplify(0.45, preserve_topology=True), min_area=6.0)
+    if outer is None or len(outer.interiors) > 0:
+        return None
+
+    mrr = outer.minimum_rotated_rectangle
+    if not isinstance(mrr, Polygon) or mrr.area < 3.0:
+        return None
+    mc = list(mrr.exterior.coords)[:-1]
+    if len(mc) != 4:
+        return None
+    short_w = min(math.hypot(mc[1][0] - mc[0][0], mc[1][1] - mc[0][1]), math.hypot(mc[2][0] - mc[1][0], mc[2][1] - mc[1][1]))
+    if short_w < 1.2:
+        return None
+
+    inset = None
+    for simp_tol in (0.18, 0.45):
+        o_try = _clean_polygon_2d(Polygon(fp_poly.exterior.coords).simplify(simp_tol, preserve_topology=True), min_area=6.0)
+        if o_try is None or len(o_try.interiors) > 0:
+            continue
+        for jstyle in ("mitre", "bevel"):
+            for frac in (0.30, 0.22, 0.15, 0.10, 0.06):
+                d_in = max(0.24, min(2.40, short_w * frac))
+                cand = o_try.buffer(-d_in, join_style=jstyle, mitre_limit=2.0)
+                if cand.is_empty:
+                    continue
+                if isinstance(cand, MultiPolygon):
+                    cand = max(cand.geoms, key=lambda g: g.area)
+                if not isinstance(cand, Polygon) or cand.is_empty:
+                    continue
+                cand = _clean_polygon_2d(Polygon(cand.exterior.coords).simplify(0.22, preserve_topology=True), min_area=0.14)
+                if cand is not None and len(cand.interiors) == 0 and o_try.contains(cand):
+                    if cand.exterior.distance(o_try.exterior) >= 0.08:
+                        outer = o_try
+                        inset = cand
+                        break
+            if inset is not None:
+                break
+        if inset is not None:
+            break
+    if inset is None:
+        return None
+
+    try:
+        o_pts, o_tris, _ = _triangulate_2d_manifold(outer)
+        i_pts, i_tris, _ = _triangulate_2d_manifold(inset)
+        annulus = Polygon(outer.exterior.coords, [inset.exterior.coords])
+        a_pts, a_tris, _ = _triangulate_2d_manifold(annulus)
+    except Exception:
+        return None
+
+    def _qkey(pt: np.ndarray) -> tuple[int, int]:
+        return (int(round(float(pt[0]) * 2000.0)), int(round(float(pt[1]) * 2000.0)))
+
+    inner_keys = {_qkey(p) for p in i_pts}
+    tris_list: list[list[np.ndarray]] = []
+    mats_list: list[int] = []
+    aos_list: list[list[int]] = []
+
+    for ia, ib, ic in o_tris:
+        pa = np.array([o_pts[ia, 0], y_eave, o_pts[ia, 1]], dtype=np.float64)
+        pb = np.array([o_pts[ib, 0], y_eave, o_pts[ib, 1]], dtype=np.float64)
+        pc = np.array([o_pts[ic, 0], y_eave, o_pts[ic, 1]], dtype=np.float64)
+        tris_list.append([pa, pb, pc])
+        mats_list.append(mat_trim)
+        aos_list.append([165, 165, 165])
+
+    for ia, ib, ic in i_tris:
+        pa = np.array([i_pts[ia, 0], y_ridge, i_pts[ia, 1]], dtype=np.float64)
+        pb = np.array([i_pts[ic, 0], y_ridge, i_pts[ic, 1]], dtype=np.float64)
+        pc = np.array([i_pts[ib, 0], y_ridge, i_pts[ib, 1]], dtype=np.float64)
+        tris_list.append([pa, pb, pc])
+        mats_list.append(mat_top)
+        aos_list.append([248, 248, 248])
+
+    for ia, ib, ic in a_tris:
+        in_a = _qkey(a_pts[ia]) in inner_keys
+        in_b = _qkey(a_pts[ic]) in inner_keys
+        in_c = _qkey(a_pts[ib]) in inner_keys
+        pa = np.array([a_pts[ia, 0], y_ridge if in_a else y_eave, a_pts[ia, 1]], dtype=np.float64)
+        pb = np.array([a_pts[ic, 0], y_ridge if in_b else y_eave, a_pts[ic, 1]], dtype=np.float64)
+        pc = np.array([a_pts[ib, 0], y_ridge if in_c else y_eave, a_pts[ib, 1]], dtype=np.float64)
+        tris_list.append([pa, pb, pc])
+        mats_list.append(mat_top)
+        aos_list.append([248 if in_a else 218, 248 if in_b else 218, 248 if in_c else 218])
+
+    tris = np.asarray(tris_list, dtype=np.float64)
+    if len(tris) < 6:
+        return None
+    dir_e: Counter[tuple[tuple[int, int, int], tuple[int, int, int]]] = Counter()
+    for t in tris:
+        ks = [
+            (int(round(t[k, 0] * 2000.0)), int(round(t[k, 1] * 2000.0)), int(round(t[k, 2] * 2000.0)))
+            for k in range(3)
+        ]
+        if ks[0] == ks[1] or ks[1] == ks[2] or ks[2] == ks[0]:
+            return None
+        dir_e[(ks[0], ks[1])] += 1
+        dir_e[(ks[1], ks[2])] += 1
+        dir_e[(ks[2], ks[0])] += 1
+    for (u, v), cnt in dir_e.items():
+        if cnt != 1 or dir_e.get((v, u), 0) != 1:
+            return None
+
+    rp = outer.representative_point()
+    ref = np.array([rp.x, y_eave + 0.45 * (y_ridge - y_eave), rp.y], dtype=np.float64)
+    sv = float(np.sum(np.einsum("ij,ij->i", tris[:, 0] - ref, np.cross(tris[:, 1] - ref, tris[:, 2] - ref))))
+    if sv < 0.0:
+        tris = tris[:, [0, 2, 1], :]
+        ao = np.asarray(aos_list, dtype=np.uint8)[:, [0, 2, 1]]
+    else:
+        ao = np.asarray(aos_list, dtype=np.uint8)
+
+    mats = np.asarray(mats_list, dtype=np.uint8)
+    uvs = np.zeros((len(tris), 3, 2), dtype=np.float32)
+    return (tris, mats, ao, uvs), ref
+
+
 def _build_roof_zones(
     footprints: list[Polygon],
     eave_y: float,
@@ -3454,7 +3811,7 @@ def _build_roof_zones(
     if fp_raw is not None and not fp_raw.is_empty:
         fp_inset = fp_raw.buffer(-0.02)
         fp_clip = fp_inset if (fp_inset is not None and not fp_inset.is_empty and fp_inset.area >= fp_raw.area * 0.75) else fp_raw
-        fp_eave_clip = fp_clip.buffer(0.65, join_style="bevel")
+        fp_eave_clip = fp_clip.buffer(0.32, join_style="bevel")
     fp_total_area = float(sum(p.area for p in footprints)) if footprints else 0.0
     use_lidar = (
         lidar_c6_pts is not None
@@ -3531,7 +3888,7 @@ def _build_roof_zones(
 
         wedge_fp_clip = None
         if auto_gable_min_eave_y is not None and fp_clip is not None and not fp_clip.is_empty:
-            _wfi = _clean_polygon_2d(fp_clip.buffer(-0.35, join_style="bevel"), min_area=0.40)
+            _wfi = _clean_polygon_2d(fp_clip.buffer(-0.08, join_style="bevel"), min_area=0.40)
             wedge_fp_clip = _wfi
 
         # Pass 1: determine seated wedge_y_base (>= 92% lower-roof coverage) and surviving stepback clusters
@@ -3915,6 +4272,78 @@ def _build_roof_zones(
             rp = fp.representative_point()
             c3 = np.array([rp.x, cap_top_y - roof_thick * 0.5, rp.y], dtype=np.float64)
             out.append((parts, parts, c3))
+
+    # Upgrade flat-topped hillside/OldTown/Suburban buildings (<= 3600 m^2) to varied
+    # Valais pitched roofs while staying strictly below raw_max_y + 0.55m (--verify-rcga).
+    is_pitched_heritage_zone = micro_zone in (MICRO_CLAVAU, MICRO_OLD_TOWN)
+    is_hillside_hip_candidate = (
+        is_pitched_heritage_zone
+        or micro_zone == MICRO_SUBURBAN
+        or (micro_zone == MICRO_VISSIGEN and eave_y >= 24.0)
+    )
+    ok_obj = (
+        objektart == "Gebaeude Einzelhaus"
+        or (is_pitched_heritage_zone and objektart in ("Offenes Gebaeude", "Flugdach"))
+    )
+    eff_min_eave_guard = (
+        float(auto_gable_min_eave_y)
+        if auto_gable_min_eave_y is not None
+        else (float(plinth_top_y) + 0.65 if (is_pitched_heritage_zone and plinth_top_y is not None) else None)
+    )
+    if (
+        out
+        and is_hillside_hip_candidate
+        and ok_obj
+        and eff_min_eave_guard is not None
+        and fp_clip is not None
+        and not fp_clip.is_empty
+        and 10.0 <= fp_clip.area <= 3600.0
+    ):
+        ys_all = [r[0][0][:, :, 1] for r in out if len(r[0][0]) > 0]
+        if ys_all:
+            cur_min_y = min(float(a.min()) for a in ys_all)
+            cur_max_y = max(float(a.max()) for a in ys_all)
+            all_individually_flat = all(float(a.max() - a.min()) < 0.65 for a in ys_all)
+            if (cur_max_y - cur_min_y) < 0.68 or (is_pitched_heritage_zone and all_individually_flat):
+                mrr = fp_clip.minimum_rotated_rectangle
+                if isinstance(mrr, Polygon) and mrr.area > 1.0:
+                    mrr_coords = list(mrr.exterior.coords)[:-1]
+                    if len(mrr_coords) == 4:
+                        e_a = math.hypot(mrr_coords[1][0] - mrr_coords[0][0], mrr_coords[1][1] - mrr_coords[0][1])
+                        e_b = math.hypot(mrr_coords[2][0] - mrr_coords[1][0], mrr_coords[2][1] - mrr_coords[1][1])
+                        short_w = min(e_a, e_b)
+                        # Deterministic slope variation across Valais archetypes (shallow 0.30 .. steep 0.46)
+                        slope_seed = abs(int(round(bldg_center_xz[0] * 17.0 + bldg_center_xz[1] * 31.0))) % 4
+                        slope_k = (0.30, 0.36, 0.41, 0.46)[slope_seed]
+                        y_ridge = cur_max_y + 0.45
+                        desired_rise = min(2.65, max(0.95, slope_k * (0.5 * short_w)))
+                        min_eave_floor = (
+                            min(eff_min_eave_guard, float(plinth_top_y) + 0.55)
+                            if plinth_top_y is not None
+                            else eff_min_eave_guard
+                        )
+                        y_eave = max(min_eave_floor, y_ridge - desired_rise)
+                        if (y_ridge - y_eave) >= 0.70:
+                            hip_mat = PAL_ROOF_LAUZES if roof_mat == PAL_ROOF_INDUSTRIAL else roof_mat
+                            hip_res = None
+                            ov_m = 0.0 if clip_to_footprint else 0.22
+                            if (fp_clip.area / mrr.area) >= 0.92 and fp_clip.area <= 420.0:
+                                hip_res = _build_valais_hipped_roof_prism(
+                                    mrr, y_eave, y_ridge, hip_mat, _roof_trim_mat(hip_mat), eave_overhang_m=ov_m
+                                )
+                            if hip_res is None:
+                                hip_res = _build_valais_poly_pitched_roof_prism(
+                                    fp_clip, y_eave, y_ridge, hip_mat, _roof_trim_mat(hip_mat)
+                                )
+                            if hip_res is not None:
+                                hip_parts, hip_c3 = hip_res
+                                out = [(hip_parts, hip_parts, hip_c3)]
+                                if out_auto_eave_y is not None:
+                                    out_auto_eave_y[:] = [y_eave]
+                                if out_plane_info is not None:
+                                    out_plane_info.clear()
+                                if out_stepback_volumes is not None:
+                                    out_stepback_volumes.clear()
 
     return out
 
@@ -4555,6 +4984,203 @@ def _build_merlon_row_parts(
             pal_mat, pal_mat, pal_mat,
             ao_front=225, ao_back=190, ao_side=205,
         ))
+    return _concat_parts(parts)
+
+
+def _build_majorie_crow_stepped_gables_and_chimneys(
+    u_up: str,
+    plinth_fp: Polygon,
+    roof_items: list[tuple[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray], tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray], np.ndarray]],
+    raw_max_y: float,
+    wall_mat: int,
+    trim_mat: int,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray] | None:
+    """
+    Build watertight 2-manifold medieval Valais crow-stepped gable parapets (pignons a redents)
+    with pale dressed limestone coping caps, ridge stone chimney stacks, and corner turret
+    breakup for Chateau de la Majorie & Vidomnat (Musee d'Art du Valais) keeps.
+    Strictly stays inside plinth_fp XZ and <= raw_max_y + 0.62m (--verify-rcga safe).
+    """
+    if not roof_items or plinth_fp is None or plinth_fp.is_empty:
+        return None
+    roof_pts_list = [r[0][0].reshape(-1, 3) for r in roof_items if len(r[0][0]) > 0]
+    if not roof_pts_list:
+        return None
+    roof_pts = np.vstack(roof_pts_list)
+    if len(roof_pts) < 6:
+        return None
+
+    mrr = plinth_fp.minimum_rotated_rectangle
+    if not isinstance(mrr, Polygon) or mrr.area < 12.0:
+        return None
+    mc = list(mrr.exterior.coords)[:-1]
+    if len(mc) != 4:
+        return None
+
+    p0 = np.array([mc[0][0], mc[0][1]], dtype=np.float64)
+    p1 = np.array([mc[1][0], mc[1][1]], dtype=np.float64)
+    p2 = np.array([mc[2][0], mc[2][1]], dtype=np.float64)
+    p3 = np.array([mc[3][0], mc[3][1]], dtype=np.float64)
+    l01 = float(np.linalg.norm(p1 - p0))
+    l12 = float(np.linalg.norm(p2 - p1))
+    if l01 < 3.0 or l12 < 3.0:
+        return None
+
+    # Ridge runs along the longer axis; gable ends are the two short edges.
+    if l01 >= l12:
+        u_long = (p1 - p0) / l01
+        u_short = (p2 - p1) / l12
+        L_long, L_short = l01, l12
+    else:
+        u_long = (p2 - p1) / l12
+        u_short = (p1 - p0) / l01
+        L_long, L_short = l12, l01
+
+    ctr = 0.25 * (p0 + p1 + p2 + p3)
+    y_cap_max = float(raw_max_y) + 0.62
+    v_up = np.array([0.0, 1.0, 0.0], dtype=np.float64)
+    parts: list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = []
+
+    # Project roof vertices onto (s_long, s_short)
+    rel_xz = roof_pts[:, [0, 2]] - ctr[None, :]
+    proj_l = rel_xz @ u_long
+    proj_s = rel_xz @ u_short
+    roof_ys = roof_pts[:, 1]
+
+    # 1. Medieval crow-stepped gable parapets on both short ends of the keep
+    #    (Vidomnat & Majorie main keep get both ends; lower annexes get both ends if pitched)
+    n_steps = 9 if L_short >= 11.5 else 7
+    half_n = n_steps // 2
+    wall_thick = 0.54
+    for end_sign in (-1.0, 1.0):
+        # Find roof vertices within 3.8m of this gable end
+        end_l = end_sign * (0.5 * L_long)
+        near_mask = np.abs(proj_l - end_l) <= min(4.2, 0.35 * L_long)
+        if int(np.count_nonzero(near_mask)) < 4:
+            continue
+        ys_end = roof_ys[near_mask]
+        ps_end = proj_s[near_mask]
+        y_eave_end = float(np.percentile(ys_end, 15))
+        y_ridge_end = float(np.max(ys_end))
+        if (y_ridge_end - y_eave_end) < 0.75:
+            continue
+
+        # Locate actual footprint span along this gable end (inset 0.35m from end_l)
+        in_l = end_l - end_sign * 0.42
+        # Estimate gable span along u_short from roof vertices near this end
+        s_lo = max(-0.5 * L_short + 0.18, float(np.min(ps_end)) + 0.10)
+        s_hi = min(+0.5 * L_short - 0.18, float(np.max(ps_end)) - 0.10)
+        span_s = s_hi - s_lo
+        if span_s < 4.0:
+            continue
+
+        # Build right-handed orthonormal frame: u_ax along u_short, v_up = +Y, n_ax = cross(u_ax, v_up)
+        u_ax = np.array([u_short[0], 0.0, u_short[1]], dtype=np.float64)
+        n_ax = np.cross(u_ax, v_up)
+        n_norm = float(np.linalg.norm(n_ax))
+        if n_norm < 1e-6:
+            continue
+        n_ax /= n_norm
+        end_origin_xz = ctr + in_l * u_long
+        origin = np.array([end_origin_xz[0], 0.0, end_origin_xz[1]], dtype=np.float64)
+
+        step_w = span_s / float(n_steps)
+        s_apex = 0.5 * (s_lo + s_hi)
+        half_span = max(0.5 * span_s, 1e-3)
+
+        for k in range(n_steps):
+            sa = s_lo + k * step_w
+            sb = sa + step_w
+            sm = 0.5 * (sa + sb)
+            # Distance from apex in step units (0 at crown, half_n at eave corners)
+            dist_steps = abs(k - half_n)
+            frac_up = 1.0 - (float(dist_steps) / float(max(1, half_n)))
+            # Stepped gable height rises cleanly +0.52m proud of the pitched slate roof
+            y_roof_here = y_eave_end + frac_up * (y_ridge_end - y_eave_end)
+            y_step_top = min(y_cap_max - 0.10, y_roof_here + 0.48 + 0.08 * frac_up)
+            y_step_bot = min(y_step_top - 0.65, y_roof_here - 0.85)
+
+            # Check midpoint lies inside plinth_fp (expanded 0.15m) so we never hang over cutouts
+            pt_mid_xz = end_origin_xz + sm * u_short
+            if not plinth_fp.buffer(0.15).contains(shapely.geometry.Point(float(pt_mid_xz[0]), float(pt_mid_xz[1]))):
+                continue
+
+            # Main fieldstone merlon step block
+            parts.append(make_box_prism(
+                origin, u_ax, v_up, n_ax,
+                sa + 0.015, sb - 0.015, y_step_bot, y_step_top,
+                -0.5 * wall_thick, 0.5 * wall_thick,
+                wall_mat, wall_mat, wall_mat,
+                ao_front=228, ao_back=210, ao_side=218,
+            ))
+            # Pale dressed Valais limestone coping cap on top of each crow-step
+            parts.append(make_box_prism(
+                origin, u_ax, v_up, n_ax,
+                sa - 0.01, sb + 0.01, y_step_top, min(y_cap_max, y_step_top + 0.11),
+                -0.5 * wall_thick - 0.04, 0.5 * wall_thick + 0.04,
+                trim_mat, trim_mat, trim_mat,
+                ao_front=248, ao_back=238, ao_side=242,
+            ))
+
+    # 2. Medieval Valais stone chimney stacks along the ridge (strictly <= y_cap_max)
+    u_l3 = np.array([u_long[0], 0.0, u_long[1]], dtype=np.float64)
+    u_s3 = np.cross(u_l3, v_up)
+    u_s3 /= max(1e-6, float(np.linalg.norm(u_s3)))
+    y_roof_max = float(np.max(roof_ys))
+    chimney_fracs = (-0.22, 0.26) if u_up in (UUID_MAJORIE_MAIN_KEEP, UUID_VIDOMNAT_MUSEE) else (0.12,)
+    for cf in chimney_fracs:
+        ch_xz = ctr + (cf * L_long) * u_long
+        if not plinth_fp.buffer(-0.4).contains(shapely.geometry.Point(float(ch_xz[0]), float(ch_xz[1]))):
+            continue
+        near_ch = np.hypot(roof_pts[:, 0] - ch_xz[0], roof_pts[:, 2] - ch_xz[1]) <= 3.2
+        y_loc = float(np.max(roof_ys[near_ch])) if int(np.count_nonzero(near_ch)) >= 2 else y_roof_max
+        y_ch_top = min(y_cap_max - 0.12, y_loc + 0.50)
+        y_ch_bot = y_loc - 1.40
+        if y_ch_top <= y_ch_bot + 0.4:
+            continue
+        ch_org = np.array([ch_xz[0], 0.0, ch_xz[1]], dtype=np.float64)
+        # Fieldstone chimney shaft (0.96m x 0.86m)
+        parts.append(make_box_prism(
+            ch_org, u_l3, v_up, u_s3,
+            -0.48, 0.48, y_ch_bot, y_ch_top, -0.43, 0.43,
+            wall_mat, wall_mat, wall_mat,
+            ao_front=222, ao_back=205, ao_side=214,
+        ))
+        # Dressed limestone cornice cap
+        parts.append(make_box_prism(
+            ch_org, u_l3, v_up, u_s3,
+            -0.56, 0.56, y_ch_top, min(y_cap_max, y_ch_top + 0.12), -0.51, 0.51,
+            trim_mat, trim_mat, trim_mat,
+            ao_front=246, ao_back=236, ao_side=240,
+        ))
+
+    # 3. Chateau de la Majorie main keep: medieval corner bartizan / turret parapet crown
+    if u_up == UUID_MAJORIE_MAIN_KEEP:
+        # Place a square stone watch-turret crown at the sunlit corner (+0.34*L_long, +0.28*L_short)
+        tur_xz = ctr + (0.34 * L_long) * u_long + (0.28 * L_short) * u_short
+        if plinth_fp.buffer(-0.6).contains(shapely.geometry.Point(float(tur_xz[0]), float(tur_xz[1]))):
+            near_t = np.hypot(roof_pts[:, 0] - tur_xz[0], roof_pts[:, 2] - tur_xz[1]) <= 3.5
+            y_t_loc = float(np.max(roof_ys[near_t])) if int(np.count_nonzero(near_t)) >= 2 else y_roof_max
+            y_t_top = min(y_cap_max - 0.12, y_t_loc + 0.52)
+            y_t_bot = y_t_loc - 1.80
+            if y_t_top > y_t_bot + 0.6:
+                t_org = np.array([tur_xz[0], 0.0, tur_xz[1]], dtype=np.float64)
+                parts.append(make_box_prism(
+                    t_org, u_l3, v_up, u_s3,
+                    -1.05, 1.05, y_t_bot, y_t_top, -1.05, 1.05,
+                    wall_mat, wall_mat, wall_mat,
+                    ao_front=224, ao_back=204, ao_side=216,
+                ))
+                # Molded limestone battlement coping collar around turret top
+                parts.append(make_box_prism(
+                    t_org, u_l3, v_up, u_s3,
+                    -1.14, 1.14, y_t_top, min(y_cap_max, y_t_top + 0.12), -1.14, 1.14,
+                    trim_mat, trim_mat, trim_mat,
+                    ao_front=248, ao_back=236, ao_side=242,
+                ))
+
+    if not parts:
+        return None
     return _concat_parts(parts)
 
 
@@ -5639,6 +6265,8 @@ def build_cga_building(
             [plinth_fp], lidar_flat_median_y - 0.12, bldg_center_xz, pal, max_roofs, micro_zone, objektart,
             lidar_c6_pts=effective_c6_pts,
             clip_to_footprint=True,
+            auto_gable_min_eave_y=auto_gable_min_eave_y,
+            out_auto_eave_y=auto_eave_out if auto_gable_min_eave_y is not None else None,
             plinth_top_y=plinth_top_y,
         )
         if lidar_flat_median_y - 0.12 >= plinth_top_y + 1.5:
@@ -6916,6 +7544,18 @@ def build_cga_building(
             )
             lod2_solids.append((l2_cap_t, pal["roof"]))
 
+        # 5b-i-b. Chateau de la Majorie & Vidomnat (Musee d'Art du Valais): medieval crow-stepped
+        #         gables (pignons a redents), ridge stone chimney stacks & corner turret crown.
+        if u_up in MAJORIE_KEEP_UUIDS and roof_items and len(zones) < MAX_ZONES_PER_BUILDING:
+            maj_parts = _build_majorie_crow_stepped_gables_and_chimneys(
+                u_up, plinth_fp, roof_items, raw_max_y, pal["wall"], pal["trim"],
+            )
+            if maj_parts is not None and len(maj_parts[0]) > 0:
+                maj_sup = (1 << band0_roof_zone_idxs[0]) if band0_roof_zone_idxs else (all_tier_supports_mask or plinth_bit)
+                maj_idx = add_zone(ZONE_ROOF_SEGMENT, MAT_CLASS_FORTRESS_STONE, ZONE_FLAG_EXTERIOR, maj_sup, maj_parts, maj_parts)
+                lod2_solids.append((maj_parts[0], pal["wall"]))
+                zone_lod2_idx[maj_idx] = len(lod2_solids) - 1
+
         # 5b-ii. Cut 18b-1: Valere LiDAR NE curtain spur & secondary South/West bastion wings
         if u_up == UUID_VALERE:
             _build_valere_lidar_wings_and_spur(
@@ -6939,6 +7579,8 @@ def build_cga_building(
                     sb_clusters.append(([sbc], float(sb_yb), float(sb_yt)))
 
             sb_sup_base = all_tier_supports_mask if all_tier_supports_mask else plinth_bit
+            if u_up == "{C5E5118D-B365-42C2-ACB9-5D2B3968D5BD}":
+                sb_clusters = []  # Palais du Gouvernement has a clean continuous Valais slate hip roof (no roof-cheek fin)
             for cl_polys, sb_yb, sb_yt in sb_clusters:
                 if len(zones) >= MAX_ZONES_PER_BUILDING - 2:
                     break
@@ -7815,6 +8457,75 @@ def build_cga_building(
     _rem_bad_rz = _find_unsupported_roof_zones(zones, y_tol=0.60, xz_pad=0.55)
     if _rem_bad_rz:
         _prune_zones_by_index(set(_rem_bad_rz))
+    # Post-prune pitched-zone guarantee: if any Clavau/OldTown building (>= 22 m^2, non-hero)
+    # still has a flat (<0.66m span) roof after all filtering, upgrade it in-place to a
+    # watertight footprint-clipped Valais pitched roof strictly <= raw_max_y + 0.65m.
+    if (
+        micro_zone in (MICRO_CLAVAU, MICRO_OLD_TOWN)
+        and not is_hero_preserve
+        and not is_mauer
+        and objektart in ("Gebaeude Einzelhaus", "Offenes Gebaeude", "Flugdach")
+        and plinth_fp is not None
+        and not plinth_fp.is_empty
+        and 22.0 <= plinth_fp.area <= 4000.0
+    ):
+        rem_roofs = [z for z in zones if z.zone_kind == ZONE_ROOF_SEGMENT and len(z.render_tris) > 0]
+        if rem_roofs:
+            r_y0 = min(float(z.bounds_min[1]) for z in rem_roofs)
+            r_y1 = max(float(z.bounds_max[1]) for z in rem_roofs)
+            if (r_y1 - r_y0) < 0.66:
+                y_ridge_p = min(raw_max_y + 0.65, max(r_y1 + 0.56, r_y0 + 0.85))
+                y_eave_p = max(plinth_top_y + 0.25, min(r_y0 - 0.15, y_ridge_p - 0.85))
+                if (y_ridge_p - y_eave_p) >= 0.68:
+                    hip_mat = PAL_ROOF_LAUZES if pal["roof"] == PAL_ROOF_INDUSTRIAL else pal["roof"]
+                    hip_trim = _roof_trim_mat(hip_mat)
+                    hip_res = _build_valais_poly_pitched_roof_prism(
+                        plinth_fp, y_eave_p, y_ridge_p, hip_mat, hip_trim
+                    )
+                    if hip_res is None:
+                        # Guaranteed-watertight stepped Valais mansard fallback (2 closed prisms, 0 overhang)
+                        fp_clean = _clean_polygon_2d(plinth_fp.simplify(0.20, preserve_topology=True), min_area=4.0) or plinth_fp
+                        fp_in = None
+                        for d_in in (1.4, 0.9, 0.55, 0.32):
+                            cand_in = fp_clean.buffer(-d_in, join_style="bevel")
+                            if not cand_in.is_empty:
+                                if isinstance(cand_in, MultiPolygon):
+                                    cand_in = max(cand_in.geoms, key=lambda g: g.area)
+                                if isinstance(cand_in, Polygon) and cand_in.area >= 1.2:
+                                    fp_in = _clean_polygon_2d(cand_in.simplify(0.20, preserve_topology=True), min_area=1.0)
+                                    if fp_in is not None:
+                                        break
+                        if fp_in is not None:
+                            mid_y = y_eave_p + 0.42 * (y_ridge_p - y_eave_p)
+                            p_lo = extrude_2d_poly_prism(
+                                np.array([0.0, y_eave_p, 0.0]), u_xz, v_xz, n_up, fp_to_uv(fp_clean),
+                                0.0, mid_y - y_eave_p,
+                                mat_top=hip_mat, mat_bot=hip_trim, mat_side=hip_trim,
+                                ao_top=232, ao_bot=168, ao_side=205,
+                            )
+                            p_hi = extrude_2d_poly_prism(
+                                np.array([0.0, mid_y - 0.04, 0.0]), u_xz, v_xz, n_up, fp_to_uv(fp_in),
+                                0.0, y_ridge_p - (mid_y - 0.04),
+                                mat_top=hip_mat, mat_bot=hip_trim, mat_side=hip_mat,
+                                ao_top=246, ao_bot=185, ao_side=224,
+                            )
+                            hip_res = (_concat_parts([p_lo, p_hi]), np.array([bldg_center_xz[0], mid_y, bldg_center_xz[1]]))
+                    if hip_res is not None:
+                        (ht, hm_a, hao, huv), _ = hip_res
+                        rz0 = rem_roofs[0]
+                        rz0.render_tris = ht
+                        rz0.render_mats = hm_a
+                        rz0.render_ao = hao
+                        rz0.render_uvs = huv
+                        rz0.col_tris = ht
+                        rz0.col_mats = hm_a
+                        hpts = ht.reshape(-1, 3)
+                        rz0.bounds_min = hpts.min(axis=0)
+                        rz0.bounds_max = hpts.max(axis=0)
+                        l2_si0 = zone_lod2_idx.get(rz0.zone_index)
+                        if l2_si0 is not None:
+                            lod2_solids[l2_si0] = (ht, hip_mat)
+
     _clamp_interior_cores()
     _rewire_upper_wall_support_masks()
 

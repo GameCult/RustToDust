@@ -177,5 +177,6 @@ void fragment() {
 		v_world_pos, final_wn, albedo, terrain_y,
 		surf_ao, bldg_ao_affect,
 		AO, AO_LIGHT_AFFECT, bounce_gi);
-	EMISSION = emiss + bounce_gi;
+	// Unified with brickmap & CLOD shaders: suppress diffuse canyon-bounce glow on window glass (ARCH-V1)
+	EMISSION = emiss + bounce_gi * ((v_pal_id == 11) ? 0.15 : 1.0);
 }

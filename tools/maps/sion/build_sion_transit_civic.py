@@ -410,11 +410,11 @@ def build_assets_in_blender(out_dir: pathlib.Path, preview_dir: pathlib.Path | N
 
     def generate_textures(tex_dir: pathlib.Path) -> dict[str, pathlib.Path]:
         t: dict[str, pathlib.Path] = {}
-        # 1) Weathered Swiss poured concrete (256x256 JPEG)
+        # 1) Cool weathered Swiss poured concrete (256x256 JPEG)
         res = 256
         n1 = _tileable_fbm(res, [(4, 0.45), (12, 0.30), (32, 0.15), (64, 0.10)], 2101)
-        cv = 0.62 + 0.16 * (n1 - 0.5)
-        alb_c = np.stack([cv * 1.00, cv * 0.99, cv * 0.96], axis=-1)
+        cv = 0.55 + 0.15 * (n1 - 0.5)
+        alb_c = np.stack([cv * 0.97, cv * 0.99, cv * 1.02], axis=-1)
         t["concrete"] = _save_jpeg(tex_dir, "concrete_alb", np.clip(alb_c * 255.0, 0, 255).astype(np.uint8), 72)
 
         # 2) Valais warm larch wood slats (256x256 JPEG)
@@ -802,9 +802,9 @@ def build_assets_in_blender(out_dir: pathlib.Path, preview_dir: pathlib.Path | N
                     f.material_index = mi
                     self._auto_uv(f, 0.5)
 
-        def add_torus_wheel(self, center, radius: float, tube_r: float, segs: int = 12, mat: str = "rubber", rot_y_deg: float = 0.0):
-            """Lightweight upright wheel ring oriented in X-Z plane (rolling along X)."""
-            rot_m = Euler((0.0, math.radians(rot_y_deg), 0.0), "XYZ").to_matrix()
+        def add_torus_wheel(self, center, radius: float, tube_r: float, segs: int = 12, mat: str = "rubber", rot_z_deg: float = 0.0):
+            """Lightweight upright wheel ring oriented in X-Z plane rotated around Z (rot_z_deg=90 -> Y-Z plane along bike frame)."""
+            rot_m = Euler((0.0, 0.0, math.radians(rot_z_deg)), "XYZ").to_matrix()
             ctr = Vector(center)
             pts = []
             for i in range(segs):
@@ -938,9 +938,9 @@ def build_assets_in_blender(out_dir: pathlib.Path, preview_dir: pathlib.Path | N
             mb.add_box((bx, 0.42, 0.56), (0.14, 0.18, 0.82), mat="anthracite")
             mb.add_box((bx, 0.325, 0.86), (0.10, 0.02, 0.05), mat="led_blue")
             # Bike oriented nose toward bollard (+Y), rear wheel toward front (-Y)
-            # Rear wheel & front wheel
-            mb.add_torus_wheel((bx, -0.44, 0.39), 0.29, 0.032, segs=12, mat="rubber", rot_y_deg=90.0)
-            mb.add_torus_wheel((bx, 0.22, 0.39), 0.29, 0.032, segs=12, mat="rubber", rot_y_deg=90.0)
+            # Rear wheel & front wheel (aligned along Y-Z bike plane via rot_z_deg=90!)
+            mb.add_torus_wheel((bx, -0.44, 0.39), 0.29, 0.032, segs=12, mat="rubber", rot_z_deg=90.0)
+            mb.add_torus_wheel((bx, 0.22, 0.39), 0.29, 0.032, segs=12, mat="rubber", rot_z_deg=90.0)
             # Wait: rotate wheel in Y-Z plane (facing along Y) by using cylinders along X for hubs & spokes!
             mb.add_cyl((bx, -0.44, 0.39), 0.045, 0.045, 0.09, segs=8, rot_deg=(0, 90, 0), mat="galv_steel")
             mb.add_cyl((bx, 0.22, 0.39), 0.045, 0.045, 0.09, segs=8, rot_deg=(0, 90, 0), mat="galv_steel")
@@ -1652,6 +1652,38 @@ def place_and_validate(out_dir: pathlib.Path) -> None:
             if try_terrain("swiss_ev_charger_bay", float(x), float(z), rng.choice([0.0, 90.0, 180.0, 270.0]), gname, bldg_req=4.5, min_same_gap=68.0):
                 got += 1
     print(f"  [EV BAYS] Placed {counts['swiss_ev_charger_bay']}")
+
+    # Phase C0: Priority Place du Midi civic transit stops (Bus Sédunois, PubliBike, Sion Wayfinding, Postbox/Hydrant)
+    print("[W12B PLACE] Scanning Place du Midi civic transit hub (x=[-315,-200], z=[60,145])...")
+    midi_cands: list[tuple[float, float]] = []
+    for x in range(-312, -200, 3):
+        for z in range(62, 144, 3):
+            sr = rstr.sample(float(x), float(z))
+            if sr is not None and sr[1] in (1, 2, 4) and sr[2] == 0:
+                midi_cands.append((float(x), float(z)))
+    # Sort closest to Place du Midi plaza center (-255, 105)
+    midi_cands.sort(key=lambda pt: math.hypot(pt[0] - (-255.0), pt[1] - 105.0))
+    midi_order = [
+        "bus_sedunois_glass_shelter",
+        "sion_wayfinding_totem_pillar",
+        "publibike_ev_dock_station",
+        "swiss_postbox_hydrant_corner",
+    ]
+    midi_placed = 0
+    for a in midi_order:
+        for x, z in midi_cands:
+            yaw = 0.0
+            for ang in range(0, 360, 45):
+                ar = math.radians(ang)
+                sr = rstr.sample(x + math.sin(ar) * 4.0, z + math.cos(ar) * 4.0)
+                if sr is not None and (sr[2] & pcp.CARRIAGEWAY_FEAT_MASK):
+                    yaw = float(ang)
+                    break
+            if try_street(a, x, z, yaw, "place_du_midi"):
+                midi_placed += 1
+                print(f"  [PLACE DU MIDI] Placed {a} at ({x:.1f}, {z:.1f}) yaw={yaw:.0f}")
+                break
+    print(f"  [PLACE DU MIDI] Placed {midi_placed} priority civic transit stops")
 
     # Phase C: Place 68-78 streetscape props (grounding="street", surfaceClass==1, flags==0) along Sion avenues
     street_targets = {

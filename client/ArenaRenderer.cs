@@ -245,6 +245,64 @@ public partial class ArenaRenderer : Node3D
     private float _bounceEnergy;
     private bool _bouncePrimed;
     private float _nightFactor;
+    private bool _cleanCaptureMode;
+
+    public bool CleanCaptureMode => _cleanCaptureMode;
+
+    public void SetCleanCaptureMode(bool enabled)
+    {
+        if (_cleanCaptureMode == enabled)
+        {
+            return;
+        }
+        _cleanCaptureMode = enabled;
+        ApplyCleanCaptureVisibility();
+    }
+
+    private void ApplyCleanCaptureVisibility()
+    {
+        bool showGameplay = !_cleanCaptureMode;
+        if (_floodlights is not null)
+        {
+            if (!showGameplay)
+            {
+                _floodlights.Clear();
+            }
+            _floodlights.Visible = showGameplay;
+        }
+        if (_cameraDrones is not null)
+        {
+            if (!showGameplay)
+            {
+                _cameraDrones.Clear();
+            }
+            _cameraDrones.Visible = showGameplay;
+        }
+        if (_safeRingMesh is not null)
+        {
+            _safeRingMesh.Visible = showGameplay;
+            if (showGameplay)
+            {
+                _lastSafeRingRadius = -1f;
+            }
+        }
+        if (_actorsGroup is not null)
+        {
+            _actorsGroup.Visible = showGameplay;
+        }
+        if (_partPool is not null)
+        {
+            _partPool.Visible = showGameplay;
+        }
+        if (_stadiumFootballMeshNode is not null)
+        {
+            _stadiumFootballMeshNode.Visible = showGameplay;
+        }
+        if (!showGameplay)
+        {
+            HideHeadlightRig();
+        }
+    }
 
     public ArenaRenderer()
     {
@@ -760,6 +818,12 @@ public partial class ArenaRenderer : Node3D
         Vector3 camPos = hasCam ? cam!.GlobalPosition : Vector3.Zero;
 
         _partPool.BeginFrame(hasCam ? cam : null);
+        if (_cleanCaptureMode)
+        {
+            _partPool.EndFrame();
+            ApplyCleanCaptureVisibility();
+            return;
+        }
         UpdateSafeCircleRing(state.Terrain, state.Spectators.SafeCenterX, state.Spectators.SafeCenterZ, state.Spectators.SafeRadius);
         SyncContenders(session, dt, alpha, hasCam, camPos);
         SyncSpectators(session, elapsedSeconds, dt, alpha, hasCam, camPos);
@@ -874,9 +938,15 @@ public partial class ArenaRenderer : Node3D
         ConsumeDropPodEvents(session, events, camPos, hasCam);
         ConsumeBuildingFractureEvents(state, events, camPos, hasCam);
         ConsumeTreeEvents(state, events, camPos, hasCam);
-        ConsumeFloodlightEvents(state, events, camPos, hasCam);
+        if (!_cleanCaptureMode)
+        {
+            ConsumeFloodlightEvents(state, events, camPos, hasCam);
+        }
         ConsumeCuratedPropEvents(state, events, camPos, hasCam);
-        ConsumeCameraDroneEvents(events, camPos, hasCam);
+        if (!_cleanCaptureMode)
+        {
+            ConsumeCameraDroneEvents(events, camPos, hasCam);
+        }
         ConsumeStadiumGoalEvents(events, camPos, hasCam);
         bool repairedThisBatch = false;
         for (int i = 0; i < events.Count; i++)

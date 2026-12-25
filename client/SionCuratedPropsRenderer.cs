@@ -1078,6 +1078,7 @@ public sealed partial class SionCuratedPropsRenderer : Node3D
         public readonly List<Godot.Vector3> Norm = new(128);
         public readonly List<Godot.Vector2> Uv = new(128);
         public readonly List<int> Idx = new(256);
+        public List<Color>? Col;
     }
 
     private ArrayMesh? DecodeGlbToMultiSurfaceMesh(string glbPath)
@@ -1141,22 +1142,904 @@ public sealed partial class SionCuratedPropsRenderer : Node3D
         arr.Resize((int)Mesh.ArrayType.Max);
 
         int surfIdx = 0;
+        var glbMin = new Godot.Vector3(float.PositiveInfinity, float.PositiveInfinity, float.PositiveInfinity);
+        var glbMax = new Godot.Vector3(float.NegativeInfinity, float.NegativeInfinity, float.NegativeInfinity);
         foreach (var kv in accumByMat)
         {
             var sa = kv.Value;
             if (sa.Pos.Count == 0 || sa.Idx.Count < 3) continue;
+            for (int i = 0; i < sa.Pos.Count; i++)
+            {
+                var p = sa.Pos[i];
+                if (p.X < glbMin.X) glbMin.X = p.X;
+                if (p.Y < glbMin.Y) glbMin.Y = p.Y;
+                if (p.Z < glbMin.Z) glbMin.Z = p.Z;
+                if (p.X > glbMax.X) glbMax.X = p.X;
+                if (p.Y > glbMax.Y) glbMax.Y = p.Y;
+                if (p.Z > glbMax.Z) glbMax.Z = p.Z;
+            }
+            _materialCache.TryGetValue(kv.Key, out var mat);
+            if (TryReplacePampasGrassSurface(glbPath, kv.Key, sa, mat, out var pampasMat))
+            {
+                mat = pampasMat;
+            }
+            else if (TryReplaceLollipopCanopySurface(glbPath, kv.Key, sa, mat, out var canopyMat))
+            {
+                mat = canopyMat;
+            }
+            else if (TryToneDownPlanterStoneSurface(glbPath, kv.Key, sa, mat, out var stoneMat))
+            {
+                mat = stoneMat;
+            }
             arr[(int)Mesh.ArrayType.Vertex] = sa.Pos.ToArray();
             arr[(int)Mesh.ArrayType.Normal] = sa.Norm.ToArray();
             arr[(int)Mesh.ArrayType.TexUV] = sa.Uv.ToArray();
             arr[(int)Mesh.ArrayType.Index] = sa.Idx.ToArray();
+            arr[(int)Mesh.ArrayType.Color] = (sa.Col is { Count: > 0 } && sa.Col.Count == sa.Pos.Count)
+                ? Variant.From(sa.Col.ToArray())
+                : new Variant();
             arrayMesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, arr);
-            if (_materialCache.TryGetValue(kv.Key, out var mat))
+            if (mat is not null)
             {
                 arrayMesh.SurfaceSetMaterial(surfIdx, mat);
             }
             surfIdx++;
         }
+        arr[(int)Mesh.ArrayType.Color] = new Variant();
+        if (surfIdx > 0 && TryAppendBoulevardLeafLitterSurface(glbPath, glbMin, glbMax, arrayMesh, arr, surfIdx))
+        {
+            surfIdx++;
+        }
         return surfIdx > 0 ? arrayMesh : null;
+    }
+
+    /// <summary>
+    /// Replaces spiky solid horn/cone pampas grass and ornamental grass geometry (notably
+    /// <c>france_roundabout_island.glb</c> and boulevard planter beds) with lush, feathery,
+    /// arching golden-silvery Valais pampas mounds (<c>Cortaderia selloana</c> / <c>Miscanthus</c>)
+    /// using alpha-scissored curved plume cards anchored strictly inside the authored bed footprint.
+    /// </summary>
+    private bool TryReplacePampasGrassSurface(
+        string glbPath,
+        string matKey,
+        SurfaceAccum sa,
+        StandardMaterial3D? srcMat,
+        out StandardMaterial3D? outMat)
+    {
+        outMat = srcMat;
+        var pack = _pbrPack;
+        if (pack is null || sa.Pos.Count == 0) return false;
+
+        string matName = srcMat?.ResourceName is { Length: > 0 } rn ? rn : matKey;
+        bool isPampasPlumeLight = matName.Contains("pampas_plume_light", StringComparison.OrdinalIgnoreCase);
+        bool isPampasPlume = !isPampasPlumeLight && matName.Contains("pampas_plume", StringComparison.OrdinalIgnoreCase);
+        bool isPampasBlade = matName.Contains("pampas_blade", StringComparison.OrdinalIgnoreCase);
+        bool isOrnamentalGrass = matName.Contains("ornamental_grass", StringComparison.OrdinalIgnoreCase);
+        if (!isPampasPlumeLight && !isPampasPlume && !isPampasBlade && !isOrnamentalGrass)
+        {
+            return false;
+        }
+
+        // Compute original AABB and extract low-elevation base anchors so replacement plumes
+        // stay strictly inside the authored soil bed (clear of adjacent wireframe cone / curbs).
+        var minP = sa.Pos[0];
+        var maxP = sa.Pos[0];
+        for (int i = 1; i < sa.Pos.Count; i++)
+        {
+            var p = sa.Pos[i];
+            if (p.X < minP.X) minP.X = p.X;
+            if (p.Y < minP.Y) minP.Y = p.Y;
+            if (p.Z < minP.Z) minP.Z = p.Z;
+            if (p.X > maxP.X) maxP.X = p.X;
+            if (p.Y > maxP.Y) maxP.Y = p.Y;
+            if (p.Z > maxP.Z) maxP.Z = p.Z;
+        }
+        var size = maxP - minP;
+        float baseCutoffY = minP.Y + MathF.Min(0.44f, MathF.Max(0.18f, size.Y * 0.34f));
+
+        var basePts = new List<Godot.Vector3>(256);
+        float sumX = 0f, sumZ = 0f;
+        int stride = Math.Max(1, sa.Pos.Count / 600);
+        for (int i = 0; i < sa.Pos.Count; i += stride)
+        {
+            var p = sa.Pos[i];
+            if (p.Y <= baseCutoffY)
+            {
+                basePts.Add(p);
+                sumX += p.X;
+                sumZ += p.Z;
+            }
+        }
+        if (basePts.Count < 8)
+        {
+            for (int i = 0; i < sa.Pos.Count; i += Math.Max(1, sa.Pos.Count / 64))
+            {
+                var p = sa.Pos[i];
+                basePts.Add(new Godot.Vector3(p.X, minP.Y, p.Z));
+                sumX += p.X;
+                sumZ += p.Z;
+            }
+        }
+        float cx = sumX / basePts.Count;
+        float cz = sumZ / basePts.Count;
+
+        int seed = StringComparer.Ordinal.GetHashCode(glbPath) ^ (StringComparer.Ordinal.GetHashCode(matKey) * 397);
+
+        sa.Pos.Clear();
+        sa.Norm.Clear();
+        sa.Uv.Clear();
+        sa.Idx.Clear();
+
+        int cardCount = isOrnamentalGrass ? 56 : (isPampasBlade ? 300 : 340);
+        for (int i = 0; i < cardCount; i++)
+        {
+            float h1 = Hash2(i * 7 + 1, seed & 0xFFFF, 31);
+            float h2 = Hash2(i * 13 + 3, (seed >> 8) & 0xFFFF, 67);
+            float h3 = Hash2(i * 19 + 5, (seed >> 16) & 0xFFFF, 103);
+            float h4 = Hash2(i * 29 + 11, seed & 0xFFFF, 149);
+
+            int anchorIdx = (int)((i + h1 * 0.7f) * basePts.Count / cardCount) % basePts.Count;
+            var anchor = basePts[anchorIdx];
+
+            // Pull anchors slightly inward toward clump centroid so mounds form lush rounded
+            // fountain domes over the soil bed instead of jutting over the curb like spiky antlers.
+            float pull = isOrnamentalGrass ? 0.14f : (isPampasBlade ? 0.08f : 0.16f);
+            float ax = anchor.X + (cx - anchor.X) * pull + (h2 - 0.5f) * 0.24f;
+            float az = anchor.Z + (cz - anchor.Z) * pull + (h3 - 0.5f) * 0.24f;
+            float ay = minP.Y - 0.03f + (isPampasPlume || isPampasPlumeLight ? h4 * 0.14f : 0f);
+            var rootPos = new Godot.Vector3(ax, ay, az);
+
+            // Radial outward direction from clump center for natural fountain-like arch
+            var radDir = new Godot.Vector3(ax - cx, 0f, az - cz);
+            float radLen = radDir.Length();
+            if (radLen < 0.08f)
+            {
+                float rAng = h1 * MathF.Tau;
+                radDir = new Godot.Vector3(MathF.Cos(rAng), 0f, MathF.Sin(rAng));
+            }
+            else
+            {
+                radDir /= radLen;
+            }
+
+            // Rounded hemispherical tussock dome envelope (taller feathery core, softly cascading outer skirt)
+            float radNorm = Math.Clamp(radLen / MathF.Max(1.35f, MathF.Max(size.X, size.Z) * 0.50f), 0f, 1f);
+            float domeProfile = MathF.Sqrt(MathF.Max(0.08f, 1.0f - radNorm * radNorm * 0.86f));
+            float edgeFade = Math.Clamp(domeProfile, 0.34f, 1.0f);
+
+            float cardH, cardW, archOut, droopTip;
+            if (isOrnamentalGrass)
+            {
+                cardH = Math.Clamp(size.Y * (0.68f + 0.34f * h2) * edgeFade, 0.32f, 1.08f);
+                cardW = cardH * (0.34f + 0.14f * h3);
+                archOut = cardH * (0.36f + 0.20f * h4);
+                droopTip = cardH * 0.24f;
+            }
+            else if (isPampasBlade)
+            {
+                // Dense fine arching basal foliage skirt cascading softly over the curb (no chunky plywood slabs)
+                cardH = (0.66f + 0.46f * h2) * edgeFade;
+                cardW = 0.30f + 0.16f * h3;
+                archOut = 0.38f + 0.28f * h4;
+                droopTip = 0.26f + 0.18f * h1;
+            }
+            else
+            {
+                // Slender feathery silvery-buff Valais pampas panicles rising into soft rounded fountain domes
+                float baseH = isPampasPlumeLight ? (1.18f + 0.54f * h2) : (1.02f + 0.50f * h2);
+                cardH = baseH * edgeFade;
+                cardW = 0.32f + 0.18f * h3;
+                archOut = (0.30f + 0.32f * h4) * (1.28f - 0.36f * edgeFade);
+                droopTip = 0.24f + 0.22f * h1;
+            }
+
+            // Crossed azimuths (radial + tangential + oblique) so the feathery domes stay full from every camera angle
+            float baseYaw = MathF.Atan2(radDir.Z, radDir.X);
+            float cardYaw = baseYaw + ((i % 3) switch { 0 => 1.5707963f, 1 => 0.52f, _ => -0.54f }) + (h1 - 0.5f) * 0.78f;
+            var right = new Godot.Vector3(MathF.Cos(cardYaw), 0f, MathF.Sin(cardYaw));
+            var archDir = (radDir * 0.82f + new Godot.Vector3(-right.Z, 0f, right.X) * ((h2 - 0.5f) * 0.54f)).Normalized();
+
+            // 3-segment curved fountain strip tapering to delicate feathery tips (zero flat-topped rectangular planks)
+            float hw0 = cardW * 0.30f;
+            float hw1 = cardW * 0.50f;
+            float hw2 = cardW * 0.44f;
+            float hw3 = cardW * 0.20f;
+
+            var pMid1 = rootPos + new Godot.Vector3(0f, cardH * 0.44f, 0f) + archDir * (archOut * 0.22f);
+            var pMid2 = rootPos + new Godot.Vector3(0f, cardH * 0.82f, 0f) + archDir * (archOut * 0.62f);
+            var pTop  = rootPos + new Godot.Vector3(0f, cardH - droopTip, 0f) + archDir * archOut;
+
+            // Dome-biased upward/outward normals so sunlight wraps softly across the feathery mounds
+            var nBase = (radDir * 0.45f + Godot.Vector3.Up * 0.85f).Normalized();
+            var nMid1 = (radDir * 0.50f + Godot.Vector3.Up * 0.82f).Normalized();
+            var nMid2 = (radDir * 0.46f + Godot.Vector3.Up * 0.86f).Normalized();
+            var nTop  = (radDir * 0.36f + Godot.Vector3.Up * 0.92f).Normalized();
+
+            float u0 = (i & 2) == 0 ? 0f : 1f;
+            float u1 = 1f - u0;
+            float vTop  = isPampasBlade ? 0.32f : 0.0f;
+            float vMid2 = Lerp(vTop, 1.0f, 0.33f);
+            float vMid1 = Lerp(vTop, 1.0f, 0.67f);
+
+            int vBase = sa.Pos.Count;
+            sa.Pos.Add(rootPos - right * hw0);
+            sa.Pos.Add(rootPos + right * hw0);
+            sa.Pos.Add(pMid1 - right * hw1);
+            sa.Pos.Add(pMid1 + right * hw1);
+            sa.Pos.Add(pMid2 - right * hw2);
+            sa.Pos.Add(pMid2 + right * hw2);
+            sa.Pos.Add(pTop - right * hw3);
+            sa.Pos.Add(pTop + right * hw3);
+
+            sa.Norm.Add(nBase); sa.Norm.Add(nBase);
+            sa.Norm.Add(nMid1); sa.Norm.Add(nMid1);
+            sa.Norm.Add(nMid2); sa.Norm.Add(nMid2);
+            sa.Norm.Add(nTop);  sa.Norm.Add(nTop);
+
+            sa.Uv.Add(new Godot.Vector2(u0, 1.0f));
+            sa.Uv.Add(new Godot.Vector2(u1, 1.0f));
+            sa.Uv.Add(new Godot.Vector2(u0, vMid1));
+            sa.Uv.Add(new Godot.Vector2(u1, vMid1));
+            sa.Uv.Add(new Godot.Vector2(u0, vMid2));
+            sa.Uv.Add(new Godot.Vector2(u1, vMid2));
+            sa.Uv.Add(new Godot.Vector2(u0, vTop));
+            sa.Uv.Add(new Godot.Vector2(u1, vTop));
+
+            for (int seg = 0; seg < 3; seg++)
+            {
+                int b = vBase + seg * 2;
+                sa.Idx.Add(b + 0); sa.Idx.Add(b + 1); sa.Idx.Add(b + 3);
+                sa.Idx.Add(b + 0); sa.Idx.Add(b + 3); sa.Idx.Add(b + 2);
+            }
+        }
+
+        string cacheKey = isPampasPlumeLight
+            ? "__valais_pampas_plume_light"
+            : isPampasPlume
+                ? "__valais_pampas_plume_gold"
+                : isPampasBlade
+                    ? "__valais_pampas_blade_ochre"
+                    : "__valais_ornamental_grass";
+
+        if (!_materialCache.TryGetValue(cacheKey, out var plumeMat))
+        {
+            // Muted Valais autumn-winter pampas palette calibrated to refs/av_de_france.jpg
+            // (deep dry umber-taupe base -> warm golden-straw mid -> airy silvery-cream feathery plumes)
+            Color tint = isPampasPlumeLight
+                ? new Color(0.88f, 0.84f, 0.75f, 1f) // sunlit silvery-cream feathery tips
+                : isPampasPlume
+                    ? new Color(0.72f, 0.63f, 0.48f, 1f) // warm Valais golden-buff plumes
+                    : isPampasBlade
+                        ? new Color(0.41f, 0.35f, 0.25f, 1f) // muted dry umber-olive basal skirt
+                        : new Color(0.58f, 0.52f, 0.38f, 1f); // muted ornamental fountain grass
+
+            plumeMat = new StandardMaterial3D
+            {
+                ResourceName = cacheKey,
+                AlbedoColor = tint,
+                AlbedoTexture = pack.PampasPlume.Albedo,
+                NormalEnabled = true,
+                NormalTexture = pack.PampasPlume.Normal,
+                NormalScale = 0.55f,
+                Roughness = 0.94f,
+                Metallic = 0.0f,
+                MetallicSpecular = 0.03f,
+                Transparency = BaseMaterial3D.TransparencyEnum.AlphaScissor,
+                AlphaScissorThreshold = isPampasPlumeLight ? 0.34f : (isPampasBlade ? 0.38f : 0.36f),
+                CullMode = BaseMaterial3D.CullModeEnum.Disabled,
+                TextureFilter = BaseMaterial3D.TextureFilterEnum.LinearWithMipmapsAnisotropic
+            };
+            _materialCache[cacheKey] = plumeMat;
+        }
+
+        outMat = plumeMat;
+        return true;
+    }
+
+    /// <summary>
+    /// Appends a lightweight alpha-scissored fallen autumn Valais leaf-scatter ring around boulevard
+    /// planters, tree grates, and roundabout curbs so sidewalks break up sterile uniform grey concrete.
+    /// </summary>
+    private bool TryAppendBoulevardLeafLitterSurface(
+        string glbPath,
+        Godot.Vector3 glbMin,
+        Godot.Vector3 glbMax,
+        ArrayMesh arrayMesh,
+        Godot.Collections.Array arr,
+        int surfIdx)
+    {
+        string fname = Path.GetFileName(glbPath);
+        bool isPlanter = fname.Contains("planter", StringComparison.OrdinalIgnoreCase) ||
+                         fname.Contains("tree_grate", StringComparison.OrdinalIgnoreCase);
+        bool isSmallPot = fname.Contains("terracotta", StringComparison.OrdinalIgnoreCase) ||
+                          fname.Contains("flowerbox", StringComparison.OrdinalIgnoreCase);
+        bool isRoundabout = fname.Contains("roundabout", StringComparison.OrdinalIgnoreCase);
+        if (!isPlanter && !isRoundabout)
+        {
+            return false;
+        }
+        if (!float.IsFinite(glbMin.X) || !float.IsFinite(glbMax.X))
+        {
+            return false;
+        }
+
+        float cx = (glbMin.X + glbMax.X) * 0.5f;
+        float cz = (glbMin.Z + glbMax.Z) * 0.5f;
+        float rx = MathF.Max(0.32f, (glbMax.X - glbMin.X) * 0.5f);
+        float rz = MathF.Max(0.32f, (glbMax.Z - glbMin.Z) * 0.5f);
+        // Clamp above Y=0 so foundation skirts (glbMin.Y < 0) never bury leaf-litter below the sidewalk/asphalt
+        float baseY = MathF.Max(0f, glbMin.Y) + 0.016f;
+
+        int seed = StringComparer.Ordinal.GetHashCode(fname);
+        int patchCount = isRoundabout ? 26 : (isSmallPot ? 7 : 14);
+        var pos = new List<Godot.Vector3>(patchCount * 4);
+        var norm = new List<Godot.Vector3>(patchCount * 4);
+        var uv = new List<Godot.Vector2>(patchCount * 4);
+        var idx = new List<int>(patchCount * 6);
+
+        for (int i = 0; i < patchCount; i++)
+        {
+            float h1 = Hash2(i * 11 + 3, seed & 0xFFFF, 61);
+            float h2 = Hash2(i * 17 + 7, (seed >> 8) & 0xFFFF, 103);
+            float h3 = Hash2(i * 23 + 13, (seed >> 16) & 0xFFFF, 151);
+            float h4 = Hash2(i * 29 + 19, (seed >> 4) & 0xFFFF, 197);
+
+            float ang = (i + h1 * 0.85f) / patchCount * MathF.Tau;
+            float radialOut = isRoundabout
+                ? (0.10f + h2 * 1.15f)
+                : (isSmallPot ? (0.06f + h2 * 0.68f) : (0.08f + h2 * 1.15f));
+            float px = cx + MathF.Cos(ang) * (rx + radialOut);
+            float pz = cz + MathF.Sin(ang) * (rz + radialOut);
+            float py = baseY + h3 * 0.004f;
+
+            float halfSz = (isRoundabout ? 0.30f : (isSmallPot ? 0.22f : 0.26f)) + h4 * (isSmallPot ? 0.14f : 0.18f);
+            float yaw = h3 * MathF.Tau;
+            float c = MathF.Cos(yaw);
+            float s = MathF.Sin(yaw);
+            var right = new Godot.Vector3(c * halfSz, 0f, s * halfSz);
+            var fwd = new Godot.Vector3(-s * halfSz, 0f, c * halfSz);
+
+            int b = pos.Count;
+            pos.Add(new Godot.Vector3(px, py, pz) - right - fwd);
+            pos.Add(new Godot.Vector3(px, py, pz) + right - fwd);
+            pos.Add(new Godot.Vector3(px, py, pz) + right + fwd);
+            pos.Add(new Godot.Vector3(px, py, pz) - right + fwd);
+
+            norm.Add(Godot.Vector3.Up);
+            norm.Add(Godot.Vector3.Up);
+            norm.Add(Godot.Vector3.Up);
+            norm.Add(Godot.Vector3.Up);
+
+            uv.Add(new Godot.Vector2(0f, 0f));
+            uv.Add(new Godot.Vector2(1f, 0f));
+            uv.Add(new Godot.Vector2(1f, 1f));
+            uv.Add(new Godot.Vector2(0f, 1f));
+
+            idx.Add(b + 0); idx.Add(b + 1); idx.Add(b + 2);
+            idx.Add(b + 0); idx.Add(b + 2); idx.Add(b + 3);
+        }
+
+        const string cacheKey = "__valais_autumn_leaf_litter";
+        if (!_materialCache.TryGetValue(cacheKey, out var litterMat))
+        {
+            var img = Image.CreateEmpty(256, 256, false, Image.Format.Rgba8);
+            img.Fill(new Color(0f, 0f, 0f, 0f));
+            // Paint 24 sparse, subtle matte dusty-brown/taupe fallen Valais leaves (zero glossy bright-orange puddles!)
+            for (int li = 0; li < 24; li++)
+            {
+                float lx = 24f + Hash2(li * 7 + 1, 31, 97) * 208f;
+                float ly = 24f + Hash2(li * 13 + 5, 67, 131) * 208f;
+                float lRadX = 5.5f + Hash2(li * 17 + 3, 19, 173) * 5.8f;
+                float lRadY = lRadX * (0.48f + Hash2(li * 23 + 9, 43, 211) * 0.32f);
+                float lAng = Hash2(li * 29 + 11, 89, 241) * MathF.Tau;
+                float lc = MathF.Cos(lAng);
+                float ls = MathF.Sin(lAng);
+                float tone = Hash2(li * 31 + 15, 113, 277);
+                Color leafCol = tone < 0.42f
+                    ? new Color(0.25f, 0.21f, 0.16f, 1f) // dusty weathered taupe-brown fallen leaf
+                    : (tone < 0.78f
+                        ? new Color(0.20f, 0.16f, 0.13f, 1f) // dry matte umber leaf
+                        : new Color(0.29f, 0.24f, 0.18f, 1f)); // faded dry straw-brown leaf
+
+                int x0 = Math.Clamp((int)(lx - lRadX - 2f), 0, 255);
+                int x1 = Math.Clamp((int)(lx + lRadX + 2f), 0, 255);
+                int y0 = Math.Clamp((int)(ly - lRadX - 2f), 0, 255);
+                int y1 = Math.Clamp((int)(ly + lRadX + 2f), 0, 255);
+                for (int py = y0; py <= y1; py++)
+                {
+                    for (int px = x0; px <= x1; px++)
+                    {
+                        float dx = px - lx;
+                        float dy = py - ly;
+                        float u = (dx * lc + dy * ls) / lRadX;
+                        float v = (-dx * ls + dy * lc) / lRadY;
+                        // Pointed ovate leaf silhouette
+                        float pinch = 1.0f - 0.35f * u * u;
+                        float d = (u * u) + (v * v) / MathF.Max(0.20f, pinch * pinch);
+                        if (d <= 1.0f)
+                        {
+                            float shade = 0.85f + 0.22f * (1.0f - MathF.Abs(v));
+                            img.SetPixel(px, py, new Color(
+                                Math.Clamp(leafCol.R * shade, 0f, 1f),
+                                Math.Clamp(leafCol.G * shade, 0f, 1f),
+                                Math.Clamp(leafCol.B * shade, 0f, 1f),
+                                1f));
+                        }
+                    }
+                }
+            }
+            img.GenerateMipmaps();
+            var tex = ImageTexture.CreateFromImage(img);
+            litterMat = new StandardMaterial3D
+            {
+                ResourceName = cacheKey,
+                AlbedoColor = Colors.White,
+                AlbedoTexture = tex,
+                Roughness = 0.96f,
+                Metallic = 0.0f,
+                MetallicSpecular = 0.0f,
+                Transparency = BaseMaterial3D.TransparencyEnum.AlphaScissor,
+                AlphaScissorThreshold = 0.36f,
+                CullMode = BaseMaterial3D.CullModeEnum.Disabled,
+                TextureFilter = BaseMaterial3D.TextureFilterEnum.LinearWithMipmapsAnisotropic
+            };
+            _materialCache[cacheKey] = litterMat;
+        }
+
+        arr[(int)Mesh.ArrayType.Vertex] = pos.ToArray();
+        arr[(int)Mesh.ArrayType.Normal] = norm.ToArray();
+        arr[(int)Mesh.ArrayType.TexUV] = uv.ToArray();
+        arr[(int)Mesh.ArrayType.Index] = idx.ToArray();
+        arrayMesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, arr);
+        arrayMesh.SurfaceSetMaterial(surfIdx, litterMat);
+        return true;
+    }
+
+    private static bool IsBlossomCapMaterialName(string matName) =>
+        matName.Contains("geranium", StringComparison.OrdinalIgnoreCase) ||
+        matName.Contains("blossom", StringComparison.OrdinalIgnoreCase) ||
+        matName.Contains("flower", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsPotBoxwoodProp(string glbPath) =>
+        glbPath.Contains("planter", StringComparison.OrdinalIgnoreCase) ||
+        glbPath.Contains("flowerbox", StringComparison.OrdinalIgnoreCase) ||
+        glbPath.Contains("terracotta", StringComparison.OrdinalIgnoreCase) ||
+        glbPath.Contains("cafe_terrace", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsLollipopCanopyMaterialName(string matName, string glbPath)
+    {
+        if (IsBlossomCapMaterialName(matName)) return true;
+        if (!IsCuratedFoliageMaterial(matName)) return false;
+        // Preserve ground grasses, ivy, crops, and long formal park hedges as authored,
+        // but replace faceted PS1 dodecahedron pot boxwood bushes in terracotta planters & flowerboxes!
+        if (matName.Contains("levee", StringComparison.OrdinalIgnoreCase) ||
+            matName.Contains("grass", StringComparison.OrdinalIgnoreCase) ||
+            matName.Contains("sedge", StringComparison.OrdinalIgnoreCase) ||
+            matName.Contains("ivy", StringComparison.OrdinalIgnoreCase) ||
+            matName.Contains("crop", StringComparison.OrdinalIgnoreCase) ||
+            matName.Contains("hedge", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+        if (matName.Contains("boxwood", StringComparison.OrdinalIgnoreCase))
+        {
+            return IsPotBoxwoodProp(glbPath);
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// Replaces solid opaque spherical/faceted lollipop canopy meshes on curated planter trees and
+    /// plaza shrubs with airy, multi-tiered Valais deciduous/olive leaf-spray clusters within the
+    /// original canopy AABB (zero changes to planter boxes, trunks, benches, or non-foliage surfaces).
+    /// </summary>
+    private bool TryReplaceLollipopCanopySurface(
+        string glbPath,
+        string matKey,
+        SurfaceAccum sa,
+        StandardMaterial3D? srcMat,
+        out StandardMaterial3D? outMat)
+    {
+        outMat = srcMat;
+        var pack = _pbrPack;
+        if (pack is null) return false;
+
+        string matName = srcMat?.ResourceName is { Length: > 0 } rn ? rn : matKey;
+        if (!IsLollipopCanopyMaterialName(matName, glbPath)) return false;
+        if (srcMat is not null && srcMat.Transparency != BaseMaterial3D.TransparencyEnum.Disabled) return false;
+
+        bool isBlossomCap = IsBlossomCapMaterialName(matName);
+        bool isPotShrub = !isBlossomCap && IsPotBoxwoodProp(glbPath) &&
+                          (matName.Contains("boxwood", StringComparison.OrdinalIgnoreCase) ||
+                           matName.Contains("shrub", StringComparison.OrdinalIgnoreCase));
+
+        // Compute original canopy AABB
+        var minP = sa.Pos[0];
+        var maxP = sa.Pos[0];
+        for (int i = 1; i < sa.Pos.Count; i++)
+        {
+            var p = sa.Pos[i];
+            if (p.X < minP.X) minP.X = p.X;
+            if (p.Y < minP.Y) minP.Y = p.Y;
+            if (p.Z < minP.Z) minP.Z = p.Z;
+            if (p.X > maxP.X) maxP.X = p.X;
+            if (p.Y > maxP.Y) maxP.Y = p.Y;
+            if (p.Z > maxP.Z) maxP.Z = p.Z;
+        }
+        var size = maxP - minP;
+        float minH = isBlossomCap ? 0.14f : 0.24f;
+        if (size.Y < minH || MathF.Max(size.X, size.Z) < 0.22f) return false;
+
+        var center = (minP + maxP) * 0.5f;
+        float rx = MathF.Max(0.14f, size.X * 0.5f);
+        float ry = MathF.Max(0.10f, size.Y * 0.5f);
+        float rz = MathF.Max(0.14f, size.Z * 0.5f);
+        bool isTreeCrown = !isPotShrub && !isBlossomCap && (size.Y >= 0.80f || minP.Y >= 1.10f);
+
+        // Deterministic seed per (glbPath, matKey)
+        int seed = StringComparer.Ordinal.GetHashCode(glbPath) ^ (StringComparer.Ordinal.GetHashCode(matKey) * 397);
+
+        bool isVineTrellis = matName.Contains("grape", StringComparison.OrdinalIgnoreCase) ||
+                             matName.Contains("vine", StringComparison.OrdinalIgnoreCase);
+
+        if (isVineTrellis && sa.Idx.Count >= 9)
+        {
+            // Replace blocky solid rectangular vineyard/arbor boxes with airy leaf-spray clusters
+            // anchored directly to sampled triangle centroids so trellis rows & walkways stay exact.
+            int triCount = sa.Idx.Count / 3;
+            int targetCards = Math.Clamp(triCount / 6, 48, 120);
+            var anchors = new List<Godot.Vector3>(targetCards);
+            for (int c = 0; c < targetCards; c++)
+            {
+                int ti = (int)((c + 0.5f) * triCount / targetCards);
+                ti = Math.Clamp(ti, 0, triCount - 1);
+                var p0 = sa.Pos[sa.Idx[ti * 3 + 0]];
+                var p1 = sa.Pos[sa.Idx[ti * 3 + 1]];
+                var p2 = sa.Pos[sa.Idx[ti * 3 + 2]];
+                anchors.Add((p0 + p1 + p2) * (1f / 3f));
+            }
+
+            sa.Pos.Clear();
+            sa.Norm.Clear();
+            sa.Uv.Clear();
+            sa.Idx.Clear();
+
+            for (int i = 0; i < anchors.Count; i++)
+            {
+                float h1 = Hash2(i * 7 + 1, seed & 0xFFFF, 41);
+                float h2 = Hash2(i * 13 + 3, (seed >> 8) & 0xFFFF, 73);
+                float h3 = Hash2(i * 19 + 5, (seed >> 16) & 0xFFFF, 109);
+                var cardCenter = anchors[i] + new Godot.Vector3((h1 - 0.5f) * 0.18f, (h2 - 0.5f) * 0.14f, (h3 - 0.5f) * 0.18f);
+                float sz = 0.44f + 0.24f * h3;
+                float hw = sz * 0.54f;
+                float hh = sz * 0.50f;
+                float yaw = h1 * MathF.Tau;
+                float pitch = (h2 - 0.5f) * 0.90f;
+                var right = new Godot.Vector3(MathF.Cos(yaw), MathF.Sin(pitch) * 0.42f, MathF.Sin(yaw)).Normalized();
+                var up = new Godot.Vector3(-MathF.Sin(yaw) * MathF.Sin(pitch) * 0.45f, MathF.Cos(pitch) * 0.85f + 0.25f, MathF.Cos(yaw) * MathF.Sin(pitch) * 0.45f).Normalized();
+                var nBase = (Godot.Vector3.Up * 0.78f + right.Cross(up) * 0.35f).Normalized();
+
+                float u0 = (i & 1) == 0 ? 0f : 1f;
+                float u1 = 1f - u0;
+                int vBase = sa.Pos.Count;
+                sa.Pos.Add(cardCenter - right * hw - up * hh);
+                sa.Pos.Add(cardCenter + right * hw - up * hh);
+                sa.Pos.Add(cardCenter + right * hw + up * hh);
+                sa.Pos.Add(cardCenter - right * hw + up * hh);
+                sa.Norm.Add(nBase); sa.Norm.Add(nBase); sa.Norm.Add(nBase); sa.Norm.Add(nBase);
+                sa.Uv.Add(new Godot.Vector2(u0, 1f));
+                sa.Uv.Add(new Godot.Vector2(u1, 1f));
+                sa.Uv.Add(new Godot.Vector2(u1, 0f));
+                sa.Uv.Add(new Godot.Vector2(u0, 0f));
+                sa.Idx.Add(vBase + 0); sa.Idx.Add(vBase + 1); sa.Idx.Add(vBase + 2);
+                sa.Idx.Add(vBase + 0); sa.Idx.Add(vBase + 2); sa.Idx.Add(vBase + 3);
+            }
+
+            const string vineKey = "__valais_leaf_spray_vine";
+            if (!_materialCache.TryGetValue(vineKey, out var vineMat))
+            {
+                vineMat = new StandardMaterial3D
+                {
+                    ResourceName = vineKey,
+                    AlbedoColor = new Color(0.35f, 0.39f, 0.23f, 1f), // muted Valais Clavau olive-ochre grapevine
+                    AlbedoTexture = pack.LeafSpray.Albedo,
+                    NormalEnabled = true,
+                    NormalTexture = pack.LeafSpray.Normal,
+                    NormalScale = 0.85f,
+                    Roughness = 0.92f,
+                    Metallic = 0.0f,
+                    MetallicSpecular = 0.04f,
+                    Transparency = BaseMaterial3D.TransparencyEnum.AlphaScissor,
+                    AlphaScissorThreshold = 0.42f,
+                    CullMode = BaseMaterial3D.CullModeEnum.Disabled,
+                    TextureFilter = BaseMaterial3D.TextureFilterEnum.LinearWithMipmapsAnisotropic
+                };
+                _materialCache[vineKey] = vineMat;
+            }
+            outMat = vineMat;
+            return true;
+        }
+
+        sa.Pos.Clear();
+        sa.Norm.Clear();
+        sa.Uv.Clear();
+        sa.Idx.Clear();
+        sa.Col = new List<Color>(256);
+
+        int clusterCount = isTreeCrown ? 62 : (isPotShrub ? 44 : (isBlossomCap ? 20 : 28));
+        float goldenAngle = 2.39996323f;
+
+        // Precompute 5 asymmetric forked sub-bough centers for tree crowns so plaza planter saplings
+        // read as airy, irregular branched crowns instead of compact round CG lollipops!
+        var boughCenters = new Godot.Vector3[5];
+        var boughRadii = new float[5];
+        if (isTreeCrown)
+        {
+            float baseAz = ((seed & 255) / 255.0f) * MathF.Tau;
+            for (int b = 0; b < 5; b++)
+            {
+                float bh1 = Hash2(b * 11 + 3, seed & 0xFFFF, 61);
+                float bh2 = Hash2(b * 17 + 7, (seed >> 8) & 0xFFFF, 97);
+                float bAz = baseAz + b * (MathF.Tau / 5.0f) + (bh1 - 0.5f) * 0.65f;
+                bool isLeader = (b == 4);
+                float bRadOff = isLeader ? (0.16f + 0.14f * bh1) : (0.52f + 0.34f * bh1);
+                float bYOff = isLeader ? (0.68f + 0.24f * bh2) : (-0.28f + 0.72f * bh2);
+                boughCenters[b] = new Godot.Vector3(
+                    MathF.Cos(bAz) * bRadOff * rx * 1.18f,
+                    bYOff * ry * 1.08f,
+                    MathF.Sin(bAz) * bRadOff * rz * 1.18f);
+                boughRadii[b] = isLeader ? (0.48f + 0.16f * bh2) : (0.56f + 0.22f * bh1);
+            }
+        }
+
+        for (int i = 0; i < clusterCount; i++)
+        {
+            float t = (i + 0.5f) / clusterCount;
+            float h1 = Hash2(i * 7 + 1, seed & 0xFFFF, 41);
+            float h2 = Hash2(i * 13 + 3, (seed >> 8) & 0xFFFF, 73);
+            float h3 = Hash2(i * 19 + 5, (seed >> 16) & 0xFFFF, 109);
+            float h4 = Hash2(i * 23 + 7, seed & 0xFFFF, 151);
+
+            float yNorm;
+            float xOff, yOff, zOff;
+            float az;
+            float radialNorm;
+
+            if (isTreeCrown)
+            {
+                // Assign each leaf spray to one of the 5 asymmetric forked sub-boughs (open air gaps between boughs!)
+                int bIdx = (i < 10) ? 4 : (i % 4);
+                var bc = boughCenters[bIdx];
+                float br = boughRadii[bIdx];
+                az = i * goldenAngle + (h2 - 0.5f) * 0.85f;
+                float elevAng = (h1 - 0.42f) * 1.35f;
+                float localR = (0.32f + 0.68f * MathF.Sqrt(h3)) * br;
+                xOff = bc.X + MathF.Cos(az) * MathF.Cos(elevAng) * localR * rx;
+                zOff = bc.Z + MathF.Sin(az) * MathF.Cos(elevAng) * localR * rz;
+                yOff = bc.Y + MathF.Sin(elevAng) * localR * ry * 0.85f;
+                // Slightly asymmetric wind-lean & airy crown spread (breaks spherical silhouette)
+                xOff += (yOff / MathF.Max(0.25f, ry)) * rx * 0.12f;
+                yNorm = Math.Clamp(yOff / MathF.Max(0.20f, ry), -0.95f, 1.15f);
+                radialNorm = Math.Clamp(MathF.Sqrt((xOff * xOff) / (rx * rx) + (zOff * zOff) / (rz * rz)), 0f, 1.35f);
+            }
+            else
+            {
+                // Organic asymmetric shrub/blossom distribution
+                yNorm = isPotShrub
+                    ? (-0.86f + 1.72f * t + (h1 - 0.5f) * 0.26f)
+                    : (-0.70f + 1.45f * t + (h1 - 0.5f) * 0.24f);
+                yNorm = Math.Clamp(yNorm, -0.92f, 0.98f);
+                float profile = MathF.Sqrt(MathF.Max(0.06f, 1.0f - yNorm * yNorm * 0.88f));
+                az = i * goldenAngle + (h2 - 0.5f) * 0.55f;
+                float lobeMod = 0.82f + 0.26f * MathF.Sin(az * 3.0f + (seed & 7)) + 0.16f * MathF.Cos(az * 5.0f - 0.8f);
+                float shellR = MathF.Pow(0.28f + 0.72f * h3, 0.55f) * profile * lobeMod;
+                xOff = MathF.Cos(az) * shellR * rx * (isPotShrub ? 0.94f : 0.82f);
+                zOff = MathF.Sin(az) * shellR * rz * (isPotShrub ? 0.94f : 0.82f);
+                yOff = yNorm * ry * (isPotShrub ? 0.92f : 0.78f);
+                radialNorm = Math.Clamp(shellR, 0f, 1.15f);
+            }
+            var cardCenter = center + new Godot.Vector3(xOff, yOff, zOff);
+
+            // Card size proportional to crown radius, finer wispy clusters on outer tips for lacy natural silhouette
+            float crownRad = MathF.Max(MathF.Max(rx, rz), ry);
+            float baseCardSize = isTreeCrown
+                ? Math.Clamp(crownRad * (0.34f + 0.28f * h4) * (1.04f - 0.20f * MathF.Abs(yNorm)), 0.20f, 0.86f)
+                : (isBlossomCap
+                    ? Math.Clamp(crownRad * (0.34f + 0.20f * h4), 0.08f, 0.17f)
+                    : (isPotShrub
+                        ? Math.Clamp(crownRad * (0.50f + 0.22f * h4), 0.13f, 0.25f)
+                        : Math.Clamp(crownRad * (0.52f + 0.24f * h4), 0.16f, 0.42f)));
+            float hw = baseCardSize * 0.52f;
+            float hh = baseCardSize * 0.56f;
+
+            // Orient spray card roughly outward & slightly tilted so leaves catch sun naturally from all view angles
+            var outDir = new Godot.Vector3(xOff / rx, yNorm * 0.65f + 0.28f, zOff / rz);
+            if (outDir.LengthSquared() < 1e-4f) outDir = Godot.Vector3.Up;
+            outDir = outDir.Normalized();
+
+            // Two crossed orientations per Fibonacci slot (alternating radial-fan vs tangential-canopy pitch)
+            float cardYaw = az + ((i & 1) == 0 ? 0.35f : 1.72f) + (h1 - 0.5f) * 0.75f;
+            float cardPitch = ((i & 1) == 0 ? 0.38f : -0.46f) + (h2 - 0.5f) * 0.42f;
+            var right = new Godot.Vector3(MathF.Cos(cardYaw), MathF.Sin(cardPitch) * 0.35f, MathF.Sin(cardYaw)).Normalized();
+            var upApprox = (Godot.Vector3.Up * 0.75f + outDir * 0.45f).Normalized();
+            var fwd = right.Cross(upApprox);
+            if (fwd.LengthSquared() < 1e-4f) fwd = Godot.Vector3.Forward;
+            fwd = fwd.Normalized();
+            var up = fwd.Cross(right).Normalized();
+
+            // Subtle dome-bend on the card normal (outward + upward hemisphere bias prevents harsh flat-card lighting)
+            var nBase = (outDir * 0.55f + Godot.Vector3.Up * 0.72f).Normalized();
+            var nL = (nBase - right * 0.18f).Normalized();
+            var nR = (nBase + right * 0.18f).Normalized();
+            var nTop = (nBase + up * 0.22f).Normalized();
+
+            // Interior crown AO + subtle warm autumn-olive branch variation (kills uniform flat-green CG ball)
+            float crownAo = Math.Clamp(0.56f + 0.24f * radialNorm + 0.20f * (yNorm * 0.5f + 0.5f), 0.52f, 1.06f);
+            float warmShift = (h4 - 0.5f) * 0.14f;
+            var colBot = new Color(
+                Math.Clamp(crownAo * (0.90f + warmShift), 0.35f, 1.0f),
+                Math.Clamp(crownAo * (0.92f - warmShift * 0.35f), 0.35f, 1.0f),
+                Math.Clamp(crownAo * (0.86f - warmShift * 0.5f), 0.35f, 1.0f),
+                1f);
+            var colTop = new Color(
+                Math.Clamp(crownAo * (1.04f + warmShift), 0.40f, 1.08f),
+                Math.Clamp(crownAo * (1.02f - warmShift * 0.25f), 0.40f, 1.06f),
+                Math.Clamp(crownAo * (0.94f - warmShift * 0.45f), 0.40f, 1.02f),
+                1f);
+
+            // 4-vertex quad with subtle random UV flip for visual variety
+            float u0 = (i & 2) == 0 ? 0f : 1f;
+            float u1 = 1f - u0;
+            int vBase = sa.Pos.Count;
+            sa.Pos.Add(cardCenter - right * hw - up * hh);
+            sa.Pos.Add(cardCenter + right * hw - up * hh);
+            sa.Pos.Add(cardCenter + right * hw + up * hh + fwd * (baseCardSize * 0.08f));
+            sa.Pos.Add(cardCenter - right * hw + up * hh + fwd * (baseCardSize * 0.08f));
+
+            sa.Norm.Add(nL);
+            sa.Norm.Add(nR);
+            sa.Norm.Add((nR + nTop).Normalized());
+            sa.Norm.Add((nL + nTop).Normalized());
+
+            sa.Uv.Add(new Godot.Vector2(u0, 1f));
+            sa.Uv.Add(new Godot.Vector2(u1, 1f));
+            sa.Uv.Add(new Godot.Vector2(u1, 0f));
+            sa.Uv.Add(new Godot.Vector2(u0, 0f));
+
+            sa.Col.Add(colBot);
+            sa.Col.Add(colBot);
+            sa.Col.Add(colTop);
+            sa.Col.Add(colTop);
+
+            sa.Idx.Add(vBase + 0); sa.Idx.Add(vBase + 1); sa.Idx.Add(vBase + 2);
+            sa.Idx.Add(vBase + 0); sa.Idx.Add(vBase + 2); sa.Idx.Add(vBase + 3);
+        }
+
+        // Select muted Valais deciduous/olive canopy tint (dark inner vs sunlit outer vs dry sage pot shrub vs muted geranium sprigs)
+        bool isDarkTier = matName.Contains("dark", StringComparison.OrdinalIgnoreCase) ||
+                          matName.Contains("deep", StringComparison.OrdinalIgnoreCase);
+        bool isShrubTier = !isTreeCrown || isPotShrub || matName.Contains("shrub", StringComparison.OrdinalIgnoreCase);
+        string variantKey = isBlossomCap
+            ? "__valais_leaf_spray_geranium"
+            : (isDarkTier
+                ? "__valais_leaf_spray_dark"
+                : (isShrubTier ? "__valais_leaf_spray_shrub" : "__valais_leaf_spray_sunlit"));
+
+        if (!_materialCache.TryGetValue(variantKey, out var cachedMat))
+        {
+            Color tint = isBlossomCap
+                ? new Color(0.42f, 0.19f, 0.19f, 1f)   // subtle matte Valais dusty-crimson geranium sprigs
+                : (isDarkTier
+                    ? new Color(0.22f, 0.26f, 0.18f, 1f)   // deep shaded Valais linden/olive foliage
+                    : (isShrubTier
+                        ? new Color(0.26f, 0.30f, 0.20f, 1f) // soft matte Valais sage-olive pot shrub sprigs
+                        : new Color(0.28f, 0.32f, 0.20f, 1f))); // muted sunlit Valais deciduous olive-green crown
+            cachedMat = new StandardMaterial3D
+            {
+                ResourceName = variantKey,
+                AlbedoColor = tint,
+                AlbedoTexture = pack.LeafSpray.Albedo,
+                VertexColorUseAsAlbedo = true,
+                NormalEnabled = true,
+                NormalTexture = pack.LeafSpray.Normal,
+                NormalScale = 0.85f,
+                Roughness = (isBlossomCap || isShrubTier) ? 0.94f : 0.92f,
+                Metallic = 0.0f,
+                MetallicSpecular = (isBlossomCap || isShrubTier) ? 0.02f : 0.03f,
+                Transparency = BaseMaterial3D.TransparencyEnum.AlphaScissor,
+                AlphaScissorThreshold = isBlossomCap ? 0.48f : 0.44f,
+                CullMode = BaseMaterial3D.CullModeEnum.Disabled,
+                TextureFilter = BaseMaterial3D.TextureFilterEnum.LinearWithMipmapsAnisotropic
+            };
+            _materialCache[variantKey] = cachedMat;
+        }
+
+        outMat = cachedMat;
+        return true;
+    }
+
+    /// <summary>
+    /// Tones down stark bright-white concrete/limestone planter boxes on plazas (e.g. Place de la Planta
+    /// <c>oldtown_tree_planter_grate.glb</c> and <c>planta_granite_bench_planter_bay.glb</c>) into
+    /// weathered dark-grey Valais granite/stone with baked ground-contact base AO.
+    /// </summary>
+    private bool TryToneDownPlanterStoneSurface(
+        string glbPath,
+        string matKey,
+        SurfaceAccum sa,
+        StandardMaterial3D? srcMat,
+        out StandardMaterial3D? outMat)
+    {
+        outMat = srcMat;
+        if (srcMat is null || sa.Pos.Count == 0) return false;
+
+        string fname = Path.GetFileName(glbPath);
+        bool isPlanterGlb =
+            fname.Contains("planter", StringComparison.OrdinalIgnoreCase) ||
+            fname.Contains("planta_granite", StringComparison.OrdinalIgnoreCase) ||
+            fname.Contains("planta_water", StringComparison.OrdinalIgnoreCase);
+        if (!isPlanterGlb) return false;
+
+        string matName = srcMat.ResourceName is { Length: > 0 } rn ? rn : matKey;
+        bool isBrightWhiteStone =
+            matName.Contains("valais_limestone", StringComparison.OrdinalIgnoreCase) ||
+            matName.Contains("ValaisGraniteLight", StringComparison.OrdinalIgnoreCase) ||
+            matName.Contains("SwissConcrete", StringComparison.OrdinalIgnoreCase);
+        bool isMidPlanterStone =
+            matName.Contains("concrete_slab", StringComparison.OrdinalIgnoreCase) ||
+            matName.Contains("stone_trim", StringComparison.OrdinalIgnoreCase) ||
+            matName.Contains("plinth_stone", StringComparison.OrdinalIgnoreCase) ||
+            matName.Contains("planter_body", StringComparison.OrdinalIgnoreCase) ||
+            matName.Contains("ValaisGraniteDark", StringComparison.OrdinalIgnoreCase);
+        if (!isBrightWhiteStone && !isMidPlanterStone) return false;
+
+        float minY = sa.Pos[0].Y;
+        float maxY = sa.Pos[0].Y;
+        for (int i = 1; i < sa.Pos.Count; i++)
+        {
+            float y = sa.Pos[i].Y;
+            if (y < minY) minY = y;
+            if (y > maxY) maxY = y;
+        }
+        float invSpanY = 1.0f / MathF.Max(0.12f, maxY - minY);
+
+        sa.Col = new List<Color>(sa.Pos.Count);
+        for (int i = 0; i < sa.Pos.Count; i++)
+        {
+            var p = sa.Pos[i];
+            float hNorm = Math.Clamp((p.Y - minY) * invSpanY, 0f, 1f);
+            // Smooth dark ground-contact AO skirt at the base of the planter box
+            float tAo = Math.Clamp(hNorm / 0.42f, 0f, 1f);
+            float baseAo = 0.44f + 0.56f * (tAo * tAo * (3f - 2f * tAo));
+            // Subtle stone weathering variation so flat concrete sides never look uniformly sterile
+            float weather = 0.92f + 0.12f * MathF.Sin(p.X * 5.3f + p.Z * 4.1f + p.Y * 3.7f);
+            float v = Math.Clamp(baseAo * weather, 0.36f, 1.0f);
+            sa.Col.Add(new Color(v * 0.98f, v * 0.99f, v * 1.01f, 1f));
+        }
+
+        string tonedKey = $"__planter_granite_toned_{matKey}";
+        if (!_materialCache.TryGetValue(tonedKey, out var tonedMat))
+        {
+            tonedMat = (StandardMaterial3D)srcMat.Duplicate();
+            tonedMat.ResourceName = tonedKey;
+            var c = tonedMat.AlbedoColor;
+            float multR = isBrightWhiteStone ? 0.38f : 0.72f;
+            float multG = isBrightWhiteStone ? 0.375f : 0.715f;
+            float multB = isBrightWhiteStone ? 0.37f : 0.71f;
+            tonedMat.AlbedoColor = new Color(
+                Math.Clamp(c.R * multR, 0.08f, 0.42f),
+                Math.Clamp(c.G * multG, 0.08f, 0.415f),
+                Math.Clamp(c.B * multB, 0.08f, 0.41f),
+                c.A);
+            tonedMat.VertexColorUseAsAlbedo = true;
+            tonedMat.Roughness = MathF.Max(tonedMat.Roughness, 0.90f);
+            tonedMat.Metallic = MathF.Min(tonedMat.Metallic, 0.03f);
+            tonedMat.MetallicSpecular = 0.14f;
+            _materialCache[tonedKey] = tonedMat;
+        }
+
+        outMat = tonedMat;
+        return true;
     }
 
     private string[] ParseAndRegisterMaterials(string glbPath, JsonElement root, BufferViewInfo[] bvs, ReadOnlySpan<byte> bin)
@@ -1738,6 +2621,8 @@ public sealed partial class SionCuratedPropsRenderer : Node3D
         public required PropPbrSet PowderCoat;
         public required PropPbrSet OrganicSoil;
         public required PropPbrSet FoliageStipple;
+        public required PropPbrSet LeafSpray;
+        public required PropPbrSet PampasPlume;
         public required PropPbrSet WaterRipples;
     }
 
@@ -1798,6 +2683,8 @@ public sealed partial class SionCuratedPropsRenderer : Node3D
             PowderCoat = CreatePowderCoatSet(256, seed: 909),
             OrganicSoil = CreateOrganicSoilSet(256, seed: 1010),
             FoliageStipple = CreateFoliageStippleSet(256, seed: 1111),
+            LeafSpray = CreateValaisLeafSpraySet(256, seed: 1313),
+            PampasPlume = CreateValaisPampasPlumeSet(512, seed: 1419),
             WaterRipples = CreateWaterRipplesSet(256, seed: 1212)
         };
     }
@@ -2256,6 +3143,248 @@ public sealed partial class SionCuratedPropsRenderer : Node3D
             }
         }
         return BuildSetFromHeight(n, alb, h, ormh, normalStrength: 2.3f);
+    }
+
+    private PropPbrSet CreateValaisLeafSpraySet(int n, int seed)
+    {
+        var alb = new byte[n * n * 4];
+        var ormh = new byte[n * n * 4];
+        var h = new float[n * n];
+
+        // Precompute 34 crisp ovate Valais linden/olive leaves radiating from a central twig spray
+        const int LeafCount = 34;
+        var lx = new float[LeafCount];
+        var ly = new float[LeafCount];
+        var lRx = new float[LeafCount];
+        var lRy = new float[LeafCount];
+        var lCos = new float[LeafCount];
+        var lSin = new float[LeafCount];
+        var lTone = new float[LeafCount];
+        var lWarm = new float[LeafCount];
+
+        float golden = 2.39996323f;
+        for (int i = 0; i < LeafCount; i++)
+        {
+            float t = (i + 0.5f) / LeafCount;
+            float r = 0.07f + 0.34f * MathF.Sqrt(t);
+            float ang = i * golden + (Hash2(i, 3, seed) - 0.5f) * 0.45f;
+            lx[i] = 0.50f + MathF.Cos(ang) * r * 1.04f;
+            ly[i] = 0.48f + MathF.Sin(ang) * r * 0.96f;
+            float leafAng = ang + (Hash2(i, 7, seed) - 0.5f) * 0.85f;
+            lCos[i] = MathF.Cos(leafAng);
+            lSin[i] = MathF.Sin(leafAng);
+            float sz = 0.062f + 0.040f * Hash2(i, 11, seed);
+            lRx[i] = sz * 1.18f;
+            lRy[i] = sz * 0.64f;
+            lTone[i] = 0.68f + 0.40f * Hash2(i, 17, seed);
+            lWarm[i] = Hash2(i, 23, seed);
+        }
+
+        for (int y = 0; y < n; y++)
+        {
+            float v = (y + 0.5f) / n;
+            for (int x = 0; x < n; x++)
+            {
+                float u = (x + 0.5f) / n;
+                int idx = (y * n + x) * 4;
+
+                float bestAlpha = 0f;
+                float bestH = 0.5f;
+                // Seed transparent background with neutral leaf chroma so mipmap filtering never bleeds dark halos
+                float rCol = 0.76f, gCol = 0.80f, bCol = 0.66f;
+
+                // Fine woody central stem + 3 side twigs
+                float stemDist = MathF.Abs(u - 0.50f - MathF.Sin(v * 5.0f) * 0.025f);
+                if (v > 0.22f && v < 0.94f && stemDist < 0.013f)
+                {
+                    bestAlpha = 1f;
+                    bestH = 0.42f;
+                    rCol = 0.46f; gCol = 0.40f; bCol = 0.33f;
+                }
+
+                // Evaluate overlapping ovate leaves (last/outermost wins with depth jitter)
+                for (int i = 0; i < LeafCount; i++)
+                {
+                    float dx = u - lx[i];
+                    float dy = v - ly[i];
+                    float px = dx * lCos[i] + dy * lSin[i];
+                    float py = -dx * lSin[i] + dy * lCos[i];
+                    float nx = px / lRx[i];
+                    // Pointed ovate taper along leaf length
+                    float taper = 1.0f - 0.32f * Math.Clamp(nx, -1f, 1f) * Math.Clamp(nx, -1f, 1f);
+                    float ny = py / MathF.Max(1e-4f, lRy[i] * taper);
+                    float d2 = nx * nx + ny * ny;
+                    if (d2 < 1.0f)
+                    {
+                        float edge = Math.Clamp((1.0f - d2) * 4.5f, 0f, 1f);
+                        float vein = 1.0f - MathF.Min(1f, MathF.Abs(ny) * 3.8f);
+                        float leafH = 0.52f + 0.34f * MathF.Sqrt(1.0f - d2) - vein * 0.06f;
+                        float tone = lTone[i] * (0.90f + 0.14f * (1.0f - d2)) * (1.0f - vein * 0.05f);
+                        // Natural dappled olive / sage / subtle warm-ochre leaf variation
+                        float lr = tone * (0.94f + 0.12f * lWarm[i]);
+                        float lg = tone * (1.02f - 0.04f * lWarm[i]);
+                        float lb = tone * (0.86f - 0.06f * lWarm[i]);
+                        if (edge > bestAlpha || leafH > bestH)
+                        {
+                            bestAlpha = MathF.Max(bestAlpha, edge);
+                            bestH = leafH;
+                            rCol = lr; gCol = lg; bCol = lb;
+                        }
+                    }
+                }
+
+                h[y * n + x] = bestH;
+                alb[idx + 0] = ToByte(Math.Clamp(rCol, 0f, 1f));
+                alb[idx + 1] = ToByte(Math.Clamp(gCol, 0f, 1f));
+                alb[idx + 2] = ToByte(Math.Clamp(bCol, 0f, 1f));
+                alb[idx + 3] = ToByte(Math.Clamp(bestAlpha, 0f, 1f));
+
+                ormh[idx + 0] = ToByte(Math.Clamp(0.65f + 0.35f * bestH, 0.55f, 1f));
+                ormh[idx + 1] = ToByte(0.90f);
+                ormh[idx + 2] = ToByte(0.10f);
+                ormh[idx + 3] = ToByte(bestH);
+            }
+        }
+        return BuildSetFromHeight(n, alb, h, ormh, normalStrength: 2.1f);
+    }
+
+    /// <summary>
+    /// Procedural alpha-scissored Valais ornamental pampas grass (<c>Cortaderia selloana</c>)
+    /// spray texture: warm golden-ochre arching lower culms & fine blades fanning into 5 silky,
+    /// feathery golden-cream / silvery-buff seed plumes at the crown.
+    /// </summary>
+    private PropPbrSet CreateValaisPampasPlumeSet(int n, int seed)
+    {
+        var alb = new byte[n * n * 4];
+        var ormh = new byte[n * n * 4];
+        var h = new float[n * n];
+
+        // 5 well-separated, slender feathery panicle plumes with genuine transparent air gaps (never a solid plank!)
+        const int PlumeCount = 5;
+        float[] pTipU   = { 0.16f, 0.33f, 0.50f, 0.67f, 0.84f };
+        float[] pTipV   = { 0.24f, 0.10f, 0.03f, 0.12f, 0.26f };
+        float[] pBaseU  = { 0.42f, 0.46f, 0.50f, 0.54f, 0.58f };
+        float[] pLen    = { 0.46f, 0.54f, 0.60f, 0.52f, 0.44f };
+        float[] pWidth  = { 0.044f, 0.050f, 0.056f, 0.048f, 0.042f };
+        float[] pLight  = { 0.86f, 0.94f, 1.00f, 0.93f, 0.84f };
+
+        // 36 ultra-fine, hair-like arching grass blades & culms fanning from bottom center with clear alpha separation
+        const int BladeCount = 36;
+        var bEndU = new float[BladeCount];
+        var bEndV = new float[BladeCount];
+        var bStartU = new float[BladeCount];
+        var bThick = new float[BladeCount];
+        var bTone = new float[BladeCount];
+        for (int i = 0; i < BladeCount; i++)
+        {
+            float t = (i + 0.5f) / BladeCount;
+            float spread = (t - 0.5f) * 2.0f; // -1..+1
+            bStartU[i] = 0.50f + spread * 0.18f + (Hash2(i, 3, seed) - 0.5f) * 0.04f;
+            bEndU[i] = 0.50f + spread * 0.47f + (Hash2(i, 7, seed) - 0.5f) * 0.06f;
+            bEndV[i] = 0.22f + MathF.Abs(spread) * 0.38f + Hash2(i, 11, seed) * 0.20f;
+            bThick[i] = 0.0022f + 0.0024f * Hash2(i, 17, seed);
+            bTone[i] = 0.44f + 0.36f * Hash2(i, 23, seed);
+        }
+
+        for (int y = 0; y < n; y++)
+        {
+            float v = (y + 0.5f) / n; // 0 = feathery tip, 1 = root base
+            for (int x = 0; x < n; x++)
+            {
+                float u = (x + 0.5f) / n;
+                int idx = (y * n + x) * 4;
+
+                float alpha = 0f;
+                float bestH = 0.5f;
+                // Muted warm straw-taupe background color so mipmaps never bleed dark halos
+                float rCol = 0.74f, gCol = 0.69f, bCol = 0.58f;
+
+                // 1. Fine shaggy arching lower blades & culms
+                for (int i = 0; i < BladeCount; i++)
+                {
+                    if (v < bEndV[i] - 0.02f) continue;
+                    float s = Math.Clamp((1.0f - v) / MathF.Max(0.05f, 1.0f - bEndV[i]), 0f, 1f);
+                    float curveU = Lerp(bStartU[i], bEndU[i], MathF.Pow(s, 1.45f));
+                    float halfW = bThick[i] * (1.15f - 0.80f * s);
+                    float d = MathF.Abs(u - curveU);
+                    if (d < halfW)
+                    {
+                        float cov = Math.Clamp((1.0f - d / halfW) * 2.6f, 0f, 1f);
+                        float rootShade = Lerp(0.52f, 1.0f, Math.Clamp(s * 1.35f, 0f, 1f));
+                        float tone = bTone[i] * rootShade;
+                        float bh = 0.42f + 0.22f * (1.0f - d / halfW);
+                        if (cov > alpha)
+                        {
+                            alpha = cov;
+                            bestH = bh;
+                            // Neutral dry Valais straw-taupe blades (no orange cast)
+                            rCol = tone * 0.90f;
+                            gCol = tone * 0.81f;
+                            bCol = tone * 0.64f;
+                        }
+                    }
+                }
+
+                // 2. Slender, airy feathery pampas panicle plumes (delicate hair-like wisps)
+                float fineNoise = TileValueNoise(u * 3.6f, v * 3.6f, 56, seed + 53);
+                float microNoise = TileValueNoise(u * 7.5f, v * 7.5f, 64, seed + 101);
+                for (int p = 0; p < PlumeCount; p++)
+                {
+                    float v0 = pTipV[p];
+                    float v1 = v0 + pLen[p];
+                    if (v < v0 - 0.03f || v > v1 + 0.03f) continue;
+
+                    float s = Math.Clamp((v - v0) / MathF.Max(0.05f, pLen[p]), 0f, 1f);
+                    float spineU = Lerp(pTipU[p], pBaseU[p], MathF.Pow(s, 1.30f));
+                    float du = u - spineU;
+                    float absDu = MathF.Abs(du);
+
+                    float env = MathF.Sin(MathF.Pow(s, 0.75f) * MathF.PI);
+                    float maxHalfW = pWidth[p] * (0.16f + 0.90f * env);
+                    if (absDu > maxHalfW * 1.45f) continue;
+
+                    // High-frequency feathery spikelet filaments fanning upward-outward from rachis
+                    float barbPhase = (s * 58.0f - absDu * 48.0f) + (p * 4.3f);
+                    float barbWave = 0.5f + 0.5f * MathF.Sin(barbPhase * MathF.Tau * 0.38f + fineNoise * 4.0f);
+                    float normR = absDu / MathF.Max(0.005f, maxHalfW);
+
+                    // Slender central rachis + lacy translucent feathery wisps (no solid triangle wedges!)
+                    float rachis = Math.Clamp(1.0f - normR * 3.2f, 0f, 1f) * 0.85f;
+                    float wispMask = Math.Clamp((1.18f - normR) * (0.20f + 0.95f * barbWave) * (0.48f + 0.68f * microNoise), 0f, 1f);
+                    float cov = Math.Clamp(MathF.Max(rachis, wispMask), 0f, 1f);
+
+                    if (cov > 0.14f)
+                    {
+                        float tipBright = Lerp(1.02f, 0.68f, s) * pLight[p];
+                        float wispHighlight = Math.Clamp(normR * 0.22f + barbWave * 0.16f, 0f, 0.30f);
+                        // Silvery-buff / desaturated warm straw tips
+                        float pr = Math.Clamp(tipBright * (0.91f + wispHighlight * 0.22f), 0f, 1f);
+                        float pg = Math.Clamp(tipBright * (0.87f + wispHighlight * 0.26f), 0f, 1f);
+                        float pb = Math.Clamp(tipBright * (0.79f + wispHighlight * 0.34f), 0f, 1f);
+                        float ph = 0.54f + 0.32f * MathF.Max(0f, 1.0f - normR) + 0.10f * barbWave;
+
+                        if (cov > alpha || ph > bestH)
+                        {
+                            alpha = MathF.Max(alpha, cov);
+                            bestH = MathF.Max(bestH, ph);
+                            rCol = pr; gCol = pg; bCol = pb;
+                        }
+                    }
+                }
+
+                h[y * n + x] = bestH;
+                alb[idx + 0] = ToByte(Math.Clamp(rCol, 0f, 1f));
+                alb[idx + 1] = ToByte(Math.Clamp(gCol, 0f, 1f));
+                alb[idx + 2] = ToByte(Math.Clamp(bCol, 0f, 1f));
+                alb[idx + 3] = ToByte(Math.Clamp(alpha, 0f, 1f));
+
+                ormh[idx + 0] = ToByte(Math.Clamp(0.68f + 0.32f * bestH, 0.60f, 1f));
+                ormh[idx + 1] = ToByte(0.91f);
+                ormh[idx + 2] = ToByte(0.08f);
+                ormh[idx + 3] = ToByte(bestH);
+            }
+        }
+        return BuildSetFromHeight(n, alb, h, ormh, normalStrength: 1.75f);
     }
 
     private PropPbrSet CreateWaterRipplesSet(int n, int seed)

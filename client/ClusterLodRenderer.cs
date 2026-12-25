@@ -159,6 +159,7 @@ public sealed partial class ClusterLodRenderer : Node3D
         public readonly bool IsInstanced;
 
         public ShaderMaterial? Material;
+        public ShaderMaterial? ShadowMaterial;
         public Rid MainMmRid;
         public Rid ShadowMmRid;
         public Rid MainInstRid;
@@ -620,19 +621,41 @@ public sealed partial class ClusterLodRenderer : Node3D
                 for (int i = 0; i < treeCount; i++)
                 {
                     ref readonly SionTreePlacement t = ref span[i];
-                    int archIdx = MapSionSpeciesToFoliageArchetype(t.Species, t.HeightM);
+                    uint h = HashTreeInstance((uint)t.TreeId, t.X, t.Z);
+                    float tint01 = (h & 0xFFFFu) * (1f / 65535f);
+                    float windPhase = ((h >> 16) & 0xFFFFu) * (1f / 65535f);
+
+                    int archIdx = MapSionSpeciesToFoliageArchetype(t.Species, t.HeightM, t.X, t.Y, t.Z, tint01, archetypes.Length);
                     if (archIdx >= archetypes.Length)
                     {
                         archIdx = 0;
                     }
                     totalVirtualTris += (long)archetypes[archIdx].Lod0Tris;
 
-                    float scale = archIdx == 4
-                        ? Math.Clamp(t.HeightM / 6.0f, 0.55f, 1.15f)
-                        : Math.Clamp(t.HeightM / FoliageCanonicalHeightM, 0.25f, 3.0f);
-                    uint h = HashTreeInstance((uint)t.TreeId, t.X, t.Z);
-                    float tint01 = (h & 0xFFFFu) * (1f / 65535f);
-                    float windPhase = ((h >> 16) & 0xFFFFu) * (1f / 65535f);
+                    float scale = archIdx switch
+                    {
+                        4 => Math.Clamp(t.HeightM / 6.0f, 0.55f, 1.15f),
+                        8 => Math.Clamp(t.HeightM / 15.0f, 0.48f, 1.45f),
+                        11 => Math.Clamp(t.HeightM / 7.5f, 0.55f, 1.40f),
+                        _ => Math.Clamp(t.HeightM / FoliageCanonicalHeightM, 0.25f, 3.0f)
+                    };
+                    // Cathedral courtyard landmark Lebanon/Atlas cedars (id=5828/5832) rise ~18% taller above nave ridge (valere_majorie.jpg)
+                    if (archIdx == 7 && (t.TreeId == 5828 || t.TreeId == 5832))
+                    {
+                        scale = Math.Min(3.0f, scale * 1.18f);
+                    }
+                    // Cathedral crucifix-shrine pink rose bush (LDV-L4A): compact ~1.35m blooming Valais shrub mound
+                    if (archIdx == 4 && MathF.Abs(t.X + 268.5f) < 2.5f && MathF.Abs(t.Z + 217.2f) < 2.5f)
+                    {
+                        scale = 0.34f;
+                    }
+                    // Palais du Gouvernement balustrade purple plums: organic per-tree crown fullness variation
+                    if ((archIdx == 0 || archIdx == 3 || archIdx == 5)
+                        && t.X >= -360.5f && t.X <= -340.5f && t.Z >= -151.0f && t.Z <= -119.5f)
+                    {
+                        float plumVar = 0.94f + 0.22f * tint01;
+                        scale = Math.Min(3.0f, scale * plumVar);
+                    }
 
                     gpuTrees[i] = new GpuFoliageTree
                     {
@@ -711,15 +734,188 @@ public sealed partial class ClusterLodRenderer : Node3D
         }));
     }
 
-    private static int MapSionSpeciesToFoliageArchetype(SionTreeSpecies species, float heightM) => species switch
+    private static int MapSionSpeciesToFoliageArchetype(
+        SionTreeSpecies species,
+        float heightM,
+        float worldX,
+        float worldY,
+        float worldZ,
+        float tint01,
+        int archetypeCount)
     {
-        SionTreeSpecies.QuercusPubescens => heightM < 7.5f ? 4 : 0,
-        SionTreeSpecies.PinusSylvestris or SionTreeSpecies.Cedrus => heightM < 7.2f ? 4 : 1,
-        SionTreeSpecies.PiceaAbies or SionTreeSpecies.Sequoiadendron => 2,
-        SionTreeSpecies.PopulusNigra or SionTreeSpecies.PlatanusAcerifolia or SionTreeSpecies.BetulaPendula or SionTreeSpecies.PlatanusMonumental => 3,
-        SionTreeSpecies.MalusOrchard => 5,
-        _ => 0
-    };
+        float groveWave = 0.5f
+            + 0.26f * MathF.Sin(worldX * 0.021f + worldZ * 0.017f)
+            + 0.24f * MathF.Cos(worldX * 0.013f - worldZ * 0.023f);
+
+        // Cycle 2 Wave 2 curated photo-registered hero framing trees (LDV-L1 & LDV-L3):
+        // Pin exact archetypes so landmark cypresses, golden boulevard planes, Valere golden
+        // foreground broadleaves, and Palais du Gouvernement purple plums never flip to bare/spruce.
+        if (archetypeCount > 8 && species == SionTreeSpecies.PiceaAbies)
+        {
+            bool isPalaisCypress = worldX >= -353.0f && worldX <= -345.0f && worldZ >= -142.0f && worldZ <= -131.0f;
+            bool isAvFranceCypress = MathF.Abs(worldX + 455.0f) < 4.0f && MathF.Abs(worldZ - 417.5f) < 4.0f;
+            bool isCathedralCypress = MathF.Abs(worldX + 258.5f) < 4.0f && MathF.Abs(worldZ + 220.5f) < 4.0f;
+            if (isPalaisCypress || isAvFranceCypress || isCathedralCypress)
+            {
+                return 8; // Italian Cypress
+            }
+        }
+        if (archetypeCount > 10 && species == SionTreeSpecies.PlatanusAcerifolia
+            && worldX >= -505.0f && worldX <= -420.0f && worldZ >= 384.0f && worldZ <= 408.0f)
+        {
+            return 10; // Avenue de France golden-autumn boulevard plane trees (never bare)
+        }
+        if (species == SionTreeSpecies.QuercusPubescens)
+        {
+            bool isValereFgGolden = (MathF.Abs(worldX - 32.06f) < 3.0f && MathF.Abs(worldZ + 216.02f) < 3.0f)
+                || (MathF.Abs(worldX - 21.86f) < 3.0f && MathF.Abs(worldZ + 226.80f) < 3.0f)
+                || (MathF.Abs(worldX - 7.41f) < 3.0f && MathF.Abs(worldZ + 216.62f) < 3.0f);
+            bool isPalaisFraming = worldX >= -368.0f && worldX <= -330.0f && worldZ >= -166.0f && worldZ <= -98.0f;
+            bool isCathedralLeft = MathF.Abs(worldX + 277.0f) < 4.0f && MathF.Abs(worldZ + 209.0f) < 4.0f;
+            bool isCathedralRoseBush = MathF.Abs(worldX + 268.5f) < 2.5f && MathF.Abs(worldZ + 217.2f) < 2.5f;
+            if (isCathedralRoseBush)
+            {
+                return 4; // Compact blooming Valais rose bush beside Cathedral crucifix shrine (LDV-L4A)
+            }
+            bool isPalaisPlumRow = worldX >= -360.5f && worldX <= -340.5f && worldZ >= -151.0f && worldZ <= -119.5f;
+            if (isPalaisPlumRow)
+            {
+                // Mix rounded deciduous crown archetypes (downy_oak & orchard_fringe)
+                // so adjacent Palais purple plums have varied lush branching without tall spiky poplar whips
+                int bucket = Math.Abs((int)MathF.Floor(worldX * 3.1f + worldZ * 2.7f + tint01 * 7.0f)) % 2;
+                return (bucket == 1 && archetypeCount > 5) ? 5 : 0;
+            }
+            if (isValereFgGolden || isPalaisFraming || isCathedralLeft)
+            {
+                return 0; // Leafy broadleaf (never bare or scrub)
+            }
+        }
+
+        // Population 3 (archetype 6): Bare silvery-grey winter deciduous crowns, spatially clustered
+        // on hillsides & park edges (all BetulaPendula + ~35% grove-clustered mature deciduous trees).
+        if (archetypeCount > 6)
+        {
+            if (species == SionTreeSpecies.BetulaPendula)
+            {
+                return 6;
+            }
+            if (heightM >= 7.5f && species is SionTreeSpecies.QuercusPubescens or SionTreeSpecies.PopulusNigra or SionTreeSpecies.PlatanusAcerifolia or SionTreeSpecies.MalusOrchard)
+            {
+                float bareScore = groveWave * 0.58f + tint01 * 0.42f;
+                if (bareScore > 0.62f)
+                {
+                    return 6;
+                }
+            }
+            // Authentic Valais hillside mixed alpine larch (Larix decidua) & bare winter pockets on mid/high slopes
+            if (heightM >= 7.5f && worldY > 24.0f && species == SionTreeSpecies.PinusSylvestris)
+            {
+                float slopeMix = groveWave * 0.62f + tint01 * 0.38f;
+                if (slopeMix > 0.72f)
+                {
+                    return 6; // bare winter larch/deciduous pocket
+                }
+                if (slopeMix < 0.30f)
+                {
+                    return 0; // golden-ochre alpine larch / downy oak grove
+                }
+            }
+        }
+
+        // Broad-bough Atlas / Lebanon Cedar (archetype 7):
+        // All explicit Cedrus instances + iconic tall Cathedral courtyard & urban park conifers
+        // (matching valere_majorie.jpg broad horizontal cedar boughs behind the Cathedral nave,
+        // while steep hillside conifers remain Valais spruce spires / Scots pines).
+        if (archetypeCount > 7)
+        {
+            if (species == SionTreeSpecies.Cedrus)
+            {
+                return 7;
+            }
+            bool inCathedralCourtyard = worldX >= -368.0f && worldX <= -332.0f
+                && worldZ >= -294.0f && worldZ <= -258.0f;
+            if (inCathedralCourtyard && heightM >= 15.0f
+                && (species == SionTreeSpecies.PiceaAbies || species == SionTreeSpecies.PinusSylvestris))
+            {
+                return 7;
+            }
+            if (worldY < 46.0f && heightM >= 18.0f && species == SionTreeSpecies.PiceaAbies && tint01 > 0.45f)
+            {
+                return 7;
+            }
+        }
+
+        // Cycle 2 Valais 12-Species Ecological Routing (archetypes 8..11):
+        // 8 = Italian Cypress (Valere/Tourbillon dry slopes & historic churchyards/villas)
+        // 9 = Rhone Weeping Willow / River Alder (waterfront banks & riparian corridor)
+        // 10 = Old-Town Manicured Boulevard Plane Tree (Platanus avenues & squares)
+        // 11 = Valais Apricot / Orchard Tree (lower Rhone valley & Clavau vineyard edges)
+        if (archetypeCount > 8)
+        {
+            bool onValereTourbillonHills = worldX >= -420.0f && worldX <= 580.0f
+                && worldZ >= -560.0f && worldZ <= 240.0f && worldY > 28.0f;
+            if (onValereTourbillonHills && heightM >= 8.5f && heightM <= 20.0f
+                && (species == SionTreeSpecies.PinusSylvestris || species == SionTreeSpecies.PiceaAbies))
+            {
+                float cypScore = groveWave * 0.40f + tint01 * 0.60f;
+                if (cypScore > 0.78f)
+                {
+                    return 8;
+                }
+            }
+            if (worldY < 42.0f && heightM >= 8.0f && heightM <= 17.5f
+                && species == SionTreeSpecies.PiceaAbies && tint01 > 0.72f)
+            {
+                return 8;
+            }
+        }
+
+        if (archetypeCount > 9)
+        {
+            bool nearRhoneWaterfront = worldY < 17.2f && (worldZ > 150.0f || worldX < -550.0f || worldX > 450.0f);
+            if ((species == SionTreeSpecies.PopulusNigra || (species == SionTreeSpecies.QuercusPubescens && worldZ > 340.0f && worldY < 16.5f))
+                && (nearRhoneWaterfront || worldY < 14.5f))
+            {
+                float willowScore = groveWave * 0.45f + tint01 * 0.55f;
+                if (willowScore > (nearRhoneWaterfront ? 0.42f : 0.54f))
+                {
+                    return 9;
+                }
+            }
+        }
+
+        if (archetypeCount > 10)
+        {
+            if (species is SionTreeSpecies.PlatanusAcerifolia or SionTreeSpecies.PlatanusMonumental)
+            {
+                return 10;
+            }
+            bool inOldTownOrBoulevard = worldX >= -560.0f && worldX <= 80.0f
+                && worldZ >= -440.0f && worldZ <= 460.0f && worldY < 42.0f;
+            if (inOldTownOrBoulevard && heightM >= 8.5f && species == SionTreeSpecies.PopulusNigra && tint01 < 0.42f)
+            {
+                return 10;
+            }
+        }
+
+        if (archetypeCount > 11)
+        {
+            if (species == SionTreeSpecies.MalusOrchard && worldY < 105.0f && tint01 < 0.74f)
+            {
+                return 11;
+            }
+        }
+
+        return species switch
+        {
+            SionTreeSpecies.QuercusPubescens => heightM < 7.5f ? 4 : 0,
+            SionTreeSpecies.PinusSylvestris or SionTreeSpecies.Cedrus => heightM < 7.2f ? 4 : 1,
+            SionTreeSpecies.PiceaAbies or SionTreeSpecies.Sequoiadendron => 2,
+            SionTreeSpecies.PopulusNigra or SionTreeSpecies.PlatanusAcerifolia or SionTreeSpecies.BetulaPendula or SionTreeSpecies.PlatanusMonumental => 3,
+            SionTreeSpecies.MalusOrchard => 5,
+            _ => 0
+        };
+    }
 
     private static uint HashTreeInstance(uint treeId, float x, float z)
     {
@@ -893,6 +1089,12 @@ public sealed partial class ClusterLodRenderer : Node3D
             ?? throw new InvalidOperationException($"ClusterLodRenderer: failed to load '{stream.ShaderPath}'.");
         stream.Material = new ShaderMaterial { Shader = shader };
         stream.Material.SetShaderParameter("u_page_atlas", _pageAtlasTex2dRd!);
+        if (stream.Id == ClusterStreamId.Foliage)
+        {
+            stream.ShadowMaterial = new ShaderMaterial { Shader = shader };
+            stream.ShadowMaterial.SetShaderParameter("u_page_atlas", _pageAtlasTex2dRd!);
+            stream.ShadowMaterial.SetShaderParameter("u_is_shadow_pass", true);
+        }
 
         // Exact MultiMesh setup sequence (Soul Fix #2):
         // SetMesh BEFORE AllocateData; NEVER call SetVisibleInstances/SetTransform/SetBuffer after allocation!
@@ -938,7 +1140,8 @@ public sealed partial class ClusterLodRenderer : Node3D
         {
             RenderingServer.InstanceSetScenario(stream.ShadowInstRid, scenarioRid);
         }
-        RenderingServer.InstanceGeometrySetMaterialOverride(stream.ShadowInstRid, stream.Material.GetRid());
+        Rid shadowMatRid = (stream.ShadowMaterial ?? stream.Material).GetRid();
+        RenderingServer.InstanceGeometrySetMaterialOverride(stream.ShadowInstRid, shadowMatRid);
         RenderingServer.InstanceGeometrySetCastShadowsSetting(stream.ShadowInstRid, RenderingServer.ShadowCastingSetting.ShadowsOnly);
         RenderingServer.InstanceSetVisible(stream.ShadowInstRid, false);
 
@@ -967,6 +1170,11 @@ public sealed partial class ClusterLodRenderer : Node3D
         {
             stream.Material.SetShaderParameter("u_bounds_min", bMin);
             stream.Material.SetShaderParameter("u_bounds_size", bSize);
+        }
+        if (stream.ShadowMaterial is not null)
+        {
+            stream.ShadowMaterial.SetShaderParameter("u_bounds_min", bMin);
+            stream.ShadowMaterial.SetShaderParameter("u_bounds_size", bSize);
         }
 
         // Pack 80-byte cluster descriptors (logical PageId + DAG group indices; dynamic pages stream on demand)
@@ -1388,8 +1596,8 @@ public sealed partial class ClusterLodRenderer : Node3D
             return;
         }
 
-        // Organic foliage crowns tolerate slightly higher pixel-error than hard architectural edges,
-        // avoiding sub-pixel micro-triangle rasterization overdraw on Pascal/Turing GPUs.
+        // Organic foliage crowns tolerate ~2.4px screen-space error while keeping mid/far telephoto
+        // crowns crisp (~65 clusters / ~2k tris at 500m @ 16deg) without overflowing FoliageMaxMainInstances.
         float foliageMainErrPx = p.MainErrorBudgetPx * 2.4f;
         float foliageShadowErrPx = MathF.Max(p.ShadowErrorBudgetPx * 1.5f, 6.0f);
         float foliageShadowMaxDistM = MathF.Min(p.ShadowMaxDistM, 260f);

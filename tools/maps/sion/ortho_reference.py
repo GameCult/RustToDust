@@ -376,10 +376,11 @@ def filter_roof_pixels_and_classify(
     s_med = float(ms[0])
     v_med = float(mv[0])
 
-    # Classify roof palette from median HSV
-    if (h_med >= 345.0 or h_med <= 38.0) and s_med >= 0.22 and v_med >= 0.20 and not is_flat_roof:
+    # Classify roof palette from median HSV (weathered Valais clay tiles desaturate to s~0.16..0.22;
+    # Valais slate stays LAUZES up to v_med < 0.68 on sunlit slopes).
+    if (h_med >= 345.0 or h_med <= 40.0) and s_med >= 0.16 and v_med >= 0.20 and not is_flat_roof:
         roof_pal = PAL_ROOF_TERRACOTTA
-    elif v_med < 0.45 and s_med < 0.22 and (not is_flat_roof or is_historic_or_civic):
+    elif v_med < 0.68 and s_med < 0.24 and (not is_flat_roof or is_historic_or_civic):
         roof_pal = PAL_ROOF_LAUZES
     else:
         roof_pal = PAL_ROOF_INDUSTRIAL

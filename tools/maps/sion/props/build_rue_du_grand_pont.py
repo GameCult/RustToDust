@@ -52,6 +52,8 @@ SEMANTIC_MATERIALS: dict[str, tuple[tuple[float, float, float, float], float, fl
     # name:                 (linear RGBA,                   metallic, roughness, emission_strength)
     "stone_trim":           ((0.46, 0.43, 0.38, 1.0),       0.02,     0.84,      0.0),   # Valais carved limestone / granite
     "plinth_stone":         ((0.26, 0.25, 0.23, 1.0),       0.02,     0.90,      0.0),   # Stepped base granite plinth
+    "wet_stone_ao":         ((0.072, 0.068, 0.064, 1.0),      0.02,     0.22,      0.0),   # Damp dark porphyry splash-zone / contact-AO skirt
+    "water_arc":            ((0.78, 0.88, 0.90, 1.0),       0.06,     0.08,      0.0),   # Shimmering fountain water stream arc
     "concrete_slab":        ((0.36, 0.35, 0.32, 1.0),       0.02,     0.86,      0.0),   # Map poster blocks / stone infill
     "cast_iron":            ((0.055, 0.055, 0.058, 1.0),    0.78,     0.44,      0.0),   # Forged iron chains, scrolls, frames
     "metal_dark":           ((0.048, 0.050, 0.054, 1.0),    0.74,     0.40,      0.0),   # Anthracite tapered streetlamp post
@@ -668,9 +670,21 @@ def build_all_props_in_blender(out_dir: Path, sheet_dir: Path | None) -> list[di
     def build_fontaine_du_lion(mats: dict[str, bpy.types.Material]):
         pb = PropBuilder("grand_pont_fontaine_du_lion", mats)
 
-        # Stepped octagonal Valais granite grounding plinth (slope skirt to y = -0.14)
-        pb.add_prism_y(octagon(1.86), -0.14, 0.04, "plinth_stone", ao=0.80)
-        pb.add_prism_y(octagon(1.74), 0.03, 0.10, "stone_trim", ao=0.88)
+        # Prominent dark damp splash-zone & contact-AO stone ring around Fontaine du Lion
+        # (Note: placement uses yOffset=-0.04, so y=0.056..0.078 sits +1.6..+3.8cm cleanly above cobbles!)
+        # 1. Wide outer damp splash-stain octagonal apron (r=2.72m -> bevels down to slope skirt y=-0.14)
+        pb.add_prism_y(octagon(2.72), -0.14, 0.056, "wet_stone_ao", ao=0.68)
+        # 2. Asymmetric wet splash runoff extensions directly beneath the two bronze water spouts (+/-X)
+        for sx in (-1.0, 1.0):
+            pb.add_lathe(
+                [(0.72, -0.14), (0.72, 0.050), (0.58, 0.059)],
+                segs=12, mat="wet_stone_ao", ao=0.62, cx=sx * 2.15, cz=0.0,
+            )
+        # 3. Inner deep contact-AO wet-stone collar tightly hugging the granite plinth
+        pb.add_prism_y(octagon(2.16), -0.14, 0.068, "wet_stone_ao", ao=0.52)
+        # 4. Stepped octagonal Valais granite grounding plinth (slope skirt to y = -0.14)
+        pb.add_prism_y(octagon(1.90), -0.14, 0.088, "plinth_stone", ao=0.72)
+        pb.add_prism_y(octagon(1.76), 0.06, 0.13, "stone_trim", ao=0.86)
 
         # Hollow carved octagonal limestone basin with rolled coping rim
         pb.add_hollow_ring_loft([
@@ -790,6 +804,12 @@ def build_all_props_in_blender(out_dir: Path, sheet_dir: Path | None) -> list[di
             upper_scroll = bez3((0.24, 2.12, 0.0), (0.37, 2.10, 0.0), (0.42, 1.97, 0.0), (0.50, 1.92, 0.0), 10)
             pb.add_tube(lower_scroll, 0.014, segs=6, mat="cast_iron", xform=sxf)
             pb.add_tube(upper_scroll, 0.014, segs=6, mat="cast_iron", xform=sxf)
+            # Glinting parabolic water-arc stream pouring from brass nozzle into basin water disc!
+            arc_pts = bez3((0.84, 1.66, 0.0), (1.02, 1.48, 0.0), (1.13, 1.15, 0.0), (1.18, 0.74, 0.0), 12)
+            arc_r = [0.015 + 0.009 * (k / 12.0) for k in range(13)]
+            pb.add_tube(arc_pts, arc_r, segs=6, mat="water_arc", ao=1.0, xform=sxf)
+            # Subtle white-water splash collar ring on water surface
+            pb.add_lathe([(0.055, 0.755), (0.095, 0.770), (0.045, 0.778)], segs=10, mat="water_arc", ao=1.0, cx=1.18, cz=0.0, xform=sxf)
 
         # Molded necking ring, flared Corinthian-inspired stone capital, abacus & lion pedestal
         pb.add_lathe([
@@ -800,9 +820,9 @@ def build_all_props_in_blender(out_dir: Path, sheet_dir: Path | None) -> list[di
         pb.add_chamfer_box(0.0, 3.10, 0.0, 0.25, 0.20, 0.25, 0.03, "plinth_stone", ao=0.92)
         pb.add_chamfer_box(0.0, 3.29, 0.0, 0.28, 0.06, 0.28, 0.02, "stone_trim", ao=0.97)
 
-        # Sculpted crowning heraldic Lion statue (patinated bronze-green/dark stone contrast)
+        # Sculpted crowning heraldic Lion statue (pale weathered Valais limestone matching refs/rue_du_grand_pont.jpg!)
         # Base y = 3.35 m, facing +Z so hero camera sees full rampant silhouette & Sion shield
-        lmat = "railing_green_grey"
+        lmat = "stone_trim"
         # Haunches / hind body & upright broad chest
         pb.add_ellipsoid((0.0, 3.55, -0.04), 0.138, 0.185, 0.142, lmat, rings=6, segs=10)
         pb.add_tube([

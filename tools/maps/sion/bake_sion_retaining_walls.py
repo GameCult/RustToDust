@@ -556,6 +556,53 @@ def _rasterize_tri_list_6k(tris: list[np.ndarray], mask: np.ndarray, cov_bits: n
             _rasterize_tri_corners_u8(ax, az, bx, bz, cx, cz, x0, x1, z0, z1, cov_bits)
 
 
+def _chaikin_smooth_ring(coords: np.ndarray, iters: int = 3) -> np.ndarray:
+    """Apply closed Chaikin corner-cutting to turn 2 m pixel staircases into smooth diagonals/curves."""
+    pts = np.asarray(coords, dtype=np.float64)
+    if len(pts) < 4:
+        return pts
+    if np.hypot(pts[0, 0] - pts[-1, 0], pts[0, 1] - pts[-1, 1]) < 1e-6:
+        pts = pts[:-1]
+    if len(pts) < 3:
+        return coords
+    for _ in range(iters):
+        nxt = np.roll(pts, -1, axis=0)
+        q = 0.75 * pts + 0.25 * nxt
+        r = 0.25 * pts + 0.75 * nxt
+        out = np.empty((len(pts) * 2, 2), dtype=np.float64)
+        out[0::2] = q
+        out[1::2] = r
+        pts = out
+    return np.vstack([pts, pts[0:1]])
+
+
+def _chaikin_smooth_poly(geom, iters: int = 3):
+    """Smooth all exterior/interior rings of a Polygon/MultiPolygon via Chaikin corner-cutting."""
+    if geom is None or geom.is_empty:
+        return Polygon()
+    out_polys = []
+    for p in bsp._iter_polys(geom):
+        if p.area < 0.25:
+            continue
+        ext = _chaikin_smooth_ring(np.asarray(p.exterior.coords, dtype=np.float64), iters=iters)
+        if len(ext) < 4:
+            continue
+        holes = []
+        for ring in p.interiors:
+            hr = _chaikin_smooth_ring(np.asarray(ring.coords, dtype=np.float64), iters=iters)
+            if len(hr) >= 4:
+                holes.append(hr)
+        try:
+            sp = Polygon(ext, holes).buffer(0)
+            if not sp.is_empty:
+                out_polys.append(sp)
+        except Exception:
+            out_polys.append(p)
+    if not out_polys:
+        return Polygon()
+    return unary_union(out_polys).buffer(0)
+
+
 def _build_urban_setback_aprons(
     sion_dir: Path,
     hm: np.ndarray,
@@ -621,14 +668,20 @@ def _build_urban_setback_aprons(
     # Elevation reference on 2 m grid for slope/cliff/forecourt classification
     dist_deck_ds, idx_deck = ndimage.distance_transform_edt(~deck_ds, return_indices=True)
     dist_bldg_ds = ndimage.distance_transform_edt(~bldg_ds)
-    near_forecourt_ds = (dist_deck_ds <= 4.0) & (dist_bldg_ds <= 4.0)
-    urb_ds = urb_2k.reshape(512, 4, 512, 4).mean(axis=(1, 3))
-    urb_ds_2m = np.repeat(np.repeat(urb_ds >= 0.5, 3, axis=0), 3, axis=1)
+    near_forecourt_ds = (dist_deck_ds <= 7.0) & (dist_bldg_ds <= 7.0)
+    near_forecourt_tight_ds = (dist_deck_ds <= 5.0) & (dist_bldg_ds <= 5.0)
+    urb_ds_2m = (
+        urb_2k[np.ix_(c_lo, c_lo)]
+        | urb_2k[np.ix_(c_lo, c_hi)]
+        | urb_2k[np.ix_(c_hi, c_lo)]
+        | urb_2k[np.ix_(c_hi, c_hi)]
+    )
 
     if c2_valid_05m is not None and c2_valid_05m.shape == rstr_deck_cov.shape:
         c2_valid_ds = c2_valid_05m.reshape(1536, ds, 1536, ds).any(axis=(1, 3))
         c2_near_ds = ndimage.binary_dilation(c2_valid_ds, iterations=1)
     else:
+        c2_valid_ds = np.ones((1536, 1536), dtype=bool)
         c2_near_ds = np.ones((1536, 1536), dtype=bool)
 
     valid_dy = np.isfinite(rstr_deck_y)
@@ -640,6 +693,9 @@ def _build_urban_setback_aprons(
     hm_ds = hm.reshape(1536, ds, 1536, ds).mean(axis=(1, 3))
     gy_z, gy_x = np.gradient(hm_ds, 2.0, 2.0)
     slope_ds = np.hypot(gy_x, gy_z)
+    h_urb_ds = h_urban.reshape(1536, ds, 1536, ds).mean(axis=(1, 3))
+    uy_z, uy_x = np.gradient(h_urb_ds, 2.0, 2.0)
+    urb_slope_ds = np.hypot(uy_x, uy_z)
     gy05, gx05 = np.gradient(hm.astype(np.float64), C2_CELL_M, C2_CELL_M)
     slope_05m = np.hypot(gx05, gy05)
     max_slope_2m = slope_05m.reshape(1536, ds, 1536, ds).max(axis=(1, 3))
@@ -655,7 +711,12 @@ def _build_urban_setback_aprons(
     disk = (xx * xx + yy * yy) <= (r_px * r_px)
     closed_ds = ndimage.binary_closing(solid_ds, structure=disk)
 
-    flat_forecourt_ds = near_forecourt_ds & urb_ds_2m & (np.abs(hm_ds - y_near_ds) <= 0.85) & (slope_ds <= 0.22) & (max_slope_2m <= 0.65)
+    flat_forecourt_ds = (
+        near_forecourt_ds & urb_ds_2m & (np.abs(hm_ds - y_near_ds) <= 0.85) & (slope_ds <= 0.22) & (max_slope_2m <= 0.65)
+    ) | (
+        # Class-2 LiDAR-verified flat urban forecourts where bare-earth DEM has a local mound (e.g. Av. de France traffic light)
+        near_forecourt_tight_ds & urb_ds_2m & c2_valid_ds & (np.abs(h_urb_ds - y_near_ds) <= 0.85) & (urb_slope_ds <= 0.25)
+    )
     infill_closed_ds = closed_ds & gentle_slope_2m & (dist_deck_ds <= 3.0)
     terrace_ds = (
         ((voronoi_surf_2m == SURF_OLD_TOWN_PAVES) | (voronoi_surf_2m == SURF_PLAZA_PAVES))
@@ -735,7 +796,27 @@ def _build_urban_setback_aprons(
             if not np.any(sub_fill):
                 continue
             x_org = -HALF_EXTENT_M + tx * TILE_SIZE_M
-            cur = _mask_to_poly(sub_fill, 2.0, x_origin=x_org, z_origin=z_org)
+            # Smooth 2 m raster staircase boundaries using 3-pass Chaikin corner-cutting on a 3-cell halo
+            # so adjacent tiles stay 100% seam-matched, then clip to tile_box expanded by TILE_SEAM_OVERLAP_M
+            # (guarantees 0 tile seam slits in cutout!) before subtracting crisp vector streets/buildings/water.
+            hr0, hr1 = max(0, r0 - 3), min(1536, r1 + 3)
+            hc0, hc1 = max(0, c0 - 3), min(1536, c1 + 3)
+            halo_fill = urban_fill_ds[hr0:hr1, hc0:hc1]
+            hx_org = -HALF_EXTENT_M + hc0 * 2.0
+            hz_org = -HALF_EXTENT_M + hr0 * 2.0
+            pad_x0 = TILE_SEAM_OVERLAP_M if tx > 0 else 0.0
+            pad_x1 = TILE_SEAM_OVERLAP_M if tx < TILE_GRID - 1 else 0.0
+            pad_z0 = TILE_SEAM_OVERLAP_M if tz > 0 else 0.0
+            pad_z1 = TILE_SEAM_OVERLAP_M if tz < TILE_GRID - 1 else 0.0
+            tile_box = shp_box(x_org - pad_x0, z_org - pad_z0, x_org + TILE_SIZE_M + pad_x1, z_org + TILE_SIZE_M + pad_z1)
+            cur = _mask_to_poly(halo_fill, 2.0, x_origin=hx_org, z_origin=hz_org)
+            if not cur.is_empty:
+                cur = (
+                    _chaikin_smooth_poly(cur, iters=3)
+                    .simplify(0.22, preserve_topology=True)
+                    .intersection(tile_box)
+                    .buffer(0)
+                )
             if cur.is_empty:
                 continue
             occ_parts = (
@@ -749,10 +830,20 @@ def _build_urban_setback_aprons(
             if cur.is_empty or cur.area < 0.04:
                 continue
 
-            sub_ot = ot_mask_2m[r0:r1, c0:c1]
-            sub_pl = pl_mask_2m[r0:r1, c0:c1]
-            ot_poly_t = _mask_to_poly(sub_ot, 2.0, x_origin=x_org, z_origin=z_org).simplify(0.15, preserve_topology=True) if np.any(sub_ot) else Polygon()
-            pl_poly_t = _mask_to_poly(sub_pl, 2.0, x_origin=x_org, z_origin=z_org).simplify(0.15, preserve_topology=True) if np.any(sub_pl) else Polygon()
+            sub_ot = ot_mask_2m[hr0:hr1, hc0:hc1]
+            sub_pl = pl_mask_2m[hr0:hr1, hc0:hc1]
+            ot_poly_t = (
+                _chaikin_smooth_poly(_mask_to_poly(sub_ot, 2.0, x_origin=hx_org, z_origin=hz_org), iters=2)
+                .simplify(0.25, preserve_topology=True)
+                .intersection(tile_box)
+                if np.any(sub_ot) else Polygon()
+            )
+            pl_poly_t = (
+                _chaikin_smooth_poly(_mask_to_poly(sub_pl, 2.0, x_origin=hx_org, z_origin=hz_org), iters=2)
+                .simplify(0.25, preserve_topology=True)
+                .intersection(tile_box)
+                if np.any(sub_pl) else Polygon()
+            )
 
             rem = cur
             tile_labeled: list[tuple[int, Polygon]] = []
@@ -802,7 +893,7 @@ def _build_urban_setback_aprons(
     active_relax = urban_fill_6k & (~pinned_deck)
     valid_nbr_ref = urban_fill_6k | pinned_deck
     jump_tol_6k = np.where(near_stair_6k, np.float32(1.75), np.float32(0.65)) if near_stair_6k is not None else None
-    for _ in range(2):
+    for _ in range(3):
         nbr_sum = np.zeros_like(h_setback)
         nbr_cnt = np.zeros_like(h_setback)
         for dr, dc in ((-1, 0), (1, 0), (0, -1), (0, 1)):
@@ -817,7 +908,16 @@ def _build_urban_setback_aprons(
             nbr_sum[tr0:tr1, tc0:tc1] += np.where(mn, vn, 0.0)
             nbr_cnt[tr0:tr1, tc0:tc1] += mn.astype(np.float32)
         avg_n = np.where(nbr_cnt > 0.0, nbr_sum / np.maximum(1.0, nbr_cnt), h_setback)
-        h_setback = np.where(active_relax, np.float32(0.65) * h_setback + np.float32(0.35) * avg_n, h_setback)
+        h_setback = np.where(active_relax, np.float32(0.60) * h_setback + np.float32(0.40) * avg_n, h_setback)
+
+    # On the outer 0.5 m rim of setback aprons bordering flush open terrain (where Cut 3 keeps
+    # terrain at true `hm` instead of depressing -0.50 m), keep `h_setback` flush at >= hm + 0.012 m
+    # so the apron clears `hm` cleanly with zero z-fighting and zero 10-15 cm curb lip.
+    water_6k_early = np.repeat(np.repeat(water_ds_2m, ds, axis=0), ds, axis=1)
+    open_terr_early = (~urban_fill_6k) & (~valid_deck_6k) & (~rcga_bldg_mask) & (~water_6k_early)
+    near_open_early = ndimage.binary_dilation(open_terr_early, structure=np.ones((3, 3), dtype=bool), iterations=1)
+    flush_apron_rim = active_relax & near_open_early & (np.abs(hm_f32 - h_setback) <= 0.25)
+    h_setback = np.where(flush_apron_rim, np.maximum(h_setback, hm_f32 + np.float32(0.012)), h_setback)
 
     # Analytic smooth vertex normal grids across 0.5 m elevation field
     gsz, gsx = np.gradient(h_setback.astype(np.float32), C2_CELL_M, C2_CELL_M)
@@ -835,7 +935,7 @@ def _build_urban_setback_aprons(
     dropped_steep = 0
 
     for (tx, tz), tpolys in by_tile.items():
-        b = {"r_tris": [], "r_u_dm": [], "r_v_cm": [], "r_ao": [], "r_surf": [], "r_hw": [], "r_vn": [], "c_tris": []}
+        b = {"r_tris": [], "r_u_dm": [], "r_v_cm": [], "r_ao": [], "r_surf": [], "r_hw": [], "r_c1": [], "r_vn": [], "c_tris": []}
         tb_minx = -HALF_EXTENT_M + tx * TILE_SIZE_M
         tb_maxx = tb_minx + TILE_SIZE_M
         tb_minz = -HALF_EXTENT_M + tz * TILE_SIZE_M
@@ -910,6 +1010,7 @@ def _build_urban_setback_aprons(
             )
             if len(b["r_tris"]) > prev_n:
                 emitted_tris_tile.append(b["r_tris"][-1])
+                b["r_c1"].append(0)
                 n0 /= max(1e-6, float(np.linalg.norm(n0)))
                 n1 /= max(1e-6, float(np.linalg.norm(n1)))
                 n2 /= max(1e-6, float(np.linalg.norm(n2)))
@@ -964,14 +1065,31 @@ def _build_urban_setback_aprons(
                     y_deck_out = float(rstr_deck_y[iz_out, ix_out])
                     ref_y = y_deck_out if math.isfinite(y_deck_out) else min(ya, yb)
                     step_h = max(ya - ref_y, yb - ref_y)
-                    drop_d = 1.50 if max(ha - ya, hb - yb, step_h) > 0.50 else 0.55
-                    y_bot = min(ya, yb, ref_y, ha, hb) - drop_d
+                    is_flush_seam = max(abs(ya - ref_y), abs(yb - ref_y)) <= 0.22
+                    if is_flush_seam:
+                        drop_d = 0.08
+                        y_bot = min(ya, yb, ref_y) - drop_d
+                    else:
+                        drop_d = 1.50 if max(ha - ya, hb - yb, step_h) > 0.50 else 0.55
+                        y_bot = min(ya, yb, ref_y, ha, hb) - drop_d
                 else:
                     step_h = max(ya - ha, yb - hb)
-                    drop_d = 1.50 if max(ha - ya, hb - yb, step_h) > 0.50 else 0.55
-                    y_bot = min(ya, yb, ha, hb) - drop_d
-                is_tall_step = step_h > 0.12
-                batter = 0.06 if is_tall_step else 0.02
+                    is_flush_seam = max(abs(ya - ha), abs(yb - hb)) <= 0.35
+                    if is_flush_seam:
+                        drop_d = 0.08
+                        y_bot = min(ya, yb, ha, hb) - drop_d
+                    else:
+                        drop_d = 1.50 if max(ha - ya, hb - yb, step_h) > 0.50 else 0.55
+                        y_bot = min(ya, yb, ha, hb) - drop_d
+                is_tall_step = step_h > 0.35
+                batter = 0.12 if is_flush_seam else (0.06 if is_tall_step else 0.02)
+                if is_flush_seam:
+                    v_surf = int(voronoi_surf_6k[iz_out, ix_out])
+                    skirt_surf = v_surf if v_surf in (SURF_OLD_TOWN_PAVES, SURF_PLAZA_PAVES, SURF_SIDEWALK_GRANITE) else SURF_SIDEWALK_GRANITE
+                    skirt_hw = SETBACK_APRON_HW_DM
+                else:
+                    skirt_surf = SURF_GRANITE_CURB
+                    skirt_hw = RETAINING_WALL_HW_DM
                 ta = np.array([ax, ya, az], dtype=np.float64)
                 tb = np.array([bx, yb, bz], dtype=np.float64)
                 ba = np.array([ax + onx * batter, y_bot, az + onz * batter], dtype=np.float64)
@@ -990,18 +1108,20 @@ def _build_urban_setback_aprons(
                         b["r_tris"], b["r_u_dm"], b["r_v_cm"], b["r_ao"], b["c_tris"],
                         p0, p1, p2, 0.0, L, L, 0.0, 0.0, max(0.2, ya - y_bot),
                         wdir, (212, 212, 165), add_col=use_col,
-                        r_surf=b["r_surf"], surf=SURF_GRANITE_CURB, r_hw=b["r_hw"], hw=RETAINING_WALL_HW_DM,
+                        r_surf=b["r_surf"], surf=skirt_surf, r_hw=b["r_hw"], hw=skirt_hw,
                     )
                     if len(b["r_tris"]) > prev_n:
+                        b["r_c1"].append(0x40)
                         b["r_vn"].append((wdir, wdir, wdir))
                     prev_n = len(b["r_tris"])
                     _add_tri_ccw(
                         b["r_tris"], b["r_u_dm"], b["r_v_cm"], b["r_ao"], b["c_tris"],
                         p0, p2, p3, 0.0, L, 0.0, 0.0, max(0.2, yb - y_bot), max(0.2, ya - y_bot),
                         wdir, (212, 165, 165), add_col=use_col,
-                        r_surf=b["r_surf"], surf=SURF_GRANITE_CURB, r_hw=b["r_hw"], hw=RETAINING_WALL_HW_DM,
+                        r_surf=b["r_surf"], surf=skirt_surf, r_hw=b["r_hw"], hw=skirt_hw,
                     )
                     if len(b["r_tris"]) > prev_n:
+                        b["r_c1"].append(0x40)
                         b["r_vn"].append((wdir, wdir, wdir))
                 skirt_edges += 1
 
@@ -1234,12 +1354,13 @@ def _build_retaining_walls_per_tile(
     deck_cov: np.ndarray,
     rcga_bldg_mask: np.ndarray,
     c2_valid: np.ndarray | None = None,
-) -> tuple[dict[tuple[int, int], dict], dict]:
+) -> tuple[dict[tuple[int, int], dict], np.ndarray, dict]:
     """Emit battered Valais stone retaining walls fitted sharply to Class-2 LiDAR without 1.0 m building gaps."""
     bldg_excl = rcga_bldg_mask
     h_ref = np.where(c2_valid, h_urban, hm) if (c2_valid is not None and c2_valid.shape == hm.shape) else hm
     res = hm.shape[0]
     per_tile: dict[tuple[int, int], dict] = {}
+    wall_footprint_6k = np.zeros((res, res), dtype=bool)
     wall_heights: list[float] = []
     wall_lengths: list[float] = []
     segs_emitted = 0
@@ -1284,7 +1405,10 @@ def _build_retaining_walls_per_tile(
         hz1 = ch[:, 1] - vn[:, 1] * 0.65
         hx2 = ch[:, 0] - vn[:, 0] * 1.25
         hz2 = ch[:, 1] - vn[:, 1] * 1.25
-        y_h = np.maximum(_sample_bilinear(h_ref, hx1, hz1), _sample_bilinear(h_ref, hx2, hz2))
+        y_h = np.maximum(
+            np.maximum(_sample_bilinear(h_ref, hx1, hz1), _sample_bilinear(h_ref, hx2, hz2)),
+            np.maximum(_sample_bilinear(hm, ch[:, 0], ch[:, 1]), _sample_bilinear(hm, hx1, hz1)),
+        )
 
         # 1D height-profile smoothing along chain arc-length (NEVER blurring 2D XY path!)
         # Eliminates noisy Class-2 sawtooth spikes while preserving continuous architectural wall crests.
@@ -1301,16 +1425,21 @@ def _build_retaining_walls_per_tile(
 
         batter = np.minimum(MAX_BATTER_M, np.maximum(0.10, eff_h * BATTER_RATIO))
         y_toe = y_u - TOE_EMBED_M
-        y_crest = y_u + eff_h + CREST_CLEAR_M
+        crest_clr = np.where(eff_h >= 2.0, 0.35, CREST_CLEAR_M)
+        y_crest = y_u + eff_h + crest_clr
         y_face_top = y_crest - COPING_THICK_M
         back_off = batter + (COPING_WIDTH_M - COPING_FRONT_OH_M)
+        y_bk_skirt = np.minimum(y_toe, y_crest - 7.0)
 
         p_toe = np.stack([ch[:, 0], y_toe, ch[:, 1]], axis=1)
         p_top_f = np.stack([ch[:, 0] - vn[:, 0] * batter, y_face_top, ch[:, 1] - vn[:, 1] * batter], axis=1)
         p_cap_fl = np.stack([ch[:, 0] - vn[:, 0] * (batter - COPING_FRONT_OH_M), y_crest, ch[:, 1] - vn[:, 1] * (batter - COPING_FRONT_OH_M)], axis=1)
         p_cap_fl_b = np.stack([ch[:, 0] - vn[:, 0] * (batter - COPING_FRONT_OH_M), y_face_top, ch[:, 1] - vn[:, 1] * (batter - COPING_FRONT_OH_M)], axis=1)
-        p_cap_bk = np.stack([ch[:, 0] - vn[:, 0] * back_off, y_crest, ch[:, 1] - vn[:, 1] * back_off], axis=1)
-        p_cap_bk_b = np.stack([ch[:, 0] - vn[:, 0] * back_off, y_face_top, ch[:, 1] - vn[:, 1] * back_off], axis=1)
+        # Tuck coping back (+0.30 m) and battered back-wall skirt (+0.48 m) cleanly into hillside
+        # so steep slopes never expose a split trench seam behind the coping crest while keeping ny > 0.0.
+        p_cap_bk = np.stack([ch[:, 0] - vn[:, 0] * (back_off + 0.30), y_crest, ch[:, 1] - vn[:, 1] * (back_off + 0.30)], axis=1)
+        p_cap_bk_b = np.stack([ch[:, 0] - vn[:, 0] * (back_off + 0.30), y_face_top, ch[:, 1] - vn[:, 1] * (back_off + 0.30)], axis=1)
+        p_bk_skirt = np.stack([ch[:, 0] - vn[:, 0] * (back_off + 0.48), y_bk_skirt, ch[:, 1] - vn[:, 1] * (back_off + 0.48)], axis=1)
 
         # Precompute per-segment acceptance so open ends get clean caps
         seg_ok = [False] * (n - 1)
@@ -1400,34 +1529,110 @@ def _build_retaining_walls_per_tile(
             bk_dir = np.array([-float(seg_n[i, 0]), 0.15, -float(seg_n[i, 1])], dtype=np.float64)
             u0, u1 = cum_u, cum_u + sl
 
-            _add_quad(
-                b["r_tris"], b["r_u_dm"], b["r_v_cm"], b["r_ao"], b["c_tris"],
-                p_toe[i], p_toe[i + 1], p_top_f[i + 1], p_top_f[i],
-                u0, u1, 0.0, seg_h + TOE_EMBED_M,
-                want_dir=f_dir, ao0=182, ao1=236, add_col=True,
-                r_surf=b["r_surf"], surf=SURF_GRANITE_CURB, r_hw=b["r_hw"], hw=RETAINING_WALL_HW_DM,
-            )
+            # World-space horizontally coursed Valais dry-stone / fieldstone masonry (Daria Rule 3):
+            # Slices tall retaining faces along world-space horizontal planes (~0.85 m courses) with
+            # per-course running-bond u_m stagger + stone-width variance + weathered rising-damp AO,
+            # killing the 10 m vertical curbstone striping while keeping single-quad collision geometry.
+            y_lo_seg = min(float(p_toe[i, 1]), float(p_toe[i + 1, 1]))
+            y_hi_seg = max(float(p_top_f[i, 1]), float(p_top_f[i + 1, 1]))
+            face_span_y = max(0.05, y_hi_seg - y_lo_seg)
+            if seg_h < 1.25:
+                u_sc = 1.22
+                u0_c = (u0 * u_sc + 11.4) % 180.0
+                u1_c = u0_c + sl * u_sc
+                _add_quad(
+                    b["r_tris"], b["r_u_dm"], b["r_v_cm"], b["r_ao"], b["c_tris"],
+                    p_toe[i], p_toe[i + 1], p_top_f[i + 1], p_top_f[i],
+                    u0_c, u1_c, 0.0, seg_h + TOE_EMBED_M,
+                    want_dir=f_dir, ao0=88, ao1=146, add_col=True,
+                    r_surf=b["r_surf"], surf=SURF_GRANITE_CURB, r_hw=b["r_hw"], hw=RETAINING_WALL_HW_DM,
+                )
+            else:
+                course_h = 0.85 if face_span_y <= 8.5 else (face_span_y / 10.0)
+                k_lo = int(math.floor(y_lo_seg / course_h))
+                k_hi = int(math.ceil(y_hi_seg / course_h))
+                dy0 = max(1e-4, float(p_top_f[i, 1] - p_toe[i, 1]))
+                dy1 = max(1e-4, float(p_top_f[i + 1, 1] - p_toe[i + 1, 1]))
+                y_toe_mid = 0.5 * float(p_toe[i, 1] + p_toe[i + 1, 1])
+                y_top_mid = 0.5 * float(p_top_f[i, 1] + p_top_f[i + 1, 1])
+                h_mid_span = max(1.0, y_top_mid - y_toe_mid)
+
+                for k_c in range(k_lo, k_hi):
+                    yc_lo = k_c * course_h
+                    yc_hi = (k_c + 1) * course_h
+                    t0_lo = max(0.0, min(1.0, (yc_lo - float(p_toe[i, 1])) / dy0))
+                    t0_hi = max(0.0, min(1.0, (yc_hi - float(p_toe[i, 1])) / dy0))
+                    t1_lo = max(0.0, min(1.0, (yc_lo - float(p_toe[i + 1, 1])) / dy1))
+                    t1_hi = max(0.0, min(1.0, (yc_hi - float(p_toe[i + 1, 1])) / dy1))
+                    if (t0_hi - t0_lo) < 1e-4 and (t1_hi - t1_lo) < 1e-4:
+                        continue
+                    q00 = p_toe[i] + t0_lo * (p_top_f[i] - p_toe[i])
+                    q10 = p_toe[i + 1] + t1_lo * (p_top_f[i + 1] - p_toe[i + 1])
+                    q11 = p_toe[i + 1] + t1_hi * (p_top_f[i + 1] - p_toe[i + 1])
+                    q01 = p_toe[i] + t0_hi * (p_top_f[i] - p_toe[i])
+
+                    # Deterministic per-course running-bond stagger + stone-width variation
+                    u_sc = 1.18 + 0.24 * (((k_c * 37) % 5) / 4.0)
+                    u_off = (k_c * 17.53) % 97.0
+                    u0_c = (u0 * u_sc + u_off) % 180.0
+                    u1_c = u0_c + sl * u_sc
+
+                    y_c_mid = 0.5 * (yc_lo + yc_hi)
+                    t_h = max(0.0, min(1.0, (y_c_mid - y_toe_mid) / h_mid_span))
+                    course_var = (((k_c * 29 + 7) % 7) - 3) * 6.0
+                    base_ao = 76.0 + 62.0 * t_h + course_var
+                    ao_bot = int(max(44, min(162, round(base_ao - 22.0))))
+                    ao_top = int(max(58, min(176, round(base_ao + 10.0))))
+
+                    _add_quad(
+                        b["r_tris"], b["r_u_dm"], b["r_v_cm"], b["r_ao"], b["c_tris"],
+                        q00, q10, q11, q01,
+                        u0_c, u1_c, 0.0, course_h,
+                        want_dir=f_dir, ao0=ao_bot, ao1=ao_top, add_col=False,
+                        r_surf=b["r_surf"], surf=SURF_GRANITE_CURB, r_hw=b["r_hw"], hw=RETAINING_WALL_HW_DM,
+                    )
+
+                # Single coarse collision quad (zero collision bloat)
+                for c_tri in (
+                    np.stack([p_toe[i], p_toe[i + 1], p_top_f[i + 1]], axis=0),
+                    np.stack([p_toe[i], p_top_f[i + 1], p_top_f[i]], axis=0),
+                ):
+                    cc = np.cross(c_tri[1] - c_tri[0], c_tri[2] - c_tri[0])
+                    if float(np.linalg.norm(cc)) >= 1e-6:
+                        b["c_tris"].append(np.stack([c_tri[0], c_tri[2], c_tri[1]], axis=0) if cc[1] < 0.0 else c_tri)
+
+            u0_cap = (u0 * 1.05 + 31.4) % 180.0
+            u1_cap = u0_cap + sl * 1.05
             _add_quad(
                 b["r_tris"], b["r_u_dm"], b["r_v_cm"], b["r_ao"], b["c_tris"],
                 p_cap_fl_b[i], p_cap_fl_b[i + 1], p_cap_fl[i + 1], p_cap_fl[i],
-                u0, u1, 0.0, COPING_THICK_M,
-                want_dir=f_dir, ao0=228, ao1=248, add_col=True,
+                u0_cap, u1_cap, 0.0, COPING_THICK_M,
+                want_dir=f_dir, ao0=120, ao1=152, add_col=True,
                 r_surf=b["r_surf"], surf=SURF_GRANITE_CURB, r_hw=b["r_hw"], hw=RETAINING_WALL_HW_DM,
             )
             _add_quad(
                 b["r_tris"], b["r_u_dm"], b["r_v_cm"], b["r_ao"], b["c_tris"],
                 p_cap_fl[i], p_cap_fl[i + 1], p_cap_bk[i + 1], p_cap_bk[i],
-                u0, u1, 0.0, COPING_WIDTH_M,
-                want_dir=up_dir, ao0=244, ao1=240, add_col=True,
+                u0_cap, u1_cap, 0.0, COPING_WIDTH_M + 0.30,
+                want_dir=up_dir, ao0=150, ao1=128, add_col=True,
                 r_surf=b["r_surf"], surf=SURF_GRANITE_CURB, r_hw=b["r_hw"], hw=RETAINING_WALL_HW_DM,
             )
             _add_quad(
                 b["r_tris"], b["r_u_dm"], b["r_v_cm"], b["r_ao"], b["c_tris"],
-                p_cap_bk_b[i], p_cap_bk_b[i + 1], p_cap_bk[i + 1], p_cap_bk[i],
-                u0, u1, 0.0, COPING_THICK_M,
-                want_dir=bk_dir, ao0=220, ao1=236, add_col=False,
+                p_bk_skirt[i], p_bk_skirt[i + 1], p_cap_bk[i + 1], p_cap_bk[i],
+                u0_cap, u1_cap, 0.0, max(0.2, float(y_crest[i] - y_bk_skirt[i])),
+                want_dir=bk_dir, ao0=72, ao1=124, add_col=False,
                 r_surf=b["r_surf"], surf=SURF_GRANITE_CURB, r_hw=b["r_hw"], hw=RETAINING_WALL_HW_DM,
             )
+
+            # Rasterize wall footprint strictly inside [p_toe, p_cap_bk] (strictly in front of p_bk_skirt)
+            # so -6.5 m terrain depression suppresses cliff spikes through the coursed masonry face
+            # without yanking down hillside terrain behind the back skirt.
+            fp_tris = [
+                np.stack([p_toe[i], p_toe[i + 1], p_cap_bk[i + 1]], axis=0),
+                np.stack([p_toe[i], p_cap_bk[i + 1], p_cap_bk[i]], axis=0),
+            ]
+            _rasterize_tri_list_6k(fp_tris, wall_footprint_6k)
 
             prev_ok = seg_ok[i - 1] if i > 0 else (is_closed and seg_ok[-1])
             next_ok = seg_ok[i + 1] if i < n - 2 else (is_closed and seg_ok[0])
@@ -1437,8 +1642,8 @@ def _build_retaining_walls_per_tile(
                 _add_quad(
                     b["r_tris"], b["r_u_dm"], b["r_v_cm"], b["r_ao"], b["c_tris"],
                     p_toe[i], p_bk_toe, p_cap_bk[i], p_cap_fl[i],
-                    0.0, float(back_off[i]), 0.0, seg_h + TOE_EMBED_M,
-                    want_dir=t_start, ao0=195, ao1=235, add_col=True,
+                    0.0, float(back_off[i] + 0.30), 0.0, seg_h + TOE_EMBED_M,
+                    want_dir=t_start, ao0=84, ao1=140, add_col=True,
                     r_surf=b["r_surf"], surf=SURF_GRANITE_CURB, r_hw=b["r_hw"], hw=RETAINING_WALL_HW_DM,
                 )
             if not next_ok:
@@ -1447,8 +1652,8 @@ def _build_retaining_walls_per_tile(
                 _add_quad(
                     b["r_tris"], b["r_u_dm"], b["r_v_cm"], b["r_ao"], b["c_tris"],
                     p_toe[i + 1], p_bk_toe, p_cap_bk[i + 1], p_cap_fl[i + 1],
-                    0.0, float(back_off[i + 1]), 0.0, seg_h + TOE_EMBED_M,
-                    want_dir=t_end, ao0=195, ao1=235, add_col=True,
+                    0.0, float(back_off[i + 1] + 0.30), 0.0, seg_h + TOE_EMBED_M,
+                    want_dir=t_end, ao0=84, ao1=140, add_col=True,
                     r_surf=b["r_surf"], surf=SURF_GRANITE_CURB, r_hw=b["r_hw"], hw=RETAINING_WALL_HW_DM,
                 )
 
@@ -1475,7 +1680,49 @@ def _build_retaining_walls_per_tile(
         "height_p95_m": round(float(np.percentile(ha, 95)), 2),
         "height_max_m": round(float(ha.max()), 2),
     }
-    return per_tile, stats
+    return per_tile, wall_footprint_6k, stats
+
+
+def _despike_base_tile(
+    base: dict,
+    hm: np.ndarray,
+    hm_slope_6k: np.ndarray,
+    bridge_any_6k: np.ndarray,
+) -> int:
+    """Clamp isolated flat-plaza walkable RSTR clutter spikes (> hm + 0.28 m on slope <= 0.22) cleanly to hm + 0.04 m."""
+    r_pos = base["r_pos"]
+    if len(r_pos) == 0:
+        return 0
+    r_c0 = base["r_c0"]
+    r_c1 = base["r_c1"]
+    walkable = ((r_c0 == SURF_OLD_TOWN_PAVES) | (r_c0 == SURF_PLAZA_PAVES) | (r_c0 == SURF_SIDEWALK_GRANITE)) & ((r_c1 & 0x40) == 0)
+    if not np.any(walkable):
+        return 0
+    wx = r_pos[:, :, 0]
+    wy = r_pos[:, :, 1]
+    wz = r_pos[:, :, 2]
+    ix = np.clip(((wx + HALF_EXTENT_M) / C2_CELL_M).astype(np.int32), 0, C2_GRID_RES - 1)
+    iz = np.clip(((wz + HALF_EXTENT_M) / C2_CELL_M).astype(np.int32), 0, C2_GRID_RES - 1)
+    h_ref = hm[iz, ix].astype(np.float64)
+    dy = wy - h_ref
+    spike = walkable & (~bridge_any_6k[iz, ix]) & (hm_slope_6k[iz, ix] <= 0.22) & (dy > 0.28) & (dy < 3.0)
+    n_sp = int(spike.sum())
+    if n_sp == 0:
+        return 0
+    r_pos[:, :, 1] = np.where(spike, h_ref + 0.04, wy)
+    c_pos = base["c_pos"]
+    if len(c_pos) > 0:
+        cwx = c_pos[:, :, 0]
+        cwy = c_pos[:, :, 1]
+        cwz = c_pos[:, :, 2]
+        cix = np.clip(((cwx + HALF_EXTENT_M) / C2_CELL_M).astype(np.int32), 0, C2_GRID_RES - 1)
+        ciz = np.clip(((cwz + HALF_EXTENT_M) / C2_CELL_M).astype(np.int32), 0, C2_GRID_RES - 1)
+        ch_ref = hm[ciz, cix].astype(np.float64)
+        cdy = cwy - ch_ref
+        c_sp = (~bridge_any_6k[ciz, cix]) & (hm_slope_6k[ciz, cix] <= 0.22) & (cdy > 0.28) & (cdy < 3.0)
+        if np.any(c_sp):
+            c_pos[:, :, 1] = np.where(c_sp, ch_ref + 0.04, cwy)
+    return n_sp
 
 
 def _decode_base_tile(raw: bytes, off: int, clen: int, ulen: int, rv: int, ri: int, cv: int, ci: int):
@@ -1531,7 +1778,11 @@ def _pack_merged_tile(base: dict, extras: list[dict]) -> tuple[bytes, int, int, 
             s_arr = np.asarray(ex["r_surf"], dtype=np.uint8)
             h_arr = np.asarray(ex["r_hw"], dtype=np.uint8)
             c0_list.append(np.repeat(s_arr[:, None], 3, axis=1))
-            c1_list.append(np.zeros((len(er), 3), dtype=np.uint8))
+            if "r_c1" in ex and len(ex["r_c1"]) == len(er):
+                c1_arr = np.asarray(ex["r_c1"], dtype=np.uint8)
+                c1_list.append(np.repeat(c1_arr[:, None], 3, axis=1))
+            else:
+                c1_list.append(np.zeros((len(er), 3), dtype=np.uint8))
             c2_list.append(np.asarray(ex["r_ao"], dtype=np.uint8))
             c3_list.append(np.repeat(h_arr[:, None], 3, axis=1))
             vn_list.append(np.asarray(ex["r_vn"], dtype=np.float64) if "r_vn" in ex and ex["r_vn"] else None)
@@ -1673,7 +1924,11 @@ def _pack_merged_tile(base: dict, extras: list[dict]) -> tuple[bytes, int, int, 
     return payload, rv, ri, cv, ci, dropped
 
 
-def _audit_outputs(rstr_bytes: bytes, cutout_mask: np.ndarray) -> dict:
+def _audit_outputs(
+    rstr_bytes: bytes,
+    cutout_mask: np.ndarray,
+    slit_pixels: list[tuple[int, int]] | None = None,
+) -> dict:
     """Verify 0 tile-boundary sky-void slits over cutout_mask and 0 negative-ny wall render tris."""
     neg_ny_wall = 0
     wall_tris = 0
@@ -1785,6 +2040,8 @@ def _audit_outputs(rstr_bytes: bytes, cutout_mask: np.ndarray) -> dict:
                     ix = max(0, min(C2_GRID_RES - 1, int((px_s + HALF_EXTENT_M) * 2.0)))
                     if cutout_mask[iz, ix] and not (_tile_covers_pt(tx, tz, px_s, zb) or _tile_covers_pt(tx, tz + 1, px_s, zb)):
                         seam_slits_in_cutout += 1
+                        if slit_pixels is not None:
+                            slit_pixels.append((iz, ix))
 
     for tx in range(TILE_GRID - 1):
         xb = -HALF_EXTENT_M + (tx + 1) * TILE_SIZE_M
@@ -1813,6 +2070,8 @@ def _audit_outputs(rstr_bytes: bytes, cutout_mask: np.ndarray) -> dict:
                     iz = max(0, min(C2_GRID_RES - 1, int((pz_s + HALF_EXTENT_M) * 2.0)))
                     if cutout_mask[iz, ix] and not (_tile_covers_pt(tx, tz, xb, pz_s) or _tile_covers_pt(tx + 1, tz, xb, pz_s)):
                         seam_slits_in_cutout += 1
+                        if slit_pixels is not None:
+                            slit_pixels.append((iz, ix))
     return {
         "wall_tris": wall_tris,
         "apron_tris": apron_tris,
@@ -1854,12 +2113,31 @@ def main() -> None:
     bldg_tlm_poly = shp_wkb.loads(bytes(d["bldg_tlm_wkb"])) if "bldg_tlm_wkb" in d and len(d["bldg_tlm_wkb"]) > 0 else Polygon()
     water_excl_poly = shp_wkb.loads(bytes(d["water_excl_wkb"])) if "water_excl_wkb" in d and len(d["water_excl_wkb"]) > 0 else Polygon()
     bridge_rail_excl_poly = shp_wkb.loads(bytes(d["bridge_rail_wkb"])) if "bridge_rail_wkb" in d and len(d["bridge_rail_wkb"]) > 0 else Polygon()
+    bridge_road_excl_poly = shp_wkb.loads(bytes(d["bridge_road_wkb"])) if "bridge_road_wkb" in d and len(d["bridge_road_wkb"]) > 0 else Polygon()
+    bridge_all_excl_poly = unary_union([g for g in (bridge_rail_excl_poly, bridge_road_excl_poly) if not g.is_empty]).buffer(0) if (not bridge_rail_excl_poly.is_empty or not bridge_road_excl_poly.is_empty) else Polygon()
     hm = bake_sion.load_heightmap_u16z(out_dir / "heightmap_05m.u16z")[:C2_GRID_RES, :C2_GRID_RES].astype(np.float32)
+
+    # Precompute 2 m bare-earth DEM slope grid for flat-plaza clutter despiking (fixes Planta right planter ramp)
+    hm_ds_2m = hm.reshape(C2_GRID_RES // 4, 4, C2_GRID_RES // 4, 4).mean(axis=(1, 3))
+    hgy_2m, hgx_2m = np.gradient(hm_ds_2m, 2.0, 2.0)
+    hm_slope_6k = np.repeat(np.repeat(np.hypot(hgx_2m, hgy_2m).astype(np.float32), 4, axis=0), 4, axis=1)
+    # Clamp flat-plaza positive clutter spikes in h_urban regardless of c2_valid
+    hu_clutter = (hm_slope_6k <= 0.22) & ((h_urban - hm) > 0.28) & ((h_urban - hm) < 3.0)
+    if np.any(hu_clutter):
+        h_urban = np.where(hu_clutter, hm + np.float32(0.04), h_urban).astype(np.float32)
 
     # 1. Rasterize actual rendered RCGA building footprints + actual rendered RSTR decks, curbs & 4-corner coverage
     replaced_bids = _load_replaced_cga_bids(repo_root)
     rcga_bldg_mask = _rasterize_rcga_building_mask(out_dir, hm, replaced_bids)
     rstr_deck_cov, rstr_deck_y, curb_edges, rstr_rail_cov, rstr_deck_surf, rstr_stair_cov, cov_bits, nonrail_deck_y = _rasterize_rstr_deck_and_curbs(raw_base)
+
+    # Despike flat-plaza clutter bumps on rasterized deck elevation grids too so aprons never inherit them
+    deck_clutter = np.isfinite(rstr_deck_y) & (hm_slope_6k <= 0.22) & ((rstr_deck_y - hm) > 0.28) & ((rstr_deck_y - hm) < 3.0)
+    if np.any(deck_clutter):
+        rstr_deck_y = np.where(deck_clutter, hm + np.float32(0.04), rstr_deck_y)
+    nr_clutter = np.isfinite(nonrail_deck_y) & (hm_slope_6k <= 0.22) & ((nonrail_deck_y - hm) > 0.28) & ((nonrail_deck_y - hm) < 3.0)
+    if np.any(nr_clutter):
+        nonrail_deck_y = np.where(nr_clutter, hm + np.float32(0.04), nonrail_deck_y)
 
     # 2. Build unified non-overlapping CDT urban setback ground
     per_tile_aprons, apron_mask_6k, _apron_stats = _build_urban_setback_aprons(
@@ -1869,7 +2147,7 @@ def main() -> None:
         bldg_tlm_poly=bldg_tlm_poly,
         water_excl_poly=water_excl_poly,
         stair_cov=rstr_stair_cov,
-        bridge_rail_excl_poly=bridge_rail_excl_poly,
+        bridge_rail_excl_poly=bridge_all_excl_poly,
         c2_valid_05m=c2_valid,
         cov_bits=cov_bits,
     )
@@ -1888,15 +2166,22 @@ def main() -> None:
             keep_w[0] = False
             water_6k = np.repeat(np.repeat(keep_w[wl], 3, axis=0), 3, axis=1)
 
-    # Exclude water/bridge-span rail approaches from retaining wall envelope and terrain cutout mask
+    # Exclude water/bridge-span rail & road bridge spans from retaining wall envelope and terrain cutout mask
     elevated_rail_6k = rstr_rail_cov & np.isfinite(rstr_deck_y) & (rstr_deck_y > hm + 0.40)
     bridge_rail_6k = ndimage.binary_dilation(rstr_rail_cov & (water_6k | elevated_rail_6k), iterations=8) & rstr_rail_cov
+    bridge_road_6k = (
+        bsp._rasterize_polys_mask(bsp._iter_polys(bridge_road_excl_poly), res=C2_GRID_RES)
+        if not bridge_road_excl_poly.is_empty else np.zeros((C2_GRID_RES, C2_GRID_RES), dtype=bool)
+    )
+    bridge_any_6k = bridge_rail_6k | bridge_road_6k
 
     # 3. Extract & emit crisp LiDAR-fitted Valais stone retaining walls (no 1.0 m building gap)
-    constructed_ground_cov = (rstr_deck_cov & (~bridge_rail_6k)) | apron_mask_6k
+    constructed_ground_cov = (rstr_deck_cov & (~bridge_any_6k)) | apron_mask_6k
     chains, c_stats = _extract_wall_chains(constructed_ground_cov, rcga_bldg_mask, hm, h_urban, c2_valid=c2_valid)
     print(f"[RetainingWalls] Extracted chains: {c_stats}")
-    per_tile_walls, w_stats = _build_retaining_walls_per_tile(chains, hm, h_urban, constructed_ground_cov, rcga_bldg_mask, c2_valid=c2_valid)
+    per_tile_walls, wall_footprint_6k, w_stats = _build_retaining_walls_per_tile(
+        chains, hm, h_urban, constructed_ground_cov, rcga_bldg_mask, c2_valid=c2_valid
+    )
     print(f"[RetainingWalls] Geometry stats: {w_stats}")
 
     # 4. Merge onto clean base RSTR (copying untouched tiles VERBATIM byte-for-byte!)
@@ -1904,7 +2189,7 @@ def main() -> None:
     out_body = bytearray()
     cur_off = RSTR_HEADER_BYTES + TILE_GRID * TILE_GRID * RSTR_DIR_ENTRY_BYTES
     pop_cnt = total_rv = total_ri = total_ct = 0
-    max_rv = max_cv = total_dropped = untouched_tiles = 0
+    max_rv = max_cv = total_dropped = untouched_tiles = total_despiked = 0
 
     for tz in range(TILE_GRID):
         for tx in range(TILE_GRID):
@@ -1932,6 +2217,7 @@ def main() -> None:
 
             if clen > 0:
                 base = _decode_base_tile(raw_base, off, clen, ulen, rv, ri, cv, ci)
+                total_despiked += _despike_base_tile(base, hm, hm_slope_6k, bridge_any_6k)
             else:
                 base = {
                     "r_pos": np.zeros((0, 3, 3), dtype=np.float64),
@@ -1978,36 +2264,85 @@ def main() -> None:
     bldg_touch_paved = rcga_bldg_mask & (bldg_safe | ndimage.binary_dilation(nonrail_deck_cov | apron_mask_6k, structure=struct8, iterations=1))
     cov_bits[bldg_touch_paved] = np.uint8(0x0F)
 
-    # Allow sunken underpass roadways & aprons (non-rail deck or apron cleanly > 0.50 m below terrain/rail bridge)
-    # to cut out terrain even beneath elevated SBB rail bridges (fixes Gare CFF underpass pillar).
+    # Allow sunken underpass roadways & aprons (non-rail deck or apron cleanly > 1.20 m below terrain)
+    # strictly within 8 m of an actual elevated rail/road bridge (fixes Gare CFF underpass pillar
+    # without punching -6.50 m craters into steep castle cliffs like Majorie/Valere or bridge abutments!).
     eff_nonrail_y = np.where(np.isfinite(nonrail_deck_y), nonrail_deck_y, np.where(apron_mask_6k, h_urban, np.nan))
-    underpass_road_6k = (cov_bits == np.uint8(0x0F)) & np.isfinite(eff_nonrail_y) & (eff_nonrail_y < hm - 0.50)
+    near_bridge_6k = ndimage.binary_dilation(bridge_any_6k, iterations=16)
+    underpass_road_6k = (
+        (cov_bits == np.uint8(0x0F))
+        & near_bridge_6k
+        & np.isfinite(eff_nonrail_y)
+        & (eff_nonrail_y < hm - 1.20)
+    )
     deck_4c_safe = ((cov_bits == np.uint8(0x0F)) & (~rstr_rail_cov) & (~water_6k)) | underpass_road_6k
-    cut_mask_safe = ((deck_4c_safe | bldg_safe) & (~bridge_rail_6k) & (~water_6k)) | underpass_road_6k
+    seam_guard_wall = np.zeros((C2_GRID_RES, C2_GRID_RES), dtype=bool)
+    for k_s in range(1, TILE_GRID):
+        s_px = k_s * (C2_GRID_RES // TILE_GRID)
+        seam_guard_wall[s_px - 1 : s_px + 2, :] = True
+        seam_guard_wall[:, s_px - 1 : s_px + 2] = True
+    wall_cut_6k = wall_footprint_6k & (~water_6k) & (~bridge_any_6k) & (~seam_guard_wall)
+    cut_mask_safe = ((deck_4c_safe | bldg_safe | wall_cut_6k) & (~bridge_any_6k) & (~water_6k)) | underpass_road_6k
     # Close tiny isolated interior uncut pinholes (<= 16 px) fully surrounded by cut_mask_safe where RSTR/apron covers the pixel
-    filled_holes = ndimage.binary_fill_holes(cut_mask_safe) & (~cut_mask_safe) & ((cov_bits != 0) | apron_mask_6k) & (~water_6k)
+    filled_holes = ndimage.binary_fill_holes(cut_mask_safe) & (~cut_mask_safe) & ((cov_bits != 0) | apron_mask_6k | wall_cut_6k) & (~water_6k) & (~seam_guard_wall)
     if np.any(filled_holes):
         lbl_h, _ = ndimage.label(filled_holes, structure=struct8)
         sz_h = np.bincount(lbl_h.ravel())
         small_h = (sz_h > 0) & (sz_h <= 16)
         small_h[0] = False
         cut_mask_safe |= small_h[lbl_h]
-    deck_safe = deck_4c_safe
+
+    # Erode -0.50 m depression strictly 0.5 m (1 px) inward from flush open-terrain boundaries ONLY
+    # where terrain does NOT protrude above the apron (`hm - eff_nonrail_y <= 0.05`), so
+    # terrain_surface.gdshader NEVER drops terrain -0.50 m outside flush apron rims AND NEVER
+    # lets higher terrain punch up through narrow urban aprons (fixes Av. de France kiosk slabs).
+    open_terrain_6k = (~cut_mask_safe) & (~rcga_bldg_mask) & (~water_6k)
+    near_open_terrain_6k = ndimage.binary_dilation(open_terrain_6k, structure=struct8, iterations=1)
+    flush_rim_6k = (
+        cut_mask_safe
+        & near_open_terrain_6k
+        & (~bldg_safe)
+        & (~wall_cut_6k)
+        & (~underpass_road_6k)
+        & np.isfinite(eff_nonrail_y)
+        & ((hm - eff_nonrail_y) <= 0.05)
+    )
+    cut_mask_safe = cut_mask_safe & (~flush_rim_6k)
+    deck_safe = deck_4c_safe & (~flush_rim_6k)
     # Also ensure outer 2 px border of arena is never cut out
     cut_mask_safe[:2, :] = False
     cut_mask_safe[-2:, :] = False
     cut_mask_safe[:, :2] = False
     cut_mask_safe[:, -2:] = False
 
-    # 2-tier `terrain_cutout_mask.png` encoding:
+    # 2-tier `terrain_cutout_mask.png` encoding (vertex-only depression, ZERO fragment discard):
     #   0   (0.000): untouched terrain
-    #   160 (0.627): normal street/sidewalk/apron/building-interior depression zone (-0.50 m in vertex(), NO discard)
-    #   255 (1.000): deep sunken underpass ONLY (eff_nonrail_y < hm - 0.50 m, strictly interior to cut_mask_safe)
-    #                executes fragment discard so rail-bridge underpasses clear without flank voids.
+    #   160 (0.627): normal street/sidewalk/apron/building-interior depression zone (-0.50 m in vertex())
+    #   255 (1.000): deep -6.50 m vertex depression for:
+    #                  (a) sunken underpasses beneath rail/road bridges
+    #                  (b) protruding bare-earth DEM mounds strictly interior to flat urban aprons (> +0.40 m)
+    #                  (c) retaining-wall footprints (`wall_cut_6k`, sealed by battered back-wall skirt) so
+    #                      raw heightfield cliff spikes NEVER stab through masonry retaining walls (Majorie!).
+    # Clear any residual sub-cm quantization seam slits along tile boundaries before encoding cutout_u8
+    slit_pts: list[tuple[int, int]] = []
+    audit = _audit_outputs(rstr_bytes, cut_mask_safe, slit_pixels=slit_pts)
+    if slit_pts:
+        for iz_s, ix_s in slit_pts:
+            cut_mask_safe[iz_s, ix_s] = False
+        audit = _audit_outputs(rstr_bytes, cut_mask_safe)
+
+    cut_interior_6k = ndimage.binary_erosion(cut_mask_safe, structure=struct8, iterations=1)
+    protruding_apron_mound_6k = (
+        cut_interior_6k
+        & np.isfinite(eff_nonrail_y)
+        & ((hm - eff_nonrail_y) > 0.25)
+        & (~bridge_any_6k)
+        & (~water_6k)
+    )
     deep_underpass_6k = (
-        underpass_road_6k
-        & cut_mask_safe
-        & ndimage.binary_erosion(cut_mask_safe, structure=struct8, iterations=1)
+        (underpass_road_6k & cut_interior_6k)
+        | protruding_apron_mound_6k
+        | (wall_cut_6k & cut_mask_safe)
     )
     cutout_u8 = np.zeros((C2_GRID_RES, C2_GRID_RES), dtype=np.uint8)
     cutout_u8[cut_mask_safe] = np.uint8(160)
@@ -2017,7 +2352,6 @@ def main() -> None:
     png_bytes = imagecodecs.png_encode(cutout_u8, level=9)
     cutout_png_path.write_bytes(png_bytes)
 
-    audit = _audit_outputs(rstr_bytes, cut_mask_safe)
     rstr_sha = hashlib.sha256(rstr_bytes).hexdigest()[:16]
     mask_sha = hashlib.sha256(png_bytes).hexdigest()[:16]
 
@@ -2029,7 +2363,7 @@ def main() -> None:
     )
     print(
         f"[RSTR] {rstr_path.name}: {len(rstr_bytes) / 1048576:.2f} MiB | "
-        f"pop={pop_cnt} untouched={untouched_tiles} rv={total_rv:,} ri={total_ri:,} ct={total_ct:,} "
+        f"pop={pop_cnt} untouched={untouched_tiles} despiked={total_despiked:,} rv={total_rv:,} ri={total_ri:,} ct={total_ct:,} "
         f"max_rv={max_rv:,} max_cv={max_cv:,} dropped={total_dropped} sha256={rstr_sha}"
     )
     print(f"[Audit] {audit} | total_s={time.perf_counter() - t0:.2f}s")

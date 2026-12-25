@@ -6,21 +6,17 @@
   "reference": "swisstopo swissALTI3D 2024 0.5m DTM + swissBUILDINGS3D 3.0 (city_6_10.rcga bid=1376, 2327, 2328) + gare_de_sion_tracks_platforms.jpg",
   "station_axis_deg": -13.375,
   "replaces_cga_bids": [
-    2041,
-    2190,
-    2230,
-    2278,
-    4295,
-    4296,
-    4302
+    1376,
+    2327,
+    2328
   ],
   "replaces_manifest_ids": [
     "sion_1200",
     "sion_2296"
   ],
   "replaces_notes": "Suppress swisstopo bid=1376 (main Gare de Sion building), bid=2328 (Platform 1 canopy), bid=2327 (Island Platform 2/3 canopy). Preserve bid=1515, 2334, 2335, 1248.",
-  "total_bytes": 1841816,
-  "total_tris": 17396,
+  "total_bytes": 2210744,
+  "total_tris": 19404,
   "placements": [
     {
       "kit": "landmarks/gare_cff",

@@ -224,6 +224,10 @@ _GLYPHS: dict[str, list[tuple[float, float, float, float]]] = {
           (0.84, 0.20, 0.84, 0.36), (0.84, 0.36, 0.64, 0.48), (0.42, 0.48, 0.64, 0.48),
           (0.64, 0.48, 0.86, 0.62), (0.86, 0.62, 0.86, 0.80), (0.86, 0.80, 0.68, 0.94),
           (0.68, 0.94, 0.32, 0.94), (0.32, 0.94, 0.14, 0.80)],
+    "M": [(0.12, 0.94, 0.12, 0.06), (0.12, 0.06, 0.50, 0.56), (0.50, 0.56, 0.88, 0.06),
+          (0.88, 0.06, 0.88, 0.94)],
+    "P": [(0.16, 0.06, 0.16, 0.94), (0.16, 0.06, 0.66, 0.06), (0.66, 0.06, 0.84, 0.20),
+          (0.84, 0.20, 0.84, 0.40), (0.84, 0.40, 0.66, 0.54), (0.66, 0.54, 0.16, 0.54)],
     ".": [(0.48, 0.86, 0.52, 0.86)],
 }
 
@@ -252,30 +256,30 @@ def _render_text(canvas: np.ndarray, text: str, x0: float, y0: float, char_w: fl
     canvas[:] = canvas * (1.0 - mask[:, :, None]) + col * mask[:, :, None]
 
 
-def gen_sbb_clock_face(res: int = 384) -> np.ndarray:
-    """Iconic Hans Hilfiker SBB CFF FFS station clock: white dial, black ticks/hands, red lollipop."""
+def gen_sbb_clock_face(res: int = 512) -> np.ndarray:
+    """Iconic Hans Hilfiker Mondaine SBB CFF FFS station clock: luminous white dial, bold black ticks/hands, vivid red lollipop."""
     yy, xx = np.mgrid[0:res, 0:res].astype(np.float32)
     cx = cy = (res - 1) * 0.5
     dx = (xx - cx) / (res * 0.5)
     dy = (yy - cy) / (res * 0.5)
     r = np.sqrt(dx * dx + dy * dy)
-    # Crisp pure-white enamel face with subtle outer bevel shade
-    img = np.ones((res, res, 3), dtype=np.float32) * 0.94
-    img *= (1.0 - 0.10 * np.clip((r - 0.86) / 0.14, 0.0, 1.0))[:, :, None]
-    # Thin dark-brushed aluminum bezel border
-    rim = np.clip((r - 0.915) / 0.015, 0.0, 1.0)
-    img = img * (1.0 - rim[:, :, None]) + np.array([0.42, 0.44, 0.48], dtype=np.float32) * rim[:, :, None]
+    # Crisp pure-white Mondaine enamel dial with subtle outer bevel shade
+    img = np.ones((res, res, 3), dtype=np.float32) * 0.96
+    img *= (1.0 - 0.08 * np.clip((r - 0.87) / 0.13, 0.0, 1.0))[:, :, None]
+    # Brushed anodized aluminum bezel border
+    rim = np.clip((r - 0.915) / 0.012, 0.0, 1.0)
+    img = img * (1.0 - rim[:, :, None]) + np.array([0.52, 0.55, 0.59], dtype=np.float32) * rim[:, :, None]
 
-    # 60 minute ticks + 12 bold hour ticks (authentic Hilfiker proportions)
-    black = np.array([0.02, 0.02, 0.025], dtype=np.float32)
+    # 60 minute ticks + 12 bold rectangular hour bars (authentic 1944 Hilfiker proportions)
+    black = np.array([0.015, 0.015, 0.02], dtype=np.float32)
     aa = 2.0 / res
     for i in range(60):
         ang = math.radians(i * 6.0 - 90.0)
         ca, sa = math.cos(ang), math.sin(ang)
         if i % 5 == 0:
-            r0, r1, hw = 0.650, 0.880, 0.036
+            r0, r1, hw = 0.625, 0.885, 0.040
         else:
-            r0, r1, hw = 0.790, 0.880, 0.015
+            r0, r1, hw = 0.785, 0.885, 0.016
         proj = dx * ca + dy * sa
         perp = np.abs(-dx * sa + dy * ca)
         m_len = np.clip((proj - r0) / aa, 0.0, 1.0) * np.clip((r1 - proj) / aa, 0.0, 1.0)
@@ -295,17 +299,17 @@ def gen_sbb_clock_face(res: int = 384) -> np.ndarray:
         return img * (1.0 - m[:, :, None]) + c * m[:, :, None]
 
     # Classic 10:10 watchmaker pose!
-    img = draw_tapered_hand(305.0, -0.16, 0.56, 0.056, 0.038, (0.015, 0.015, 0.02))  # hour
-    img = draw_tapered_hand(59.0, -0.17, 0.83, 0.046, 0.028, (0.015, 0.015, 0.02))   # minute
-    # Iconic bright Swiss red lollipop second hand
-    red = np.array([0.82, 0.04, 0.04], dtype=np.float32)
-    img = draw_tapered_hand(188.0, -0.23, 0.60, 0.018, 0.016, (0.82, 0.04, 0.04))
+    img = draw_tapered_hand(305.0, -0.17, 0.57, 0.060, 0.040, (0.012, 0.012, 0.018))  # hour
+    img = draw_tapered_hand(59.0, -0.18, 0.84, 0.048, 0.030, (0.012, 0.012, 0.018))   # minute
+    # Iconic vivid Swiss SBB red lollipop second hand (kelle)
+    red = np.array([0.86, 0.04, 0.04], dtype=np.float32)
+    img = draw_tapered_hand(188.0, -0.25, 0.62, 0.020, 0.018, (0.86, 0.04, 0.04))
     ang_s = math.radians(188.0 - 90.0)
-    lx, ly = math.cos(ang_s) * 0.57, math.sin(ang_s) * 0.57
+    lx, ly = math.cos(ang_s) * 0.59, math.sin(ang_s) * 0.59
     dl = np.sqrt((dx - lx) ** 2 + (dy - ly) ** 2)
-    disc = np.clip((0.105 - dl) / aa, 0.0, 1.0)
+    disc = np.clip((0.115 - dl) / aa, 0.0, 1.0)
     img = img * (1.0 - disc[:, :, None]) + red * disc[:, :, None]
-    hub = np.clip((0.036 - r) / aa, 0.0, 1.0)
+    hub = np.clip((0.042 - r) / aa, 0.0, 1.0)
     img = img * (1.0 - hub[:, :, None]) + red * hub[:, :, None]
     return np.clip(img, 0.0, 1.0)
 
@@ -355,6 +359,36 @@ def gen_track_number_sign(num: str, res: int = 192) -> np.ndarray:
     img[:, :b] = 0.10
     img[:, -b:] = 0.10
     _render_text(img, num, 42, 30, 108, 132, 0, 12.0, (0.08, 0.09, 0.12))
+    return np.clip(img, 0.0, 1.0)
+
+
+def gen_sector_m_sign(res: int = 192, label: str = "M") -> np.ndarray:
+    """Swiss SBB overhead sector plaque ('M' / 'M1') matching refs/gare_cff.jpg."""
+    img = np.zeros((res, res, 3), dtype=np.float32)
+    img[:, :] = np.array([0.93, 0.94, 0.95], dtype=np.float32)
+    b = 14
+    img[:b, :] = 0.08
+    img[-b:, :] = 0.08
+    img[:, :b] = 0.08
+    img[:, -b:] = 0.08
+    if len(label) == 1:
+        _render_text(img, label, 36, 30, 120, 132, 0, 13.0, (0.06, 0.08, 0.14))
+    else:
+        _render_text(img, label, 22, 36, 68, 120, 10, 10.5, (0.06, 0.08, 0.14))
+    return np.clip(img, 0.0, 1.0)
+
+
+def gen_no_cross_sign(res_w: int = 384, res_h: int = 192) -> np.ndarray:
+    """Swiss SBB cobalt-blue platform-end safety notice ('NE PAS PASSER / VOIES') matching refs/gare_cff.jpg."""
+    img = np.zeros((res_h, res_w, 3), dtype=np.float32)
+    img[:, :] = np.array([0.03, 0.18, 0.46], dtype=np.float32)
+    pad = 8
+    img[pad:pad+4, pad:res_w-pad] = 0.94
+    img[res_h-pad-4:res_h-pad, pad:res_w-pad] = 0.94
+    img[pad:res_h-pad, pad:pad+4] = 0.94
+    img[pad:res_h-pad, res_w-pad-4:res_w-pad] = 0.94
+    _render_text(img, "NE PAS", 64, 34, 34, 48, 10, 4.5, (0.96, 0.96, 0.96))
+    _render_text(img, "PASSER", 58, 108, 34, 48, 10, 4.5, (0.96, 0.96, 0.96))
     return np.clip(img, 0.0, 1.0)
 
 
@@ -468,23 +502,69 @@ def gen_corrugated_canopy(res: int = 384, seed: int = 43) -> tuple[np.ndarray, n
 
 
 def gen_platform_concrete(res: int = 384, seed: int = 59) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Swiss poured platform concrete slabs with expansion joints and subtle aggregate speckling."""
-    n1 = _fbm_tileable(res, 5, seed=seed, base_freq=6)
-    n2 = _fbm_tileable(res, 4, seed=seed + 5, base_freq=16)
+    """Cool weathered grey Swiss SBB railway platform asphalt / brushed concrete (zero warm cobble/beige tile!)."""
+    n_macro = _fbm_tileable(res, 5, seed=seed, base_freq=4)
+    n_med = _fbm_tileable(res, 4, seed=seed + 5, base_freq=12)
+    n_grit = _fbm_tileable(res, 3, seed=seed + 11, base_freq=48)
+    # Subtle longitudinal brushed/foot-traffic streaks along platform axis
+    streak = _fbm_tileable(res, 4, seed=seed + 17, base_freq=6)
+    streak_u = streak.mean(axis=1, keepdims=True)
     yy, xx = np.mgrid[0:res, 0:res].astype(np.float32)
-    grid = 4
-    jy = (yy / res) * grid
-    jx = (xx / res) * grid
+    # Restrained expansion seams (only 2 per tile, soft tar-filled hairline, no bathroom-tile grid!)
+    jy = (yy / res) * 2.0
+    jx = (xx / res) * 2.0
     dy = np.minimum(jy - np.floor(jy), 1.0 - (jy - np.floor(jy)))
     dx = np.minimum(jx - np.floor(jx), 1.0 - (jx - np.floor(jx)))
-    joint = (dy < 0.012) | (dx < 0.012)
-    base = np.array([0.55, 0.54, 0.52], dtype=np.float32)[None, None, :]
-    albedo = base + ((n1 - 0.5) * 0.08 + (n2 - 0.5) * 0.04)[:, :, None]
-    albedo[joint] *= 0.62
-    height = 0.65 + 0.20 * n2 - 0.45 * joint.astype(np.float32)
-    normal = _height_to_normal(height, strength=2.2)
-    ao = np.clip(0.84 + 0.14 * n1 - 0.35 * joint.astype(np.float32), 0.3, 1.0)
-    rough = np.clip(0.80 + 0.14 * n2, 0.62, 0.96)
+    joint = (dy < 0.006) | (dx < 0.006)
+    # Authentic cool weathered Swiss railway tarmac/concrete slate-grey
+    base = np.array([0.39, 0.41, 0.44], dtype=np.float32)[None, None, :]
+    albedo = base + ((n_macro - 0.5) * 0.075 + (n_med - 0.5) * 0.045 + (n_grit - 0.5) * 0.040 - (streak_u - 0.5) * 0.035)[:, :, None]
+    # Cool mineral aggregate flecks (pale quartz + dark basalt grit)
+    peb_hi = (n_grit > 0.72).astype(np.float32)[:, :, None]
+    peb_lo = (n_grit < 0.26).astype(np.float32)[:, :, None]
+    albedo = albedo + 0.055 * peb_hi - 0.045 * peb_lo
+    albedo[joint] *= 0.70
+    height = 0.55 + 0.24 * n_grit + 0.14 * n_med - 0.30 * joint.astype(np.float32)
+    normal = _height_to_normal(height, strength=2.6)
+    ao = np.clip(0.84 + 0.14 * n_macro - 0.24 * joint.astype(np.float32), 0.38, 1.0)
+    rough = np.clip(0.86 + 0.10 * n_grit + 0.04 * (1.0 - n_macro), 0.78, 0.97)
+    orm = np.stack([ao, rough, np.zeros_like(rough)], axis=-1)
+    return np.clip(albedo, 0.0, 1.0), normal, orm
+
+
+def gen_platform_coping(res: int = 256, seed: int = 67) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Cool weathered pale-grey Swiss precast concrete platform edge coping slabs."""
+    n1 = _fbm_tileable(res, 4, seed=seed, base_freq=6)
+    n2 = _fbm_tileable(res, 3, seed=seed + 9, base_freq=24)
+    yy, xx = np.mgrid[0:res, 0:res].astype(np.float32)
+    jx = (xx / res) * 4.0
+    dx = np.minimum(jx - np.floor(jx), 1.0 - (jx - np.floor(jx)))
+    seam = dx < 0.016
+    base = np.array([0.58, 0.60, 0.62], dtype=np.float32)[None, None, :]
+    albedo = base + ((n1 - 0.5) * 0.07 + (n2 - 0.5) * 0.04)[:, :, None]
+    albedo[seam] *= 0.62
+    height = 0.62 + 0.22 * n2 - 0.42 * seam.astype(np.float32)
+    normal = _height_to_normal(height, strength=2.8)
+    ao = np.clip(0.86 + 0.12 * n1 - 0.30 * seam.astype(np.float32), 0.35, 1.0)
+    rough = np.clip(0.84 + 0.12 * n2, 0.74, 0.96)
+    orm = np.stack([ao, rough, np.zeros_like(rough)], axis=-1)
+    return np.clip(albedo, 0.0, 1.0), normal, orm
+
+
+def gen_tactile_yellow(res: int = 256, seed: int = 73) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Swiss SBB ribbed tactile yellow platform safety warning strip with raised guidance bars."""
+    n1 = _fbm_tileable(res, 4, seed=seed, base_freq=8)
+    yy, xx = np.mgrid[0:res, 0:res].astype(np.float32)
+    # 6 crisp parallel tactile guidance ribs running along platform axis
+    rib = 0.5 + 0.5 * np.sin((yy / res) * 6.0 * 2.0 * math.pi)
+    rib_sharp = np.clip((rib - 0.35) / 0.30, 0.0, 1.0)
+    base = np.array([0.92, 0.76, 0.11], dtype=np.float32)[None, None, :]
+    # Subtle weathered rail-dust darkening in rib valleys
+    albedo = base * (0.78 + 0.24 * rib_sharp)[:, :, None] + ((n1 - 0.5) * 0.05)[:, :, None]
+    height = 0.22 + 0.70 * rib_sharp + 0.08 * n1
+    normal = _height_to_normal(height, strength=4.5)
+    ao = np.clip(0.68 + 0.32 * rib_sharp, 0.45, 1.0)
+    rough = np.clip(0.76 + 0.14 * n1, 0.62, 0.92)
     orm = np.stack([ao, rough, np.zeros_like(rough)], axis=-1)
     return np.clip(albedo, 0.0, 1.0), normal, orm
 
@@ -604,38 +684,51 @@ def build_materials(tex_dir: Path) -> dict[str, bpy.types.Material]:
     m["canopy_metal"] = _make_textured_mat("gare_canopy_metal", tex_dir, a, n, o, normal_strength=1.40, jpg_q=84)
 
     a, n, o = gen_platform_concrete(384, seed=59)
-    m["concrete"] = _make_textured_mat("gare_concrete", tex_dir, a, n, o, normal_strength=1.0, jpg_q=84)
+    m["concrete"] = _make_textured_mat("gare_concrete", tex_dir, a, n, o, normal_strength=1.15, jpg_q=84)
+
+    a, n, o = gen_platform_coping(256, seed=67)
+    m["coping_concrete"] = _make_textured_mat("gare_coping_concrete", tex_dir, a, n, o, normal_strength=1.10, jpg_q=84)
+
+    a, n, o = gen_tactile_yellow(256, seed=73)
+    m["tactile_yellow"] = _make_textured_mat("gare_tactile_yellow", tex_dir, a, n, o, normal_strength=1.30, jpg_q=84)
 
     a, n, o = gen_window_warm(256, seed=71)
     m["window_glass"] = _make_textured_mat("gare_window_warm", tex_dir, a, n, o, normal_strength=0.0, jpg_q=84)
 
-    # Crisp vector signage & iconic SBB CFF FFS clock (PNG for zero ringing)
-    m["sbb_clock"] = _make_textured_mat("gare_sbb_clock", tex_dir, gen_sbb_clock_face(384),
-                                        fmt="PNG", metallic=0.02, roughness=0.34, emissive_strength=0.02)
+    # Crisp vector signage & iconic SBB CFF FFS Mondaine clock (512px PNG for zero ringing)
+    m["sbb_clock"] = _make_textured_mat("gare_sbb_clock", tex_dir, gen_sbb_clock_face(512),
+                                        fmt="PNG", metallic=0.02, roughness=0.30, emissive_strength=0.04)
     m["sign_sion"] = _make_textured_mat("gare_sign_sion", tex_dir, gen_sbb_station_sign(768, 192, "SION", sub=True),
                                         fmt="PNG", metallic=0.06, roughness=0.34, emissive_strength=0.04)
     m["sign_sion_sm"] = _make_textured_mat("gare_sign_sion_sm", tex_dir, gen_sbb_station_sign(512, 160, "SION", sub=False),
                                            fmt="PNG", metallic=0.06, roughness=0.34, emissive_strength=0.04)
     m["sign_t1"] = _make_textured_mat("gare_track_1", tex_dir, gen_track_number_sign("1", 192),
-                                      fmt="PNG", metallic=0.06, roughness=0.32, emissive_strength=0.05)
+                                      fmt="PNG", metallic=0.06, roughness=0.32, emissive_strength=0.06)
     m["sign_t2"] = _make_textured_mat("gare_track_2", tex_dir, gen_track_number_sign("2", 192),
-                                      fmt="PNG", metallic=0.06, roughness=0.32, emissive_strength=0.05)
+                                      fmt="PNG", metallic=0.06, roughness=0.32, emissive_strength=0.06)
     m["sign_t3"] = _make_textured_mat("gare_track_3", tex_dir, gen_track_number_sign("3", 192),
-                                      fmt="PNG", metallic=0.06, roughness=0.32, emissive_strength=0.05)
+                                      fmt="PNG", metallic=0.06, roughness=0.32, emissive_strength=0.06)
+    m["sign_sector_m"] = _make_textured_mat("gare_track_m", tex_dir, gen_sector_m_sign(192, "M"),
+                                            fmt="PNG", metallic=0.06, roughness=0.34, emissive_strength=0.04)
+    m["sign_sector_m1"] = _make_textured_mat("gare_track_m1", tex_dir, gen_sector_m_sign(192, "M1"),
+                                             fmt="PNG", metallic=0.06, roughness=0.34, emissive_strength=0.04)
+    m["sign_no_cross"] = _make_textured_mat("gare_sign_nocross", tex_dir, gen_no_cross_sign(384, 192),
+                                            fmt="PNG", metallic=0.06, roughness=0.36, emissive_strength=0.02)
     m["sign_buffet"] = _make_textured_mat("gare_sign_buffet", tex_dir, gen_buffet_sign(768, 128),
                                           fmt="PNG", metallic=0.06, roughness=0.34, emissive_strength=0.03)
 
     # Compact solid architectural PBR materials
     m["stone_trim"] = _make_solid_mat("gare_stone_trim", (0.70, 0.66, 0.58), metallic=0.0, roughness=0.78)
-    m["plinth_dark"] = _make_solid_mat("gare_plinth_dark", (0.36, 0.35, 0.33), metallic=0.02, roughness=0.86)
-    m["steel_dark"] = _make_solid_mat("gare_steel_dark", (0.14, 0.16, 0.18), metallic=0.76, roughness=0.40)
-    m["steel_galv"] = _make_solid_mat("gare_steel_galv", (0.56, 0.59, 0.62), metallic=0.82, roughness=0.34)
+    m["coping_valais"] = _make_solid_mat("gare_coping_valais", (0.34, 0.30, 0.28), metallic=0.0, roughness=0.88)
+    m["safety_white"] = _make_solid_mat("gare_safety_white", (0.86, 0.87, 0.88), metallic=0.0, roughness=0.82)
+    m["plinth_dark"] = _make_solid_mat("gare_plinth_dark", (0.34, 0.35, 0.37), metallic=0.02, roughness=0.88)
+    m["steel_dark"] = _make_solid_mat("gare_steel_dark", (0.14, 0.16, 0.19), metallic=0.76, roughness=0.40)
+    m["steel_galv"] = _make_solid_mat("gare_steel_galv", (0.58, 0.61, 0.64), metallic=0.82, roughness=0.34)
     m["steel_weath"] = _make_solid_mat("gare_steel_weathered", (0.32, 0.25, 0.21), metallic=0.58, roughness=0.58)
     m["copper"] = _make_solid_mat("gare_copper_trim", (0.28, 0.38, 0.34), metallic=0.58, roughness=0.44)
     m["timber"] = _make_solid_mat("gare_timber_oak", (0.36, 0.24, 0.14), metallic=0.0, roughness=0.74)
     m["canopy_glass"] = _make_solid_mat("gare_canopy_glass", (0.30, 0.43, 0.52), metallic=0.22, roughness=0.12)
-    m["canopy_soffit"] = _make_solid_mat("gare_canopy_soffit", (0.66, 0.67, 0.68), metallic=0.12, roughness=0.60)
-    m["tactile_yellow"] = _make_solid_mat("gare_tactile_yellow", (0.88, 0.72, 0.12), metallic=0.0, roughness=0.78)
+    m["canopy_soffit"] = _make_solid_mat("gare_canopy_soffit", (0.56, 0.58, 0.60), metallic=0.18, roughness=0.58)
     m["carpostal_yellow"] = _make_solid_mat("gare_carpostal_yellow", (0.94, 0.76, 0.05), metallic=0.06, roughness=0.32)
     m["sbb_red"] = _make_solid_mat("gare_sbb_red", (0.78, 0.07, 0.07), metallic=0.05, roughness=0.36)
     m["sbb_blue"] = _make_solid_mat("gare_sbb_blue", (0.02, 0.14, 0.42), metallic=0.08, roughness=0.34)
@@ -1227,12 +1320,16 @@ def build_station_hall(mats: dict[str, bpy.types.Material]) -> bpy.types.Object:
                                 width=2.85, depth=0.30, outward_sign=-1.0, is_portal=is_door, segs=8)
         b.arched_opening_facade(float(bc), wv1, yg + (0.16 if is_door else 0.95), yg + 2.95,
                                 width=2.85, depth=0.30, outward_sign=1.0, is_portal=is_door, segs=8)
-    # West gable-end twin arched windows
+    # West gable-end twin framed multi-pane windows (recessed stone surround + 2x3 mullions)
     for vw in (-3.6, 3.8):
-        b.box(wu0 - 0.22, wu0 + 0.04, vw - 1.35, vw + 1.35, yg + 1.1, yg + 4.2, "window_glass", 2.6)
-        b.box(wu0 - 0.28, wu0 + 0.06, vw - 1.50, vw + 1.50, yg + 0.95, yg + 1.15, "stone_trim", 2.0)
-        b.box(wu0 - 0.28, wu0 + 0.06, vw - 1.50, vw + 1.50, yg + 4.18, yg + 4.48, "stone_trim", 2.0)
-        b.box(wu0 - 0.26, wu0 + 0.05, vw - 0.04, vw + 0.04, yg + 1.1, yg + 4.2, "steel_dark", 1.0)
+        b.box(wu0 - 0.16, wu0 + 0.04, vw - 1.35, vw + 1.35, yg + 1.1, yg + 4.2, "window_glass", 2.6)
+        b.box(wu0 - 0.30, wu0 + 0.06, vw - 1.56, vw + 1.56, yg + 0.90, yg + 1.15, "stone_trim", 2.0)
+        b.box(wu0 - 0.30, wu0 + 0.06, vw - 1.56, vw + 1.56, yg + 4.18, yg + 4.52, "stone_trim", 2.0)
+        b.box(wu0 - 0.26, wu0 + 0.05, vw - 1.52, vw - 1.33, yg + 1.12, yg + 4.20, "stone_trim", 2.0)
+        b.box(wu0 - 0.26, wu0 + 0.05, vw + 1.33, vw + 1.52, yg + 1.12, yg + 4.20, "stone_trim", 2.0)
+        b.box(wu0 - 0.22, wu0 + 0.05, vw - 0.04, vw + 0.04, yg + 1.1, yg + 4.2, "steel_dark", 1.0)
+        for my in (yg + 2.15, yg + 3.18):
+            b.box(wu0 - 0.21, wu0 + 0.05, vw - 1.34, vw + 1.34, my - 0.035, my + 0.035, "steel_dark", 1.0)
     # Burgundy-gold "BUFFET DE LA GARE" plaque on Place de la Gare side
     b.sign_panel(-41.5, wv0 - 0.28, y_eave_w - 0.85, width=7.2, height=0.90, depth=0.16, facing="N", mat_face="sign_buffet")
 
@@ -1353,66 +1450,120 @@ def build_station_hall(mats: dict[str, bpy.types.Material]) -> bpy.types.Object:
 def build_platform_canopy_1(mats: dict[str, bpy.types.Material]) -> bpy.types.Object:
     b = StationMeshBuilder("gare_cff_platform_canopy_1", mats)
     u0, u1 = -139.0, 74.9  # exact swisstopo bid=2328 span (213.9m)
-    # Platform 1 concrete deck (v=[7.9, 13.1], Track 1 starts at v=14.0 -> zero intrusion!)
+    # Platform 1 cool weathered Swiss railway concrete/asphalt deck (v=[7.9, 13.1], Track 1 starts at v=14.0 -> zero intrusion!)
     pv0, pv1 = 7.9, 13.1
-    b.box(u0, u1, pv0, pv1, Y_FOUND_PLAT1, Y_PLATFORM_TOP, "concrete", 4.5, skip_bottom=True)
-    # Coping edge & yellow Swiss tactile warning strip along Track 1 edge
-    b.box(u0, u1, pv1 - 0.55, pv1 + 0.08, Y_PLATFORM_TOP - 0.18, Y_PLATFORM_TOP + 0.02, "stone_trim", 3.0)
-    b.box(u0, u1, pv1 - 0.85, pv1 - 0.65, Y_PLATFORM_TOP - 0.01, Y_PLATFORM_TOP + 0.025, "tactile_yellow", 2.0)
+    b.box(u0, u1, pv0, pv1, Y_FOUND_PLAT1, Y_PLATFORM_TOP, "concrete", 6.0, skip_bottom=True)
+    # Cool precast concrete platform edge coping + weathered dark vertical trackside apron + crisp tactile yellow & white safety strip
+    b.box(u0, u1, pv1 - 0.56, pv1 + 0.08, Y_PLATFORM_TOP - 0.14, Y_PLATFORM_TOP + 0.025, "coping_concrete", 3.0)
+    b.box(u0, u1, pv1 - 0.06, pv1 + 0.06, Y_FOUND_PLAT1, Y_PLATFORM_TOP - 0.14, "coping_valais", 3.0, skip_bottom=True)
+    b.box(u0, u1, pv1 - 0.92, pv1 - 0.62, Y_PLATFORM_TOP - 0.005, Y_PLATFORM_TOP + 0.028, "tactile_yellow", 0.55)
+    b.box(u0, u1, pv1 - 1.04, pv1 - 0.94, Y_PLATFORM_TOP - 0.005, Y_PLATFORM_TOP + 0.024, "safety_white", 2.0)
 
-    # Canopy roof matched directly to gare_de_sion_tracks_platforms.jpg:
-    # dark charcoal corrugated metal sloping upward slightly outward toward Track 1!
+    # Crisp cantilevered SBB corrugated steel canopy sloping upward toward Track 1 (refs/gare_cff.jpg!)
+    # Eliminates bulky horizontal soffit wedge — clean sloped corrugated roof deck, sloped soffit liner, Z-purlins & gusseted I-rafters!
     cv0, cv1 = 7.9, 13.35
     cy0, cy1 = 11.78, 12.42  # matches swisstopo bid=2328 top ~12.45m!
-    # Main corrugated canopy deck (closed slab with soffit)
+    def _plat1_roof_y(v: float) -> float:
+        t = (v - cv0) / max(cv1 - cv0, 1e-4)
+        return cy0 + (cy1 - cy0) * t
+
+    # Main dark corrugated canopy deck (closed sloped slab)
     b.quad_prism(
         [(u0, cv0, cy0 + 0.14), (u1, cv0, cy0 + 0.14), (u1, cv1, cy1 + 0.14), (u0, cv1, cy1 + 0.14)],
         [(u0, cv0, cy0), (u1, cv0, cy0), (u1, cv1, cy1), (u0, cv1, cy1)],
         "canopy_metal", 3.2,
     )
-    # Underside pale soffit liner (matches crisp light underside in Sion photos)
-    b.box(u0 + 0.1, u1 - 0.1, cv0 + 0.15, cv1 - 0.25, cy0 - 0.04, cy0 + 0.02, "canopy_soffit", 4.0)
-    # Skylight glazing ribbon near station side
-    b.box(u0 + 4.0, u1 - 4.0, 9.55, 10.75, cy0 + 0.26, cy0 + 0.36, "canopy_glass", 3.5)
-    # Outer dark fascia gutter along Track 1 edge
-    b.box(u0 - 0.08, u1 + 0.08, cv1 - 0.12, cv1 + 0.14, cy1 - 0.16, cy1 + 0.20, "steel_dark", 2.5)
-    # Longitudinal steel spine purlin at column line (v=10.2)
+    # Flush sloped underside soffit liner (follows roof slope cleanly — zero flat wedge!)
+    b.quad_prism(
+        [(u0 + 0.10, cv0 + 0.12, _plat1_roof_y(cv0 + 0.12)), (u1 - 0.10, cv0 + 0.12, _plat1_roof_y(cv0 + 0.12)),
+         (u1 - 0.10, cv1 - 0.14, _plat1_roof_y(cv1 - 0.14)), (u0 + 0.10, cv1 - 0.14, _plat1_roof_y(cv1 - 0.14))],
+        [(u0 + 0.10, cv0 + 0.12, _plat1_roof_y(cv0 + 0.12) - 0.045), (u1 - 0.10, cv0 + 0.12, _plat1_roof_y(cv0 + 0.12) - 0.045),
+         (u1 - 0.10, cv1 - 0.14, _plat1_roof_y(cv1 - 0.14) - 0.045), (u0 + 0.10, cv1 - 0.14, _plat1_roof_y(cv1 - 0.14) - 0.045)],
+        "canopy_soffit", 4.0,
+    )
+    # Flush sloped skylight glazing ribbon integrated into canopy slope
+    sv0, sv1 = 9.40, 10.65
+    b.quad_prism(
+        [(u0 + 4.0, sv0, _plat1_roof_y(sv0) + 0.18), (u1 - 4.0, sv0, _plat1_roof_y(sv0) + 0.18),
+         (u1 - 4.0, sv1, _plat1_roof_y(sv1) + 0.18), (u0 + 4.0, sv1, _plat1_roof_y(sv1) + 0.18)],
+        [(u0 + 4.0, sv0, _plat1_roof_y(sv0) + 0.12), (u1 - 4.0, sv0, _plat1_roof_y(sv0) + 0.12),
+         (u1 - 4.0, sv1, _plat1_roof_y(sv1) + 0.12), (u0 + 4.0, sv1, _plat1_roof_y(sv1) + 0.12)],
+        "canopy_glass", 3.5,
+    )
+    # Crisp dark anthracite fascia gutter along Track 1 eave + longitudinal Z-purlins
+    b.box(u0 - 0.08, u1 + 0.08, cv1 - 0.08, cv1 + 0.14, cy1 - 0.12, cy1 + 0.18, "steel_dark", 2.5)
+    b.box(u0 - 0.08, u1 + 0.08, cv1 + 0.12, cv1 + 0.17, cy1 + 0.10, cy1 + 0.18, "steel_galv", 2.0)
+    # Longitudinal steel spine purlin at column line (v=10.2) + secondary purlins
     vc = 10.20
-    b.box(u0, u1, vc - 0.16, vc + 0.16, cy0 - 0.34, cy0 + 0.02, "steel_dark", 2.0)
+    yc_col = _plat1_roof_y(vc)
+    b.box(u0, u1, vc - 0.15, vc + 0.15, yc_col - 0.34, yc_col - 0.04, "steel_dark", 2.0)
+    for vp in (8.65, 11.85, 12.95):
+        yp = _plat1_roof_y(vp)
+        b.box(u0, u1, vp - 0.05, vp + 0.05, yp - 0.16, yp - 0.04, "steel_dark", 2.0)
 
-    # Repeating cantilevered steel H-beam columns & angled rafters every 13.2m
+    # Repeating cantilevered steel H-beam columns & tapered rafters every 13.2m
     col_us = np.linspace(u0 + 5.0, u1 - 5.0, 17)
     for cu in col_us:
         fcu = float(cu)
         # H-column grounded to Y_FOUND_PLAT1 (4.80m, -2.16m below Track 1!)
-        b.box(fcu - 0.13, fcu + 0.13, vc - 0.13, vc + 0.13, Y_FOUND_PLAT1, cy0 - 0.04, "steel_dark", 1.5)
+        b.box(fcu - 0.13, fcu + 0.13, vc - 0.13, vc + 0.13, Y_FOUND_PLAT1, yc_col - 0.04, "steel_dark", 1.5)
         b.box(fcu - 0.20, fcu + 0.20, vc - 0.20, vc + 0.20, Y_PLATFORM_TOP, Y_PLATFORM_TOP + 0.42, "plinth_dark", 1.0)
         # Tapered cantilevered steel I-beam rafter spanning canopy width
         b.quad_prism(
-            [(fcu - 0.09, cv0, cy0 - 0.14), (fcu + 0.09, cv0, cy0 - 0.14),
-             (fcu + 0.09, cv1, cy1 - 0.06), (fcu - 0.09, cv1, cy1 - 0.06)],
-            [(fcu - 0.09, cv0, cy0 - 0.34), (fcu + 0.09, cv0, cy0 - 0.34),
-             (fcu + 0.09, cv1, cy1 - 0.20), (fcu - 0.09, cv1, cy1 - 0.20)],
+            [(fcu - 0.09, cv0, cy0 - 0.05), (fcu + 0.09, cv0, cy0 - 0.05),
+             (fcu + 0.09, cv1, cy1 - 0.05), (fcu - 0.09, cv1, cy1 - 0.05)],
+            [(fcu - 0.09, cv0, cy0 - 0.32), (fcu + 0.09, cv0, cy0 - 0.32),
+             (fcu + 0.09, cv1, cy1 - 0.18), (fcu - 0.09, cv1, cy1 - 0.18)],
             "steel_dark", 1.5,
         )
     # Galvanized zinc rainwater downspouts every 4th column
     for cu in col_us[1::4]:
         fcu = float(cu)
-        b.box(fcu + 0.14, fcu + 0.24, vc - 0.05, vc + 0.05, Y_PLATFORM_TOP, cy0, "steel_galv", 1.0)
+        b.box(fcu + 0.14, fcu + 0.24, vc - 0.05, vc + 0.05, Y_PLATFORM_TOP, yc_col - 0.04, "steel_galv", 1.0)
 
-    # Warm linear overhead platform lights
+    # Warm linear overhead platform lights flush along sloped soffit
+    yl_light = _plat1_roof_y(11.56)
     for lu in np.linspace(u0 + 12.0, u1 - 12.0, 14):
-        b.box(float(lu) - 1.8, float(lu) + 1.8, 11.45, 11.68, cy0 - 0.08, cy0 + 0.02, "lamp_glow", 1.0)
+        b.box(float(lu) - 1.8, float(lu) + 1.8, 11.45, 11.68, yl_light - 0.10, yl_light - 0.04, "lamp_glow", 1.0)
 
-    # Hanging iconic SBB CFF FFS clocks, SION blue signboards, and yellow "1" track markers
-    for cu in (-62.0, 11.25, 48.0):
-        b.box(cu - 0.04, cu + 0.04, 11.82, 11.90, 10.95, cy0 + 0.12, "steel_dark", 1.0)
-        b.sbb_clock(cu, 11.86, 10.65, radius=0.44, thickness=0.20, facing="EW", segs=22)
-    for su in (-88.0, -24.0, 28.0):
-        b.box(su - 0.04, su + 0.04, 12.20, 12.28, 10.98, cy1 - 0.10, "steel_dark", 1.0)
+    # Hanging iconic SBB CFF FFS Mondaine clocks (with twin vertical steel suspension rods — zero floating!)
+    y_clk_ceil = _plat1_roof_y(11.86)
+    for cu in (-62.0, -18.0, 11.25, 48.0, 66.0):
+        b.box(cu - 0.035, cu + 0.035, 11.82, 11.90, 11.02, y_clk_ceil, "steel_dark", 1.0)
+        b.box(cu - 0.12, cu + 0.12, 11.74, 11.98, y_clk_ceil - 0.08, y_clk_ceil, "steel_dark", 1.0)
+        b.sbb_clock(cu, 11.86, 10.65, radius=0.46, thickness=0.20, facing="EW", segs=24)
+
+    # Suspended SION blue station signboards with twin steel hanger rods
+    y_sign_ceil = _plat1_roof_y(12.24)
+    for su in (-88.0, -24.0, 28.0, 58.0):
+        for ru in (su - 0.85, su + 0.85):
+            b.box(ru - 0.03, ru + 0.03, 12.20, 12.28, 11.02, y_sign_ceil, "steel_dark", 1.0)
         b.sign_panel(su, 12.24, 10.68, width=2.2, height=0.66, depth=0.14, facing="S", mat_face="sign_sion_sm")
-    for tu in (-42.0, 11.25, 56.0):
-        b.sign_panel(tu, 12.40, 11.35, width=0.82, height=0.82, depth=0.10, facing="EW", mat_face="sign_t1")
+
+    # Crisp overhead Track "1" + Sector "M" plaques with twin hanger rods to canopy (refs/gare_cff.jpg!)
+    y_trk_ceil = _plat1_roof_y(12.40)
+    for tu in (-42.0, 11.25, 44.0, 68.0):
+        for rv in (12.16, 12.64):
+            b.box(tu - 0.03, tu + 0.03, rv - 0.03, rv + 0.03, 10.12, y_trk_ceil, "steel_dark", 1.0)
+        b.sign_panel(tu, 12.40, 11.38, width=0.84, height=0.84, depth=0.10, facing="EW", mat_face="sign_t1")
+        b.sign_panel(tu, 12.40, 10.42, width=0.64, height=0.64, depth=0.09, facing="EW", mat_face="sign_sector_m")
+
+    # Platform 1 west-end Swiss SBB blue safety notice & weathered steel/oak buffer stop (refs/gare_cff.jpg!)
+    b.box(u0 + 1.8, u0 + 1.92, 12.35, 12.47, Y_PLATFORM_TOP, Y_PLATFORM_TOP + 1.15, "steel_dark", 1.0)
+    b.sign_panel(u0 + 1.86, 12.41, Y_PLATFORM_TOP + 0.92, width=0.86, height=0.44, depth=0.08, facing="EW", mat_face="sign_no_cross")
+    # Weathered steel A-frame & heavy oak beam buffer stop (heurtoir) seated at west stub end (v=11.0..12.6)
+    bu0 = u0 + 4.2
+    b.box(bu0 - 0.14, bu0 + 0.14, 10.6, 12.4, Y_PLATFORM_TOP + 0.72, Y_PLATFORM_TOP + 1.08, "timber", 1.5)
+    for bv in (10.85, 12.15):
+        b.box(bu0 - 0.85, bu0 + 0.10, bv - 0.08, bv + 0.08, Y_PLATFORM_TOP, Y_PLATFORM_TOP + 0.14, "steel_weath", 1.0)
+        b.box(bu0 - 0.08, bu0 + 0.08, bv - 0.08, bv + 0.08, Y_PLATFORM_TOP, Y_PLATFORM_TOP + 0.98, "steel_weath", 1.0)
+        b.quad_prism(
+            [(bu0 - 0.85, bv - 0.06, Y_PLATFORM_TOP + 0.10), (bu0 - 0.65, bv - 0.06, Y_PLATFORM_TOP + 0.10),
+             (bu0 - 0.65, bv + 0.06, Y_PLATFORM_TOP + 0.10), (bu0 - 0.85, bv + 0.06, Y_PLATFORM_TOP + 0.10)],
+            [(bu0 - 0.10, bv - 0.06, Y_PLATFORM_TOP + 0.92), (bu0 + 0.06, bv - 0.06, Y_PLATFORM_TOP + 0.92),
+             (bu0 + 0.06, bv + 0.06, Y_PLATFORM_TOP + 0.92), (bu0 - 0.10, bv + 0.06, Y_PLATFORM_TOP + 0.92)],
+            "steel_weath", 1.0,
+        )
 
     # Classic slatted oak & steel platform benches near central station exit
     for bu in (-26.0, -8.0, 28.0, 44.0):
@@ -1430,20 +1581,29 @@ def build_platform_canopy_1(mats: dict[str, bpy.types.Material]) -> bpy.types.Ob
 def build_platform_canopy_island(mats: dict[str, bpy.types.Material]) -> bpy.types.Object:
     b = StationMeshBuilder("gare_cff_platform_canopy_island", mats)
     u0, u1 = -142.5, 116.1  # exact swisstopo bid=2327 span (258.6m)
-    # Island platform 2/3 deck strictly between Track 1 (v<=20) and Track 2 (v>=28)!
+    # Island platform 2/3 cool weathered Swiss railway concrete/asphalt deck strictly between Track 1 (v<=20) and Track 2 (v>=28)!
     pv0, pv1 = 21.0, 27.3
     vc = 0.5 * (pv0 + pv1)  # 24.15
-    b.box(u0, u1, pv0, pv1, Y_FOUND_ISLAND, Y_PLATFORM_TOP, "concrete", 4.5, skip_bottom=True)
-    # Coping edges & tactile warning strips on BOTH Track 1 (north) and Track 2 (south) sides
-    b.box(u0, u1, pv0 - 0.08, pv0 + 0.55, Y_PLATFORM_TOP - 0.18, Y_PLATFORM_TOP + 0.02, "stone_trim", 3.0)
-    b.box(u0, u1, pv0 + 0.65, pv0 + 0.85, Y_PLATFORM_TOP - 0.01, Y_PLATFORM_TOP + 0.025, "tactile_yellow", 2.0)
-    b.box(u0, u1, pv1 - 0.55, pv1 + 0.08, Y_PLATFORM_TOP - 0.18, Y_PLATFORM_TOP + 0.02, "stone_trim", 3.0)
-    b.box(u0, u1, pv1 - 0.85, pv1 - 0.65, Y_PLATFORM_TOP - 0.01, Y_PLATFORM_TOP + 0.025, "tactile_yellow", 2.0)
+    b.box(u0, u1, pv0, pv1, Y_FOUND_ISLAND, Y_PLATFORM_TOP, "concrete", 6.0, skip_bottom=True)
+    # Cool precast concrete coping edges + weathered dark trackside drop + ribbed tactile yellow & white safety lines on BOTH sides!
+    b.box(u0, u1, pv0 - 0.08, pv0 + 0.56, Y_PLATFORM_TOP - 0.14, Y_PLATFORM_TOP + 0.025, "coping_concrete", 3.0)
+    b.box(u0, u1, pv0 - 0.06, pv0 + 0.06, Y_FOUND_ISLAND, Y_PLATFORM_TOP - 0.14, "coping_valais", 3.0, skip_bottom=True)
+    b.box(u0, u1, pv0 + 0.62, pv0 + 0.92, Y_PLATFORM_TOP - 0.005, Y_PLATFORM_TOP + 0.028, "tactile_yellow", 0.55)
+    b.box(u0, u1, pv0 + 0.94, pv0 + 1.04, Y_PLATFORM_TOP - 0.005, Y_PLATFORM_TOP + 0.024, "safety_white", 2.0)
+
+    b.box(u0, u1, pv1 - 0.56, pv1 + 0.08, Y_PLATFORM_TOP - 0.14, Y_PLATFORM_TOP + 0.025, "coping_concrete", 3.0)
+    b.box(u0, u1, pv1 - 0.06, pv1 + 0.06, Y_FOUND_ISLAND, Y_PLATFORM_TOP - 0.14, "coping_valais", 3.0, skip_bottom=True)
+    b.box(u0, u1, pv1 - 0.92, pv1 - 0.62, Y_PLATFORM_TOP - 0.005, Y_PLATFORM_TOP + 0.028, "tactile_yellow", 0.55)
+    b.box(u0, u1, pv1 - 1.04, pv1 - 0.94, Y_PLATFORM_TOP - 0.005, Y_PLATFORM_TOP + 0.024, "safety_white", 2.0)
 
     # Iconic Swiss SBB butterfly V-wing canopy (v=[20.5, 27.9], low trough at spine y=11.72, outer eaves y=12.46!)
     cv0, cv1 = 20.5, 27.9
     y_spine = 11.72
     y_edge = 12.46  # matches swisstopo bid=2327 max 12.46m!
+    def _island_roof_y(v: float) -> float:
+        t = abs(v - vc) / max(0.5 * (cv1 - cv0), 1e-4)
+        return y_spine + (y_edge - y_spine) * t
+
     # North wing (slopes up from spine to Track 1 edge)
     b.quad_prism(
         [(u0, cv0, y_edge + 0.14), (u1, cv0, y_edge + 0.14), (u1, vc, y_spine + 0.14), (u0, vc, y_spine + 0.14)],
@@ -1456,13 +1616,33 @@ def build_platform_canopy_island(mats: dict[str, bpy.types.Material]) -> bpy.typ
         [(u0, vc, y_spine), (u1, vc, y_spine), (u1, cv1, y_edge), (u0, cv1, y_edge)],
         "canopy_metal", 3.2,
     )
+    # Flush sloped soffit liners on underside of both V-wings
+    b.quad_prism(
+        [(u0 + 0.10, cv0 + 0.14, _island_roof_y(cv0 + 0.14)), (u1 - 0.10, cv0 + 0.14, _island_roof_y(cv0 + 0.14)),
+         (u1 - 0.10, vc - 0.20, _island_roof_y(vc - 0.20)), (u0 + 0.10, vc - 0.20, _island_roof_y(vc - 0.20))],
+        [(u0 + 0.10, cv0 + 0.14, _island_roof_y(cv0 + 0.14) - 0.04), (u1 - 0.10, cv0 + 0.14, _island_roof_y(cv0 + 0.14) - 0.04),
+         (u1 - 0.10, vc - 0.20, _island_roof_y(vc - 0.20) - 0.04), (u0 + 0.10, vc - 0.20, _island_roof_y(vc - 0.20) - 0.04)],
+        "canopy_soffit", 4.0,
+    )
+    b.quad_prism(
+        [(u0 + 0.10, vc + 0.20, _island_roof_y(vc + 0.20)), (u1 - 0.10, vc + 0.20, _island_roof_y(vc + 0.20)),
+         (u1 - 0.10, cv1 - 0.14, _island_roof_y(cv1 - 0.14)), (u0 + 0.10, cv1 - 0.14, _island_roof_y(cv1 - 0.14))],
+        [(u0 + 0.10, vc + 0.20, _island_roof_y(vc + 0.20) - 0.04), (u1 - 0.10, vc + 0.20, _island_roof_y(vc + 0.20) - 0.04),
+         (u1 - 0.10, cv1 - 0.14, _island_roof_y(cv1 - 0.14) - 0.04), (u0 + 0.10, cv1 - 0.14, _island_roof_y(cv1 - 0.14) - 0.04)],
+        "canopy_soffit", 4.0,
+    )
     # Central skylight ribbon along spine
-    b.box(u0 + 6.0, u1 - 6.0, vc - 0.85, vc + 0.85, y_spine + 0.24, y_spine + 0.34, "canopy_glass", 3.5)
-    # Outer dark fascia trims on both eaves
-    b.box(u0 - 0.08, u1 + 0.08, cv0 - 0.14, cv0 + 0.12, y_edge - 0.14, y_edge + 0.20, "steel_dark", 2.5)
-    b.box(u0 - 0.08, u1 + 0.08, cv1 - 0.12, cv1 + 0.14, y_edge - 0.14, y_edge + 0.20, "steel_dark", 2.5)
-    # Central steel gutter spine beam
+    b.box(u0 + 6.0, u1 - 6.0, vc - 0.85, vc + 0.85, y_spine + 0.20, y_spine + 0.30, "canopy_glass", 3.5)
+    # Outer dark fascia trims + galvanized drip lip on both eaves
+    b.box(u0 - 0.08, u1 + 0.08, cv0 - 0.14, cv0 + 0.10, y_edge - 0.12, y_edge + 0.18, "steel_dark", 2.5)
+    b.box(u0 - 0.08, u1 + 0.08, cv0 - 0.17, cv0 - 0.12, y_edge + 0.10, y_edge + 0.18, "steel_galv", 2.0)
+    b.box(u0 - 0.08, u1 + 0.08, cv1 - 0.10, cv1 + 0.14, y_edge - 0.12, y_edge + 0.18, "steel_dark", 2.5)
+    b.box(u0 - 0.08, u1 + 0.08, cv1 + 0.12, cv1 + 0.17, y_edge + 0.10, y_edge + 0.18, "steel_galv", 2.0)
+    # Central steel gutter spine beam + longitudinal wing purlins
     b.box(u0, u1, vc - 0.22, vc + 0.22, y_spine - 0.36, y_spine + 0.04, "steel_dark", 2.0)
+    for vp in (cv0 + 1.15, cv1 - 1.15):
+        yp = _island_roof_y(vp)
+        b.box(u0, u1, vp - 0.05, vp + 0.05, yp - 0.16, yp - 0.04, "steel_dark", 2.0)
 
     # Repeating central H-columns & tapered butterfly Y-rafters every 13.5m
     col_us = np.linspace(u0 + 5.5, u1 - 5.5, 19)
@@ -1513,17 +1693,35 @@ def build_platform_canopy_island(mats: dict[str, bpy.types.Material]) -> bpy.typ
         b.box(float(lu) - 1.9, float(lu) + 1.9, vc - 1.45, vc - 1.22, y_spine + 0.05, y_spine + 0.15, "lamp_glow", 1.0)
         b.box(float(lu) - 1.9, float(lu) + 1.9, vc + 1.22, vc + 1.45, y_spine + 0.05, y_spine + 0.15, "lamp_glow", 1.0)
 
-    for cu in (-78.0, -24.0, 29.0, 82.0):
-        b.box(cu - 0.04, cu + 0.04, vc - 0.04, vc + 0.04, 10.95, y_spine + 0.12, "steel_dark", 1.0)
-        b.sbb_clock(cu, vc, 10.65, radius=0.44, thickness=0.20, facing="EW", segs=22)
+    for cu in (-78.0, -24.0, 11.25, 44.0, 74.0, 102.0):
+        b.box(cu - 0.035, cu + 0.035, vc - 0.04, vc + 0.04, 11.02, y_spine + 0.04, "steel_dark", 1.0)
+        b.box(cu - 0.12, cu + 0.12, vc - 0.12, vc + 0.12, y_spine - 0.08, y_spine + 0.04, "steel_dark", 1.0)
+        b.sbb_clock(cu, vc, 10.65, radius=0.46, thickness=0.20, facing="EW", segs=24)
 
-    for su in (-98.0, -48.0, 2.0, 56.0):
-        b.sign_panel(su, cv0 + 0.15, 11.40, width=2.2, height=0.64, depth=0.12, facing="N", mat_face="sign_sion_sm")
-        b.sign_panel(su, cv1 - 0.15, 11.40, width=2.2, height=0.64, depth=0.12, facing="S", mat_face="sign_sion_sm")
+    y_sn_n = _island_roof_y(cv0 + 0.22)
+    y_sn_s = _island_roof_y(cv1 - 0.22)
+    for su in (-98.0, -48.0, 2.0, 56.0, 92.0):
+        for ru in (su - 0.85, su + 0.85):
+            b.box(ru - 0.03, ru + 0.03, cv0 + 0.18, cv0 + 0.26, 11.68, y_sn_n, "steel_dark", 1.0)
+            b.box(ru - 0.03, ru + 0.03, cv1 - 0.26, cv1 - 0.18, 11.68, y_sn_s, "steel_dark", 1.0)
+        b.sign_panel(su, cv0 + 0.22, 11.40, width=2.2, height=0.64, depth=0.12, facing="N", mat_face="sign_sion_sm")
+        b.sign_panel(su, cv1 - 0.22, 11.40, width=2.2, height=0.64, depth=0.12, facing="S", mat_face="sign_sion_sm")
 
-    for tu in (-54.0, 11.25, 68.0):
-        b.sign_panel(tu, cv0 + 0.35, 11.42, width=0.80, height=0.80, depth=0.10, facing="EW", mat_face="sign_t2")
-        b.sign_panel(tu, cv1 - 0.35, 11.42, width=0.80, height=0.80, depth=0.10, facing="EW", mat_face="sign_t3")
+    # Crisp overhead Track "2"/"M1" & Track "3"/"M" signs with twin hanger rods to V-wing canopy (refs/gare_cff.jpg!)
+    y_t2_ceil = _island_roof_y(cv0 + 0.35)
+    y_t3_ceil = _island_roof_y(cv1 - 0.35)
+    for tu in (-54.0, 11.25, 48.0, 76.0, 100.0):
+        for rv in (cv0 + 0.14, cv0 + 0.56):
+            b.box(tu - 0.03, tu + 0.03, rv - 0.03, rv + 0.03, 10.22, y_t2_ceil, "steel_dark", 1.0)
+        b.sign_panel(tu, cv0 + 0.35, 11.42, width=0.82, height=0.82, depth=0.10, facing="EW", mat_face="sign_t2")
+        b.sign_panel(tu, cv0 + 0.35, 10.50, width=0.62, height=0.62, depth=0.09, facing="EW", mat_face="sign_sector_m1")
+        for rv in (cv1 - 0.56, cv1 - 0.14):
+            b.box(tu - 0.03, tu + 0.03, rv - 0.03, rv + 0.03, 10.22, y_t3_ceil, "steel_dark", 1.0)
+        b.sign_panel(tu, cv1 - 0.35, 11.42, width=0.82, height=0.82, depth=0.10, facing="EW", mat_face="sign_t3")
+        b.sign_panel(tu, cv1 - 0.35, 10.50, width=0.62, height=0.62, depth=0.09, facing="EW", mat_face="sign_sector_m")
+    # Island platform west-end Swiss SBB blue safety notice (refs/gare_cff.jpg!)
+    b.box(u0 + 2.0, u0 + 2.12, vc - 0.06, vc + 0.06, Y_PLATFORM_TOP, Y_PLATFORM_TOP + 1.15, "steel_dark", 1.0)
+    b.sign_panel(u0 + 2.06, vc, Y_PLATFORM_TOP + 0.92, width=0.86, height=0.44, depth=0.08, facing="EW", mat_face="sign_no_cross")
 
     # Departure display boxes & slatted oak waiting benches
     for bu in (-64.0, -34.0, -8.0, 38.0, 62.0):

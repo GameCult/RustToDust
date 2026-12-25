@@ -1,0 +1,65 @@
+{
+  "version": 1,
+  "landmark": "Avenue de France Hero Landmarks (C&A Rotunda bid=1857 + Salmon Block bid=1927 + Pastel Mural Block bid=1828)",
+  "kit": "landmarks/av_de_france_heroes",
+  "coordinate_space": "sion_gltf_yup_meters",
+  "reference": "swisstopo swissBUILDINGS3D 3.0 (bid=1857, bid=1927, bid=1828) + dsm_05m + refs/av_de_france.jpg + closeups",
+  "replaces_cga_bids": [
+    1857,
+    1927,
+    1828
+  ],
+  "replaces_notes": "Suppress swisstopo bid=1857 (C&A rotunda), bid=1927 (peach-salmon restaurant block with plain west gable & barrel dormers), and bid=1828 (lavender-grey apartment block with iconic pastel geometric mural & semicircular teal balconies).",
+  "total_bytes": 1234172,
+  "total_tris": 10996,
+  "placements": [
+    {
+      "kit": "landmarks/av_de_france_heroes",
+      "asset": "av_de_france_ca_rotunda",
+      "glb": "av_de_france_ca_rotunda.glb",
+      "x": -445.17,
+      "y": 6.75,
+      "z": 384.89,
+      "yOffset": 0.0,
+      "yaw_deg": 0.0,
+      "yawDeg": 0.0,
+      "scale": 1.0,
+      "alignToSlope": false,
+      "cullDistM": 2000.0,
+      "shadow": true,
+      "note": "LiDAR-fitted C&A 3-story curved architectural glass rotunda, cream-limestone ashlar wing, red-bordered white oval C&A signage, trimmed copper-louvered penthouse drum & west commercial gallery (replaces bid=1857)"
+    },
+    {
+      "kit": "landmarks/av_de_france_heroes",
+      "asset": "av_de_france_left_hero",
+      "glb": "av_de_france_left_hero.glb",
+      "x": -470.5,
+      "y": 6.0,
+      "z": 417.5,
+      "yOffset": 0.0,
+      "yaw_deg": 0.0,
+      "yawDeg": 0.0,
+      "scale": 1.0,
+      "alignToSlope": false,
+      "cullDistM": 2000.0,
+      "shadow": true,
+      "note": "Peach-salmon restaurant block with dark horizontal-striped stone ground floor, 4 upper floors with dark rectangular balconies, plain blind peach-cream west gable (ZERO mural), and rounded barrel-vaulted rooftop dormers (replaces bid=1927)"
+    },
+    {
+      "kit": "landmarks/av_de_france_heroes",
+      "asset": "av_de_france_mural_1828",
+      "glb": "av_de_france_mural_1828.glb",
+      "x": -536.5,
+      "y": 4.3,
+      "z": 403.0,
+      "yOffset": 0.0,
+      "yaw_deg": 0.0,
+      "yawDeg": 0.0,
+      "scale": 1.0,
+      "alignToSlope": false,
+      "cullDistM": 2000.0,
+      "shadow": true,
+      "note": "Lavender-grey stucco apartment block behind the red-shuttered Valais villas with 4 stacked curved semicircular teal-railed balconies and the iconic Sion pastel geometric mural exclusively on the blind East gable wall (replaces bid=1828)"
+    }
+  ]
+}

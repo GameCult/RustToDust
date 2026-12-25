@@ -34,15 +34,22 @@ import json
 import math
 import pathlib
 import random
+import site
 import struct
 import sys
+import tempfile
 import zlib
 from collections import Counter
 from typing import Sequence
 
+_user_site = site.getusersitepackages()
+if _user_site and _user_site not in sys.path:
+    sys.path.append(_user_site)
+
 import bmesh
 import bpy
 from mathutils import Euler, Matrix, Vector
+from PIL import Image, ImageDraw, ImageFont
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[4]
 SION_DIR = REPO_ROOT / "assets" / "maps" / "sion"
@@ -61,11 +68,13 @@ SEMANTIC_MATERIALS: dict[str, tuple[tuple[float, float, float, float], float, fl
     "plinth_stone":        ((0.20, 0.19, 0.175, 1.0),         0.02,     0.90,      0.0),
     "concrete_slab":       ((0.36, 0.35, 0.33, 1.0),          0.03,     0.86,      0.0),
     "metal_dark":          ((0.055, 0.058, 0.064, 1.0),       0.76,     0.42,      0.0),
-    "metal_galv":          ((0.50, 0.53, 0.56, 1.0),          0.84,     0.32,      0.0),
-    "reflective_white":    ((0.90, 0.90, 0.87, 1.0),          0.12,     0.26,      0.0),
+    "metal_galv":          ((0.36, 0.39, 0.42, 1.0),          0.55,     0.52,      0.0),
+    "reflective_white":    ((0.84, 0.84, 0.81, 1.0),          0.08,     0.38,      0.0),
     "frame_light":         ((0.83, 0.81, 0.77, 1.0),          0.00,     0.52,      0.0),
-    "window_glass":        ((0.24, 0.34, 0.40, 0.34),         0.08,     0.09,      0.0),
+    "window_glass":        ((0.06, 0.09, 0.12, 0.07),         0.08,     0.06,      0.0),
     "display_dark":        ((0.025, 0.032, 0.042, 1.0),       0.20,     0.18,      0.0),
+    "contact_ao_shadow":   ((0.022, 0.023, 0.026, 1.0),       0.00,     0.96,      0.0),
+    "oak_bench":           ((0.46, 0.30, 0.16, 1.0),          0.00,     0.68,      0.0),
     "soil_dark":           ((0.09, 0.068, 0.048, 1.0),        0.00,     0.95,      0.0),
     "transit_yellow":      ((0.90, 0.62, 0.03, 1.0),          0.08,     0.34,      0.0),
     "swiss_blue":          ((0.028, 0.115, 0.42, 1.0),        0.08,     0.34,      0.0),
@@ -92,14 +101,287 @@ PROP_NAMES = [
     "france_directional_sign_blue",
     "france_transit_map_vitrine",
     "france_boulevard_planter_bollard",
+    "france_ca_commercial_signage",
+    "france_bus_shelter",
 ]
+
+
+def _load_pil_font(size: int, bold: bool = True, serif: bool = False):
+    candidates = []
+    if serif:
+        candidates += [
+            r"C:\Windows\Fonts\georgiab.ttf" if bold else r"C:\Windows\Fonts\georgia.ttf",
+            r"C:\Windows\Fonts\timesbd.ttf" if bold else r"C:\Windows\Fonts\times.ttf",
+        ]
+    candidates += [
+        r"C:\Windows\Fonts\arialbd.ttf" if bold else r"C:\Windows\Fonts\arial.ttf",
+        r"C:\Windows\Fonts\segoeuib.ttf" if bold else r"C:\Windows\Fonts\segoeui.ttf",
+        r"C:\Windows\Fonts\calibrib.ttf",
+    ]
+    for fp in candidates:
+        if pathlib.Path(fp).exists():
+            try:
+                return ImageFont.truetype(fp, size)
+            except OSError:
+                pass
+    return ImageFont.load_default()
+
+
+def generate_zone2_textures(tmp_dir: pathlib.Path) -> dict[str, pathlib.Path]:
+    """Generate crisp, high-resolution, legible Swiss signage & Sion transit map JPEGs."""
+    tmp_dir.mkdir(parents=True, exist_ok=True)
+    out: dict[str, pathlib.Path] = {}
+
+    # 1) High-res Sion Bus Sedunois / City Transit Map (1024x768)
+    W, H = 1024, 768
+    im = Image.new("RGB", (W, H), (244, 241, 232))
+    d = ImageDraw.Draw(im)
+
+    # Top civic header bar
+    d.rectangle([0, 0, W, 108], fill=(26, 30, 36))
+    d.rectangle([0, 108, W, 114], fill=(196, 22, 36))
+    # Valais heraldic badge (white/red split with subtle stars)
+    d.rounded_rectangle([24, 20, 88, 88], radius=8, fill=(246, 244, 240), outline=(210, 206, 198), width=2)
+    d.rectangle([56, 22, 86, 86], fill=(200, 20, 36))
+    for sy in (34, 54, 74):
+        d.ellipse([36, sy - 4, 44, sy + 4], fill=(200, 20, 36))
+        d.ellipse([66, sy - 4, 74, sy + 4], fill=(246, 244, 240))
+    d.text((108, 18), "VILLE DE SION", font=_load_pil_font(38, True), fill=(248, 246, 242))
+    d.text((110, 64), "PLAN DE VILLE & TRANSPORTS  ·  AVENUE DE FRANCE", font=_load_pil_font(19, False), fill=(198, 204, 212))
+    # Bus Sedunois yellow-gold pill badge on right
+    d.rounded_rectangle([748, 24, 996, 84], radius=10, fill=(228, 172, 24))
+    d.text((772, 38), "BUS SÉDUNOIS", font=_load_pil_font(28, True), fill=(22, 24, 28))
+
+    # Map viewport frame (left 708px)
+    mx0, my0, mx1, my1 = 22, 128, 720, 742
+    d.rectangle([mx0, my0, mx1, my1], fill=(241, 237, 226), outline=(140, 136, 126), width=3)
+
+    # Hills & green zones (Tourbillon / Valere / Parc de la Planta)
+    d.polygon([(460, 132), (716, 132), (716, 330), (540, 290), (480, 210)], fill=(206, 218, 188))
+    d.polygon([(520, 150), (695, 150), (695, 255), (575, 235)], fill=(190, 206, 168))
+    d.polygon([(250, 235), (360, 225), (370, 295), (258, 305)], fill=(210, 222, 194))
+    d.polygon([(50, 140), (210, 140), (190, 230), (40, 215)], fill=(214, 224, 198))
+
+    # Subtle urban city block parcels
+    blocks = [
+        (48, 260, 165, 325), (185, 255, 245, 325), (385, 245, 475, 325),
+        (50, 355, 165, 435), (185, 355, 295, 435), (315, 355, 440, 435), (460, 345, 580, 425),
+        (600, 355, 700, 430), (55, 465, 175, 540), (200, 465, 325, 540),
+        (350, 465, 465, 540), (490, 455, 610, 535), (625, 455, 705, 530),
+        (60, 565, 210, 620), (235, 565, 385, 620), (420, 565, 565, 615),
+    ]
+    for bx0, by0, bx1, by1 in blocks:
+        d.rectangle([bx0, by0, bx1, by1], fill=(226, 220, 206), outline=(206, 198, 184), width=1)
+
+    # Rhone river channel curving across lower map
+    rhone_pts = [(24, 650), (160, 635), (340, 655), (520, 628), (718, 592)]
+    d.line(rhone_pts, fill=(72, 138, 198), width=34)
+    d.line(rhone_pts, fill=(104, 164, 216), width=20)
+    d.text((495, 620), "LE RHÔNE", font=_load_pil_font(16, True), fill=(242, 248, 255))
+
+    # Secondary street grid (white with grey casing)
+    streets = [
+        [(24, 340), (718, 340)],
+        [(24, 450), (718, 445)],
+        [(24, 552), (718, 546)],
+        [(176, 130), (176, 738)],
+        [(306, 130), (306, 738)],
+        [(450, 130), (450, 738)],
+        [(592, 230), (592, 738)],
+    ]
+    for pts in streets:
+        d.line(pts, fill=(186, 180, 168), width=10)
+        d.line(pts, fill=(252, 250, 246), width=6)
+
+    # CFF Railway corridor (dashed black/white)
+    d.line([(24, 504), (718, 496)], fill=(64, 68, 74), width=5)
+    for rx in range(36, 710, 24):
+        d.line([(rx, 504 - int((rx - 24) * 8 / 694)), (rx + 12, 504 - int((rx - 12) * 8 / 694))], fill=(245, 245, 242), width=3)
+
+    # Bus Sedunois color-coded lines!
+    # BS1 (Red): Sion-Ouest -> Av. de France -> Planta -> Gare CFF -> Est
+    bs1 = [(36, 450), (176, 450), (306, 450), (306, 340), (450, 340), (450, 445), (592, 445), (706, 445)]
+    d.line(bs1, fill=(214, 36, 44), width=9)
+    # BS2 (Blue): Vissigen -> Av. de France -> Hopital / Valere -> Tourbillon
+    bs2 = [(36, 340), (176, 340), (176, 450), (306, 450), (450, 340), (560, 270), (650, 215)]
+    d.line(bs2, fill=(18, 92, 198), width=7)
+    # BS3 (Green): Gare CFF -> Place du Midi -> Vieille Ville -> Bramois
+    bs3 = [(306, 552), (306, 450), (450, 445), (450, 260), (592, 260), (706, 340)]
+    d.line(bs3, fill=(28, 138, 76), width=6)
+    # BS4 (Amber): Ronquoz -> Pont du Rhone -> Av. de France -> Stade
+    bs4 = [(176, 720), (176, 552), (176, 450), (306, 340), (306, 175)]
+    d.line(bs4, fill=(218, 128, 18), width=6)
+
+    # Crisp transit stop markers + labels
+    stops = [
+        (176, 450, "Av. de France", (18, 22, 28), True),
+        (306, 340, "Pl. de la Planta", (28, 32, 38), False),
+        (306, 500, "Gare CFF", (28, 32, 38), False),
+        (450, 340, "Grand-Pont", (28, 32, 38), False),
+        (560, 270, "Valère", (28, 32, 38), False),
+        (648, 214, "Tourbillon", (28, 32, 38), False),
+        (592, 445, "Pl. du Midi", (28, 32, 38), False),
+        (176, 552, "Ronquoz", (28, 32, 38), False),
+    ]
+    f_stop = _load_pil_font(17, True)
+    for sx, sy, label, col, is_here in stops:
+        r_dot = 11 if is_here else 7
+        d.ellipse([sx - r_dot - 2, sy - r_dot - 2, sx + r_dot + 2, sy + r_dot + 2], fill=(255, 255, 255), outline=(28, 32, 38), width=2)
+        d.ellipse([sx - r_dot + 2, sy - r_dot + 2, sx + r_dot - 2, sy + r_dot - 2], fill=(214, 36, 44) if is_here else (28, 32, 38))
+        lx = sx - 112 if label == "Tourbillon" else sx + 14
+        ly = sy - 24 if not is_here else sy - 38
+        # Cream halo behind label for crisp contrast
+        d.rounded_rectangle([lx - 4, ly - 2, lx + len(label) * 9 + 14, ly + 22], radius=4, fill=(250, 248, 242), outline=(180, 176, 168), width=1)
+        d.text((lx + 2, ly), label, font=f_stop, fill=col)
+
+    # Prominent "VOUS ETES ICI" callout pin at Av. de France (176, 450)
+    d.ellipse([156, 430, 196, 470], outline=(214, 36, 44), width=4)
+    d.rounded_rectangle([46, 382, 224, 412], radius=6, fill=(214, 36, 44))
+    d.text((58, 387), "VOUS ÊTES ICI", font=_load_pil_font(18, True), fill=(255, 255, 255))
+
+    # Compass rose + scale bar inside map bottom-left
+    d.rounded_rectangle([36, 682, 210, 728], radius=6, fill=(250, 248, 242), outline=(140, 136, 128), width=2)
+    d.line([(54, 710), (154, 710)], fill=(28, 32, 38), width=4)
+    d.line([(54, 704), (54, 716)], fill=(28, 32, 38), width=2)
+    d.line([(154, 704), (154, 716)], fill=(28, 32, 38), width=2)
+    d.text((54, 688), "0          200 m", font=_load_pil_font(15, True), fill=(36, 40, 46))
+    d.text((178, 692), "N", font=_load_pil_font(22, True), fill=(200, 24, 36))
+
+    # Right-side Legend & Timetable column (736..1002)
+    rx0, ry0, rx1, ry1 = 736, 128, 1002, 742
+    d.rectangle([rx0, ry0, rx1, ry1], fill=(252, 251, 248), outline=(140, 136, 126), width=3)
+    d.rectangle([rx0, ry0, rx1, ry0 + 44], fill=(34, 40, 48))
+    d.text((rx0 + 16, ry0 + 11), "LIGNES & CADENCES", font=_load_pil_font(20, True), fill=(248, 246, 242))
+
+    lines_info = [
+        ("BS1", (214, 36, 44), "Sion-Ouest – Gare CFF", "Toutes les 10 min"),
+        ("BS2", (18, 92, 198), "Vissigen – Valère", "Toutes les 15 min"),
+        ("BS3", (28, 138, 76), "Gare – Vieille Ville", "Toutes les 15 min"),
+        ("BS4", (218, 128, 18), "Ronquoz – Stade", "Toutes les 20 min"),
+        ("CP",  (228, 172, 24), "CarPostal Martigny", "Toutes les 30 min"),
+    ]
+    cy = ry0 + 62
+    for code, col, route, freq in lines_info:
+        d.rounded_rectangle([rx0 + 16, cy, rx0 + 74, cy + 34], radius=6, fill=col)
+        tcol = (22, 24, 28) if code == "CP" else (255, 255, 255)
+        d.text((rx0 + 25, cy + 6), code, font=_load_pil_font(20, True), fill=tcol)
+        d.text((rx0 + 84, cy + 1), route, font=_load_pil_font(15, True), fill=(26, 30, 36))
+        d.text((rx0 + 84, cy + 20), freq, font=_load_pil_font(13, False), fill=(96, 100, 108))
+        cy += 58
+        d.line([(rx0 + 16, cy - 10), (rx1 - 16, cy - 10)], fill=(224, 222, 216), width=1)
+
+    # Departure timetable block
+    cy += 8
+    d.rectangle([rx0 + 16, cy, rx1 - 16, cy + 32], fill=(232, 230, 224))
+    d.text((rx0 + 24, cy + 6), "HORAIRES · AV. DE FRANCE", font=_load_pil_font(15, True), fill=(26, 30, 36))
+    cy += 42
+    for day, hrs in [
+        ("Lun – Ven", "05:45 – 23:15"),
+        ("Samedi",    "06:15 – 23:30"),
+        ("Dimanche",  "07:30 – 22:30"),
+    ]:
+        d.text((rx0 + 20, cy), day, font=_load_pil_font(16, True), fill=(36, 40, 46))
+        d.text((rx0 + 130, cy), hrs, font=_load_pil_font(16, False), fill=(62, 66, 72))
+        cy += 32
+
+    # Civic info footer
+    d.rectangle([rx0 + 16, ry1 - 68, rx1 - 16, ry1 - 16], fill=(242, 240, 234), outline=(196, 192, 184), width=1)
+    d.text((rx0 + 26, ry1 - 58), "Info Mobilité · 027 324 11 11", font=_load_pil_font(14, True), fill=(40, 44, 50))
+    d.text((rx0 + 26, ry1 - 36), "www.sion.ch  ·  cff.ch", font=_load_pil_font(14, False), fill=(18, 92, 198))
+
+    p_map = tmp_dir / "sion_transit_map.jpg"
+    im.save(p_map, format="JPEG", quality=92, optimize=True)
+    out["tex_sion_transit_map"] = p_map
+
+    # 2) Swiss Blue Hauptstrasse Directional Sign: Lausanne / Martigny (512x256)
+    im_lm = Image.new("RGB", (512, 256), (14, 78, 162))
+    dlm = ImageDraw.Draw(im_lm)
+    dlm.rounded_rectangle([10, 10, 502, 246], radius=14, outline=(246, 246, 242), width=10)
+    dlm.text((38, 34), "Lausanne", font=_load_pil_font(62, True), fill=(248, 248, 244))
+    dlm.line([(36, 124), (368, 124)], fill=(190, 214, 242), width=3)
+    dlm.text((38, 140), "Martigny", font=_load_pil_font(62, True), fill=(248, 248, 244))
+    # White directional arrow chevron on upper right
+    dlm.rectangle([388, 66, 434, 86], fill=(248, 248, 244))
+    dlm.polygon([(426, 44), (478, 76), (426, 108)], fill=(248, 248, 244))
+    # Authentic Swiss red Hauptstrasse route 9 badge on lower right
+    dlm.rounded_rectangle([394, 150, 474, 212], radius=8, fill=(204, 24, 30), outline=(248, 248, 244), width=4)
+    dlm.text((420, 157), "9", font=_load_pil_font(42, True), fill=(248, 248, 244))
+    p_lm = tmp_dir / "lausanne_martigny.jpg"
+    im_lm.save(p_lm, format="JPEG", quality=92, optimize=True)
+    out["tex_lausanne_martigny"] = p_lm
+
+    # 3) Swiss White Directional Sign: + Clinique de Valere (512x128)
+    im_cv = Image.new("RGB", (512, 128), (244, 243, 238))
+    dcv = ImageDraw.Draw(im_cv)
+    dcv.rectangle([5, 5, 507, 123], outline=(38, 42, 48), width=6)
+    # Blue Swiss hospital square badge with white cross
+    dcv.rounded_rectangle([24, 24, 96, 104], radius=6, fill=(14, 78, 162))
+    dcv.rectangle([52, 36, 68, 92], fill=(248, 248, 246))
+    dcv.rectangle([36, 56, 84, 72], fill=(248, 248, 246))
+    dcv.text((112, 40), "Clinique de Valère", font=_load_pil_font(38, True), fill=(24, 26, 30))
+    # Subtle right arrow tip
+    dcv.polygon([(466, 40), (492, 64), (466, 88)], fill=(38, 42, 48))
+    p_cv = tmp_dir / "clinique_valere.jpg"
+    im_cv.save(p_cv, format="JPEG", quality=92, optimize=True)
+    out["tex_clinique_valere"] = p_cv
+
+    # 4) Restrained Iconic C&A Oval Commercial Emblem (512x384)
+    im_ca = Image.new("RGB", (512, 384), (186, 26, 34))
+    dca = ImageDraw.Draw(im_ca)
+    dca.ellipse([18, 18, 494, 366], fill=(248, 247, 244), outline=(186, 26, 34), width=16)
+    dca.ellipse([36, 36, 476, 348], outline=(186, 26, 34), width=8)
+    # Classic navy-blue C&A lettering
+    dca.text((76, 104), "C", font=_load_pil_font(168, True, serif=True), fill=(16, 44, 96))
+    dca.text((198, 126), "&", font=_load_pil_font(132, True, serif=True), fill=(16, 44, 96))
+    dca.text((296, 104), "A", font=_load_pil_font(168, True, serif=True), fill=(16, 44, 96))
+    p_ca = tmp_dir / "ca_emblem.jpg"
+    im_ca.save(p_ca, format="JPEG", quality=92, optimize=True)
+    out["tex_ca_logo"] = p_ca
+
+    # 5) Swiss Blue Parking 'P' Sign (256x256)
+    im_p = Image.new("RGB", (256, 256), (14, 78, 162))
+    dp = ImageDraw.Draw(im_p)
+    dp.rounded_rectangle([12, 12, 244, 244], radius=16, outline=(248, 248, 244), width=10)
+    dp.text((66, 30), "P", font=_load_pil_font(174, True), fill=(248, 248, 244))
+    p_pk = tmp_dir / "swiss_parking_p.jpg"
+    im_p.save(p_pk, format="JPEG", quality=92, optimize=True)
+    out["tex_swiss_parking_p"] = p_pk
+
+    # 6) Bus Shelter Timetable & Route Poster (512x768)
+    im_bs = Image.new("RGB", (512, 768), (246, 244, 238))
+    dbs = ImageDraw.Draw(im_bs)
+    dbs.rectangle([0, 0, 512, 132], fill=(26, 30, 36))
+    dbs.rectangle([0, 132, 512, 142], fill=(228, 172, 24))
+    dbs.text((28, 22), "BUS SÉDUNOIS", font=_load_pil_font(42, True), fill=(228, 172, 24))
+    dbs.text((28, 76), "Arrêt : Avenue de France", font=_load_pil_font(26, False), fill=(246, 246, 242))
+    # Route pills
+    for idx, (code, col, dest, times) in enumerate([
+        ("BS1", (214, 36, 44), "Gare CFF → Châteauneuf", "05  15  25  35  45  55"),
+        ("BS2", (18, 92, 198), "Hôpital → Valère",       "08  23  38  53"),
+        ("BS3", (28, 138, 76), "Place du Midi → Bramois", "12  27  42  57"),
+        ("BS4", (218, 128, 18), "Ronquoz → Stade",        "00  20  40"),
+    ]):
+        yy = 166 + idx * 116
+        dbs.rounded_rectangle([24, yy, 488, yy + 98], radius=8, fill=(254, 253, 250), outline=(196, 192, 184), width=2)
+        dbs.rounded_rectangle([38, yy + 16, 114, yy + 62], radius=6, fill=col)
+        dbs.text((48, yy + 24), code, font=_load_pil_font(26, True), fill=(255, 255, 255))
+        dbs.text((130, yy + 14), dest, font=_load_pil_font(22, True), fill=(26, 30, 36))
+        dbs.text((130, yy + 52), f"Départs (min) :  {times}", font=_load_pil_font(18, False), fill=(80, 84, 92))
+    dbs.rectangle([24, 650, 488, 742], fill=(234, 232, 226), outline=(180, 176, 168), width=2)
+    dbs.text((40, 666), "Ville de Sion · Transports Publics", font=_load_pil_font(20, True), fill=(28, 32, 38))
+    dbs.text((40, 700), "Horaires temps réel : sion.ch / cff.ch", font=_load_pil_font(18, False), fill=(18, 92, 198))
+    p_bs = tmp_dir / "bus_timetable.jpg"
+    im_bs.save(p_bs, format="JPEG", quality=92, optimize=True)
+    out["tex_bus_timetable"] = p_bs
+
+    return out
 
 
 def g2b(p: Sequence[float]) -> Vector:
     return Vector((float(p[0]), -float(p[2]), float(p[1])))
 
 
-def ensure_materials() -> dict[str, bpy.types.Material]:
+def ensure_materials(tex_paths: dict[str, pathlib.Path] | None = None) -> dict[str, bpy.types.Material]:
     mats: dict[str, bpy.types.Material] = {}
     for name, (rgba, metallic, roughness, emit) in SEMANTIC_MATERIALS.items():
         mat = bpy.data.materials.get(name)
@@ -128,6 +410,32 @@ def ensure_materials() -> dict[str, bpy.types.Material]:
             bsdf.inputs["Emission Color"].default_value = rgba[:3] + (1.0,)
             bsdf.inputs["Emission Strength"].default_value = emit
         mats[name] = mat
+
+    if tex_paths:
+        for tname, tpath in tex_paths.items():
+            mat = bpy.data.materials.get(tname)
+            if mat is None:
+                mat = bpy.data.materials.new(name=tname)
+            mat.use_nodes = True
+            mat.use_backface_culling = True
+            nt = mat.node_tree
+            nt.nodes.clear()
+            out_n = nt.nodes.new("ShaderNodeOutputMaterial")
+            bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled")
+            tex_n = nt.nodes.new("ShaderNodeTexImage")
+            img = bpy.data.images.load(str(tpath), check_existing=True)
+            img.pack()
+            tex_n.image = img
+            nt.links.new(tex_n.outputs["Color"], bsdf.inputs["Base Color"])
+            bsdf.inputs["Metallic"].default_value = 0.04
+            bsdf.inputs["Roughness"].default_value = 0.36
+            if tname in ("tex_sion_transit_map", "tex_bus_timetable", "tex_ca_logo"):
+                if "Emission Color" in bsdf.inputs and "Emission Strength" in bsdf.inputs:
+                    nt.links.new(tex_n.outputs["Color"], bsdf.inputs["Emission Color"])
+                    bsdf.inputs["Emission Strength"].default_value = 0.14 if tname != "tex_ca_logo" else 0.18
+            nt.links.new(bsdf.outputs["BSDF"], out_n.inputs["Surface"])
+            mats[tname] = mat
+
     return mats
 
 
@@ -252,6 +560,144 @@ class PropBuilder:
         ]
         ab = ao if ao_bottom is None else ao_bottom
         self.add_closed_polyhedron(verts, faces, mat, [ao, ao, ao, ao, ao, ab])
+
+    def add_textured_panel_box(
+        self,
+        x0: float, y0: float, z0: float,
+        x1: float, y1: float, z1: float,
+        front_mat: str,
+        back_mat: str | None = None,
+        edge_mat: str = "metal_dark",
+        ao: float = 0.98,
+        xform: Matrix | None = None,
+    ):
+        """Closed 2-manifold graphic panel box with exact non-mirrored [0,1]x[0,1] UVs
+        on its +Z front face (and optional -Z back face) so embedded signage text reads
+        crisp and left-to-right from outside."""
+        if x1 <= x0 + 1e-6 or y1 <= y0 + 1e-6 or z1 <= z0 + 1e-6:
+            return
+        vg = [
+            Vector((x0, y0, z0)), Vector((x1, y0, z0)),
+            Vector((x1, y1, z0)), Vector((x0, y1, z0)),
+            Vector((x0, y0, z1)), Vector((x1, y0, z1)),
+            Vector((x1, y1, z1)), Vector((x0, y1, z1)),
+        ]
+        if xform is not None:
+            vg = [xform @ v for v in vg]
+        # Face 0: +Z front (4,5,6,7) -> viewer facing -Z sees +X as right, +Y as up -> UVs (0,0),(1,0),(1,1),(0,1)
+        # Face 1: -Z back  (1,0,3,2) -> viewer facing +Z sees -X as right, +Y as up -> UVs (0,0),(1,0),(1,1),(0,1)
+        faces_idx = [
+            (4, 5, 6, 7), (1, 0, 3, 2),
+            (5, 1, 2, 6), (0, 4, 7, 3),
+            (7, 6, 2, 3), (0, 1, 5, 4),
+        ]
+        face_mats = [
+            front_mat,
+            back_mat if back_mat is not None else edge_mat,
+            edge_mat, edge_mat, edge_mat, edge_mat,
+        ]
+        f_pts = [[vg[i] for i in f] for f in faces_idx]
+        flip = self._signed_volume(f_pts) < 0.0
+        bverts = [self.bm.verts.new(g2b(p)) for p in vg]
+        panel_uvs = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]
+        for fi, idxs in enumerate(faces_idx):
+            mname = face_mats[fi]
+            if flip:
+                idxs = tuple(reversed(idxs))
+            pts = [vg[i] for i in idxs]
+            face = self.bm.faces.new([bverts[i] for i in idxs])
+            if fi == 0 or (fi == 1 and back_mat is not None):
+                face.material_index = self.mat_idx(mname)
+                uvs_here = list(reversed(panel_uvs)) if flip else panel_uvs
+                for loop, uv in zip(face.loops, uvs_here):
+                    loop[self.uv_layer].uv = uv
+                    loop[self.col_layer] = (1.0, 1.0, max(0.0, min(1.0, ao)), 1.0)
+            else:
+                self._apply_metric_uv(face, pts, 0.90, mname)
+            face.smooth = False
+
+    def add_textured_oval_medallion(
+        self,
+        cx: float, cy: float, cz: float,
+        rx: float, ry: float, half_dz: float,
+        front_mat: str,
+        back_mat: str | None = None,
+        edge_mat: str = "swiss_red",
+        segs: int = 24,
+        ao: float = 0.98,
+    ):
+        """Closed 2-manifold extruded elliptical medallion with exact non-mirrored [0,1]x[0,1]
+        planar UVs on +Z front and optional -Z back faces (zero square corners!)."""
+        vg: list[Vector] = []
+        # Front ring (0..segs-1) at z = cz + half_dz, Back ring (segs..2*segs-1) at z = cz - half_dz
+        for i in range(segs):
+            a = 2.0 * math.pi * i / segs
+            vg.append(Vector((cx + rx * math.cos(a), cy + ry * math.sin(a), cz + half_dz)))
+        for i in range(segs):
+            a = 2.0 * math.pi * i / segs
+            vg.append(Vector((cx + rx * math.cos(a), cy + ry * math.sin(a), cz - half_dz)))
+        bverts = [self.bm.verts.new(g2b(p)) for p in vg]
+
+        # Front (+Z) n-gon face: CCW around +Z
+        f_front = self.bm.faces.new([bverts[i] for i in range(segs)])
+        f_front.material_index = self.mat_idx(front_mat)
+        for i, loop in enumerate(f_front.loops):
+            a = 2.0 * math.pi * i / segs
+            loop[self.uv_layer].uv = (0.5 + 0.5 * math.cos(a), 0.5 + 0.5 * math.sin(a))
+            loop[self.col_layer] = (1.0, 1.0, ao, 1.0)
+        f_front.smooth = False
+
+        # Back (-Z) n-gon face: reversed order so normal points -Z, viewer facing +Z sees -X as right
+        b_idxs = [segs + ((segs - i) % segs) for i in range(segs)]
+        f_back = self.bm.faces.new([bverts[idx] for idx in b_idxs])
+        f_back.material_index = self.mat_idx(back_mat if back_mat is not None else edge_mat)
+        for idx, loop in zip(b_idxs, f_back.loops):
+            i = idx - segs
+            a = 2.0 * math.pi * i / segs
+            # Viewer looking at -Z face has +u toward -X
+            loop[self.uv_layer].uv = (0.5 - 0.5 * math.cos(a), 0.5 + 0.5 * math.sin(a))
+            loop[self.col_layer] = (1.0, 1.0, ao, 1.0)
+        f_back.smooth = False
+
+        # Rim quads around perimeter
+        for i in range(segs):
+            j = (i + 1) % segs
+            q_idxs = (i, segs + i, segs + j, j)
+            pts = [vg[k] for k in q_idxs]
+            f_rim = self.bm.faces.new([bverts[k] for k in q_idxs])
+            self._apply_metric_uv(f_rim, pts, 0.90, edge_mat)
+            f_rim.smooth = True
+
+    def add_contact_ao_collar(
+        self,
+        cx: float,
+        cz: float,
+        r_inner: float,
+        r_outer: float,
+        y_top: float = 0.014,
+        y_bot: float = -0.16,
+        segs: int = 16,
+    ):
+        """Low-profile dark contact-AO grounding skirt around cylindrical posts/bollards."""
+        prof = [
+            (r_outer, y_bot),
+            (r_outer, 0.004),
+            (r_inner, y_top),
+            (max(0.01, r_inner * 0.45), y_top),
+        ]
+        self.add_lathe(prof, segs, "contact_ao_shadow", ao=0.22, smooth=True, cx=cx, cz=cz)
+
+    def add_contact_ao_rect(
+        self,
+        cx: float,
+        cz: float,
+        hx: float,
+        hz: float,
+        y_top: float = 0.015,
+        y_bot: float = -0.18,
+    ):
+        """Low-profile dark contact-AO grounding plinth skirt under rectangular bases/planters."""
+        self.add_chamfer_box(cx, y_bot, cz, hx, y_top - y_bot, hz, 0.012, "contact_ao_shadow", ao=0.22)
 
     def add_chamfer_box(
         self,
@@ -896,7 +1342,8 @@ def build_traffic_signal_cantilever(mats: dict[str, bpy.types.Material]):
     pedestrian 2-aspect signal box & yellow call button."""
     pb = PropBuilder("france_traffic_signal_cantilever", mats)
 
-    # Concrete footing collar + galvanized bolted base flange
+    # Dark contact-AO grounding skirt + concrete footing collar + galvanized bolted base flange
+    pb.add_contact_ao_rect(0.0, 0.0, 0.40, 0.40, y_top=0.016, y_bot=-0.18)
     pb.add_chamfer_box(0.0, -0.14, 0.0, 0.30, 0.20, 0.30, 0.04, "plinth_stone", ao=0.86)
     pb.add_chamfer_box(0.0, 0.06, 0.0, 0.22, 0.045, 0.22, 0.02, "metal_galv", ao=0.92)
     for bx in (-0.15, 0.15):
@@ -989,12 +1436,14 @@ def build_traffic_signal_cantilever(mats: dict[str, bpy.types.Material]):
 
 def build_directional_sign_blue(mats: dict[str, bpy.types.Material]):
     """Swiss blue Hauptstrasse directional road sign ('Lausanne / Martigny') with
-    crisp white reflective border, relief typography bars, red route badge & chevron arrow,
-    plus accompanying yellow-black hazard curb bollard topped with white round disc sign."""
+    crisp high-res embedded JPEG typography, white reflective border, red route-9 badge &
+    chevron arrow, plus accompanying yellow-black hazard curb bollard with white round disc sign
+    and dark contact-AO base collars."""
     pb = PropBuilder("france_directional_sign_blue", mats)
 
-    # Dual galvanized steel sign posts anchored in concrete sleeves
+    # Dual galvanized steel sign posts anchored in concrete sleeves + dark contact-AO collars
     for px in (-0.54, 0.54):
+        pb.add_contact_ao_collar(px, 0.0, r_inner=0.10, r_outer=0.18, y_top=0.015, y_bot=-0.18)
         pb.add_lathe([(0.125, -0.14), (0.125, 0.04), (0.095, 0.06)], 10, "concrete_slab", ao=0.88, smooth=True, cx=px)
         pb.add_lathe([(0.046, 0.04), (0.044, 2.76), (0.050, 2.78), (0.012, 2.83)], 10, "metal_galv", ao=0.94, smooth=True, cx=px)
 
@@ -1010,51 +1459,22 @@ def build_directional_sign_blue(mats: dict[str, bpy.types.Material]):
         for px in (-0.54, 0.54):
             pb.add_box(px - 0.060, my - 0.042, -0.054, px + 0.060, my + 0.042, sz_back, "metal_dark", ao=0.86)
 
-    # Main Swiss blue sign body
-    pb.add_chamfer_box(0.0, sy0, (sz_back + sz_front) * 0.5, 0.82, sy1 - sy0, (sz_front - sz_back) * 0.5, 0.014, "swiss_blue", ao=0.95)
+    # Brushed aluminum backing plate & extruded perimeter rim
+    pb.add_chamfer_box(0.0, sy0, (sz_back + sz_front) * 0.5, 0.83, sy1 - sy0, (sz_front - sz_back) * 0.5, 0.012, "metal_galv", ao=0.94)
 
-    # Proud white reflective border frame (4 mitered-overlap bars)
-    b = 0.032
-    zf0, zf1 = sz_front - 0.004, sz_front + 0.012
-    pb.add_box(sx0 + 0.022, sy1 - 0.022 - b, zf0, sx1 - 0.022, sy1 - 0.022, zf1, "reflective_white", ao=0.98)
-    pb.add_box(sx0 + 0.022, sy0 + 0.022,     zf0, sx1 - 0.022, sy0 + 0.022 + b, zf1, "reflective_white", ao=0.98)
-    pb.add_box(sx0 + 0.022, sy0 + 0.022,     zf0, sx0 + 0.022 + b, sy1 - 0.022, zf1, "reflective_white", ao=0.98)
-    pb.add_box(sx1 - 0.022 - b, sy0 + 0.022, zf0, sx1 - 0.022, sy1 - 0.022, zf1, "reflective_white", ao=0.98)
-
-    # Horizontal subtle dividing rule between "Lausanne" and "Martigny"
-    pb.add_box(sx0 + 0.09, 2.295, zf0, sx1 - 0.42, 2.312, zf1, "reflective_white", ao=0.98)
-
-    # Crisp 3D geometric block glyphs representing "Lausanne" (top) & "Martigny" (bottom)
-    # (Clean legibility in both Blender and Godot even without embedded glTF baseColor textures!)
-    lausanne_widths = [0.06, 0.07, 0.07, 0.065, 0.07, 0.07, 0.07, 0.07]
-    cx_cur = sx0 + 0.14
-    for wi, w in enumerate(lausanne_widths):
-        h = 0.145 if wi == 0 else 0.105
-        pb.add_box(cx_cur, 2.40, zf0, cx_cur + w, 2.40 + h, zf1 + 0.002, "reflective_white", ao=0.98)
-        cx_cur += w + 0.032
-
-    martigny_widths = [0.095, 0.068, 0.052, 0.052, 0.042, 0.068, 0.07, 0.068]
-    cx_cur = sx0 + 0.14
-    for wi, w in enumerate(martigny_widths):
-        h = 0.145 if wi in (0, 3) else 0.105
-        pb.add_box(cx_cur, 2.09, zf0, cx_cur + w, 2.09 + h, zf1 + 0.002, "reflective_white", ao=0.98)
-        cx_cur += w + 0.028
-
-    # Red Swiss main-road route badge (lower-right inside border)
-    pb.add_box(0.45, 2.00, zf0, 0.72, 2.20, zf1 + 0.003, "swiss_red", ao=0.95)
-    pb.add_box(0.49, 2.06, zf1, 0.68, 2.14, zf1 + 0.010, "reflective_white", ao=0.98)
-
-    # Right-pointing directional arrow chevron (upper-right)
-    pb.add_box(0.44, 2.43, zf0, 0.61, 2.51, zf1 + 0.003, "reflective_white", ao=0.98)
-    arrow_verts = [
-        (0.57, 2.36, zf0), (0.74, 2.47, zf0), (0.57, 2.58, zf0),
-        (0.57, 2.36, zf1 + 0.003), (0.74, 2.47, zf1 + 0.003), (0.57, 2.58, zf1 + 0.003),
-    ]
-    arrow_faces = [(2, 1, 0), (3, 4, 5), (0, 1, 4, 3), (1, 2, 5, 4), (2, 0, 3, 5)]
-    pb.add_closed_polyhedron(arrow_verts, arrow_faces, "reflective_white", 0.98)
+    # Crisp high-resolution Swiss 'Lausanne / Martigny' textured graphic face (+Z)
+    pb.add_textured_panel_box(
+        sx0 + 0.012, sy0 + 0.012, sz_front - 0.004,
+        sx1 - 0.012, sy1 - 0.012, sz_front + 0.010,
+        front_mat="tex_lausanne_martigny",
+        back_mat=None,
+        edge_mat="metal_galv",
+        ao=0.98,
+    )
 
     # Accompanying yellow-black hazard curb bollard + white round disc sign (offset right)
     bx, bz = 1.24, 0.16
+    pb.add_contact_ao_collar(bx, bz, r_inner=0.10, r_outer=0.19, y_top=0.015, y_bot=-0.18)
     pb.add_lathe([(0.125, -0.14), (0.125, 0.05), (0.095, 0.08)], 12, "plinth_stone", ao=0.86, cx=bx, cz=bz)
     # 7 alternating yellow/black hazard rings
     h_bot = 0.08
@@ -1081,8 +1501,10 @@ def build_directional_sign_blue(mats: dict[str, bpy.types.Material]):
 # ---------------------------------------------------------------------------
 
 def build_transit_map_vitrine(mats: dict[str, bpy.types.Material]):
-    """Dual-post dark-anthracite civic/transit map vitrine with glass frame and
-    3D Sion city/transit map graphic, paired beside a stainless-steel bike hoop pair."""
+    """Dual-post dark-anthracite civic/transit map vitrine with deep recessed aluminum bezel,
+    crisp 1024x768 Sion Bus Sedunois city transit map graphic on both faces, subtle low-alpha
+    protective glass pane, and flanking dark-green Sion sidewalk bollards with dark contact-AO
+    grounding collars."""
     pb = PropBuilder("france_transit_map_vitrine", mats)
 
     # Vitrine centered at vx = -0.58
@@ -1090,73 +1512,76 @@ def build_transit_map_vitrine(mats: dict[str, bpy.types.Material]):
     post_off = 0.78
     for sx in (-post_off, post_off):
         px = vx + sx
-        # Concrete collar + heavy dark base boot + rectangular anthracite post
-        pb.add_chamfer_box(px, -0.14, 0.0, 0.14, 0.17, 0.14, 0.02, "plinth_stone", ao=0.86)
-        pb.add_chamfer_box(px, 0.03, 0.0, 0.095, 0.10, 0.095, 0.015, "metal_dark", ao=0.90)
+        # Dark contact-AO grounding pad + concrete collar + heavy dark base boot + anthracite post
+        pb.add_contact_ao_rect(px, 0.0, 0.21, 0.21, y_top=0.015, y_bot=-0.18)
+        pb.add_chamfer_box(px, -0.14, 0.0, 0.14, 0.17, 0.14, 0.02, "plinth_stone", ao=0.78)
+        pb.add_chamfer_box(px, 0.03, 0.0, 0.095, 0.10, 0.095, 0.015, "metal_dark", ao=0.88)
         pb.add_chamfer_box(px, 0.12, 0.0, 0.056, 2.26, 0.062, 0.012, "metal_dark", ao=0.92)
         # Galvanized top finial cap
         pb.add_chamfer_box(px, 2.38, 0.0, 0.062, 0.028, 0.068, 0.010, "metal_galv", ao=0.95)
 
-    # Overhanging slim roof canopy / top fascia bar
+    # Overhanging slim roof canopy / top fascia bar + lower structural rail
     pb.add_chamfer_box(vx, 2.18, 0.0, 0.90, 0.075, 0.16, 0.015, "metal_dark", ao=0.90)
-    # Lower structural rail
     pb.add_chamfer_box(vx, 0.68, 0.0, 0.74, 0.065, 0.055, 0.010, "metal_dark", ao=0.88)
 
-    # Main glazed vitrine frame housing (1.46 x 1.28 x 0.14 m)
-    pb.add_chamfer_box(vx, 0.78, 0.0, 0.73, 1.32, 0.072, 0.016, "display_dark", ao=0.86)
+    # Inner dark core housing (recessed inside the 35mm deep outer aluminum bezel!)
+    pb.add_chamfer_box(vx, 0.78, 0.0, 0.73, 1.32, 0.048, 0.014, "display_dark", ao=0.82)
 
-    # Front (+Z) & Rear (-Z) framed transit map panels
+    # Deep recessed perimeter bezel surround (creates authentic 38mm shadow reveal around glass & map!)
+    b_thick = 0.062
+    bz_half = 0.088
+    # Top & bottom bezel rails
+    pb.add_chamfer_box(vx, 2.025, 0.0, 0.745, 0.075, bz_half, 0.012, "metal_dark", ao=0.88)
+    pb.add_chamfer_box(vx, 0.775, 0.0, 0.745, 0.075, bz_half, 0.012, "metal_dark", ao=0.86)
+    # Left & right vertical bezel stiles
+    pb.add_chamfer_box(vx - 0.715, 0.84, 0.0, b_thick * 0.55, 1.20, bz_half, 0.010, "metal_dark", ao=0.88)
+    pb.add_chamfer_box(vx + 0.715, 0.84, 0.0, b_thick * 0.55, 1.20, bz_half, 0.010, "metal_dark", ao=0.88)
+    # Subtle brushed-aluminum inner hairline trim framing the map sheet
+    pb.add_box(vx - 0.682, 2.008, -0.074, vx + 0.682, 2.025, 0.074, "metal_galv", ao=0.92)
+    pb.add_box(vx - 0.682, 0.850, -0.074, vx + 0.682, 0.867, 0.074, "metal_galv", ao=0.90)
+
+    # Recessed high-resolution 1024x768 Sion Bus Sedunois city transit map on BOTH faces (+Z & -Z)
+    # Aspect ratio of opening: 1.33m wide x 1.00m tall = 4:3 exact match to 1024x768 texture!
+    pb.add_textured_panel_box(
+        vx - 0.665, 0.90, -0.056,
+        vx + 0.665, 1.90,  0.056,
+        front_mat="tex_sion_transit_map",
+        back_mat="tex_sion_transit_map",
+        edge_mat="display_dark",
+        ao=0.99,
+    )
+
+    # Crisp low-alpha protective glass panes recessed cleanly inside bezel lips
     for sgn in (1.0, -1.0):
-        z_base = sgn * 0.072
-        z_map = sgn * 0.082
-        z_det = sgn * 0.088
-        z_g0 = min(sgn * 0.094, sgn * 0.102)
-        z_g1 = max(sgn * 0.094, sgn * 0.102)
+        z_g0 = min(sgn * 0.070, sgn * 0.077)
+        z_g1 = max(sgn * 0.070, sgn * 0.077)
+        pb.add_box(vx - 0.675, 0.868, z_g0, vx + 0.675, 2.006, z_g1, "window_glass", ao=0.98)
 
-        # Cream civic map backing sheet
-        pb.add_box(vx - 0.65, 0.88, min(z_base, z_map), vx + 0.65, 1.98, max(z_base, z_map), "frame_light", ao=0.97)
-        # Header title bar (dark anthracite with red Sion accent badge & white title blocks)
-        pb.add_box(vx - 0.65, 1.80, min(z_map, z_det), vx + 0.65, 1.98, max(z_map, z_det), "metal_dark", ao=0.92)
-        pb.add_box(vx - 0.59, 1.84, min(z_det, z_det + sgn * 0.004), vx - 0.44, 1.94, max(z_det, z_det + sgn * 0.004), "swiss_red", ao=0.98)
-        pb.add_box(vx - 0.36, 1.865, min(z_det, z_det + sgn * 0.004), vx + 0.25, 1.915, max(z_det, z_det + sgn * 0.004), "reflective_white", ao=0.98)
-
-        # Stylized 3D Rhône river diagonal blue band + arterial road grid
-        rx_m = Matrix.Translation((vx, 1.24, z_det)) @ Matrix.Rotation(math.radians(sgn * -16.0), 4, "Z")
-        pb.add_box(-0.62, -0.045, -0.003, 0.62, 0.045, 0.003, "swiss_blue", ao=0.96, xform=rx_m)
-        # Boulevard arterial ribbons
-        pb.add_box(vx - 0.56, 1.48, min(z_map, z_det), vx + 0.56, 1.525, max(z_map, z_det), "transit_yellow", ao=0.96)
-        pb.add_box(vx - 0.14, 1.04, min(z_map, z_det), vx - 0.095, 1.74, max(z_map, z_det), "concrete_slab", ao=0.92)
-        pb.add_box(vx + 0.18, 1.04, min(z_map, z_det), vx + 0.22, 1.72, max(z_map, z_det), "concrete_slab", ao=0.92)
-        # Transit stop hub pins
-        for hx, hy in [(-0.34, 1.50), (-0.12, 1.50), (0.20, 1.50), (-0.12, 1.32), (0.36, 1.38)]:
-            pb.add_box(vx + hx - 0.032, hy - 0.032, min(z_det, z_det + sgn * 0.005),
-                       vx + hx + 0.032, hy + 0.032, max(z_det, z_det + sgn * 0.005), "swiss_red", ao=0.98)
-        # Lower legend / timetable strips
-        for li in range(3):
-            lx0 = vx - 0.59 + li * 0.40
-            pb.add_box(lx0, 0.92, min(z_map, z_det), lx0 + 0.34, 1.00, max(z_map, z_det), "concrete_slab", ao=0.92)
-        # Thin closed transparent glass pane protecting the map face
-        pb.add_box(vx - 0.67, 0.86, z_g0, vx + 0.67, 2.00, z_g1, "window_glass", ao=0.98)
-
-    # Stainless steel bike hoop pair beside the vitrine (matching C&A boulevard racks)
+    # Weathered dark forest-green Sion cylindrical sidewalk bollards beside the vitrine
+    # with dark contact-AO grounding collars!
+    bollard_prof = [
+        (0.086, -0.14),
+        (0.086,  0.03),
+        (0.068,  0.07),
+        (0.064,  0.66),
+        (0.058,  0.68),
+        (0.064,  0.70),
+        (0.064,  0.76),
+        (0.058,  0.78),
+        (0.064,  0.80),
+        (0.060,  0.86),
+        (0.042,  0.90),
+        (0.012,  0.92),
+    ]
+    bollard_mats = [
+        "metal_dark", "metal_dark", "boulevard_green",
+        "boulevard_green", "boulevard_green", "metal_galv",
+        "boulevard_green", "boulevard_green", "boulevard_green",
+        "boulevard_green", "boulevard_green",
+    ]
     for hx in (0.90, 1.66):
-        # Twin flange baseplates
-        for bz in (-0.36, 0.36):
-            pb.add_lathe([(0.072, -0.08), (0.072, 0.018), (0.052, 0.025)], 10, "metal_galv", ao=0.92, cx=hx, cz=bz)
-        # Inverted-U tubular Sheffield hoop oriented along Z
-        hoop_pts = [
-            (hx, 0.00, -0.36),
-            (hx, 0.64, -0.36),
-            (hx, 0.76, -0.30),
-            (hx, 0.81, -0.18),
-            (hx, 0.81,  0.18),
-            (hx, 0.76,  0.30),
-            (hx, 0.64,  0.36),
-            (hx, 0.00,  0.36),
-        ]
-        pb.add_tube(hoop_pts, 0.027, 8, "metal_galv", ao=0.96, smooth=True)
-        # Low security crossbar tube
-        pb.add_tube([(hx, 0.34, -0.35), (hx, 0.34, 0.35)], 0.016, 6, "metal_galv", ao=0.94)
+        pb.add_contact_ao_collar(hx, 0.0, r_inner=0.078, r_outer=0.165, y_top=0.015, y_bot=-0.18)
+        pb.add_lathe(bollard_prof, 14, bollard_mats, ao=0.90, smooth=True, cx=hx, cz=0.0)
 
     return pb.finalize()
 
@@ -1174,8 +1599,9 @@ def build_boulevard_planter_bollard(mats: dict[str, bpy.types.Material]):
 
     # Planter centered at px = -0.36
     px = -0.36
-    # Dark shadow-gap Valais granite plinth
-    pb.add_chamfer_box(px, -0.14, 0.0, 0.56, 0.24, 0.56, 0.03, "plinth_stone", ao=0.82)
+    # Dark contact-AO grounding pad + shadow-gap Valais granite plinth
+    pb.add_contact_ao_rect(px, 0.0, 0.68, 0.68, y_top=0.016, y_bot=-0.18)
+    pb.add_chamfer_box(px, -0.14, 0.0, 0.56, 0.24, 0.56, 0.03, "plinth_stone", ao=0.76)
     # Main chamfered cast-stone planter box body
     pb.add_chamfer_box(px, 0.10, 0.0, 0.64, 0.48, 0.64, 0.035, "concrete_slab", ao=0.94)
 
@@ -1266,7 +1692,167 @@ def build_boulevard_planter_bollard(mats: dict[str, bpy.types.Material]):
         "boulevard_green", "boulevard_green",
     ]
     for bz in (-0.34, 0.34):
-        pb.add_lathe(bollard_profile, 14, bollard_mats, ao=0.94, smooth=True, cx=0.68, cz=bz)
+        pb.add_contact_ao_collar(0.68, bz, r_inner=0.078, r_outer=0.165, y_top=0.015, y_bot=-0.18)
+        pb.add_lathe(bollard_profile, 14, bollard_mats, ao=0.90, smooth=True, cx=0.68, cz=bz)
+
+    return pb.finalize()
+
+
+# ---------------------------------------------------------------------------
+# 6. france_ca_commercial_signage.glb
+# ---------------------------------------------------------------------------
+
+def build_ca_commercial_signage(mats: dict[str, bpy.types.Material]):
+    """Authentic Sion Av. de France commercial corner signage assembly (photo-matched to
+    refs/av_de_france.jpg):
+      - Grounded slim dark-anthracite Swiss streetlamp/sign pole with dark contact-AO base collar
+      - Restrained iconic C&A oval fascia emblem mounted cleanly at upper rotunda level (y=10.2m)
+      - Compact Swiss grey street waste bin strapped to lower post
+      - Crisp white Swiss directional arrow sign ('+ Clinique de Valere') at y=2.65m
+      - Crisp Swiss blue 'P' parking indicator mounted cleanly on companion post offset"""
+    pb = PropBuilder("france_ca_commercial_signage", mats)
+
+    # Main slim dark-anthracite Swiss corner mast grounded deeply to -0.35 m (zero floating!)
+    pb.add_contact_ao_collar(0.0, 0.0, r_inner=0.11, r_outer=0.22, y_top=0.016, y_bot=-0.35)
+    pb.add_lathe(
+        [(0.115, -0.35), (0.115, 0.06), (0.088, 0.14), (0.076, 3.60), (0.066, 8.20), (0.058, 10.85), (0.018, 10.95)],
+        14, "metal_dark", ao=0.90, smooth=True,
+    )
+
+    # Upper restrained iconic C&A oval medallion sign (centered at y=10.10m facing +Z, true oval!)
+    pb.add_box(-0.08, 9.58, -0.07, 0.08, 10.62, 0.09, "metal_dark", ao=0.88)
+    pb.add_textured_oval_medallion(
+        0.0, 10.10, 0.14,
+        rx=0.92, ry=0.66, half_dz=0.055,
+        front_mat="tex_ca_logo",
+        back_mat="tex_ca_logo",
+        edge_mat="swiss_red",
+        segs=24,
+        ao=0.99,
+    )
+
+    # Mid-height projecting C&A oval side blade sign (y=5.72m, projecting along -X toward avenue)
+    pb.add_box(-0.68, 5.46, -0.03, 0.04, 5.53, 0.03, "metal_dark", ao=0.88)
+    pb.add_box(-0.68, 5.92, -0.03, 0.04, 5.99, 0.03, "metal_dark", ao=0.88)
+    pb.add_textured_oval_medallion(
+        -0.62, 5.72, 0.0,
+        rx=0.58, ry=0.42, half_dz=0.045,
+        front_mat="tex_ca_logo",
+        back_mat="tex_ca_logo",
+        edge_mat="swiss_red",
+        segs=24,
+        ao=0.99,
+    )
+
+    # Crisp Swiss white directional arrow sign: '+ Clinique de Valere' at y=3.25m (clears foreground planter!)
+    pb.add_box(-0.56, 3.36, 0.04, 0.56, 3.44, 0.08, "metal_galv", ao=0.90)
+    pb.add_chamfer_box(0.0, 3.24, 0.095, 0.68, 0.34, 0.024, 0.008, "metal_galv", ao=0.94)
+    pb.add_textured_panel_box(
+        -0.66, 3.26, 0.108,
+         0.66, 3.56, 0.126,
+        front_mat="tex_clinique_valere",
+        back_mat=None,
+        edge_mat="metal_galv",
+        ao=0.99,
+    )
+
+    # Compact Swiss grey brushed-steel cylindrical street waste bin (poubelle) strapped to lower post
+    pb.add_box(-0.04, 0.88, 0.05, 0.04, 0.94, 0.16, "metal_dark", ao=0.88)
+    pb.add_box(-0.04, 0.42, 0.05, 0.04, 0.48, 0.16, "metal_dark", ao=0.88)
+    pb.add_lathe(
+        [(0.165, 0.34), (0.175, 0.38), (0.180, 0.96), (0.165, 1.00), (0.120, 1.02)],
+        14, "metal_galv", ao=0.90, smooth=True, cx=0.0, cz=0.28,
+    )
+    pb.add_lathe(
+        [(0.184, 0.92), (0.184, 0.98), (0.145, 1.02)],
+        14, "metal_dark", ao=0.86, smooth=True, cx=0.0, cz=0.28,
+    )
+
+    # Companion slim Swiss blue 'P' parking sign pole offset -1.35m along avenue
+    px = -1.35
+    pb.add_contact_ao_collar(px, 0.0, r_inner=0.075, r_outer=0.155, y_top=0.015, y_bot=-0.30)
+    pb.add_lathe([(0.085, -0.30), (0.085, 0.04), (0.042, 0.08), (0.038, 2.68), (0.012, 2.72)], 12, "metal_galv", ao=0.92, smooth=True, cx=px)
+    pb.add_chamfer_box(px, 2.16, 0.065, 0.27, 0.54, 0.022, 0.008, "metal_galv", ao=0.94)
+    pb.add_textured_panel_box(
+        px - 0.255, 2.175, 0.078,
+        px + 0.255, 2.685, 0.094,
+        front_mat="tex_swiss_parking_p",
+        back_mat=None,
+        edge_mat="metal_galv",
+        ao=0.99,
+    )
+
+    return pb.finalize()
+
+
+# ---------------------------------------------------------------------------
+# 7. france_bus_shelter.glb
+# ---------------------------------------------------------------------------
+
+def build_bus_shelter(mats: dict[str, bpy.types.Material]):
+    """Clean Swiss Sion 'Bus Sedunois' commercial avenue transit shelter:
+      - Dark contact-AO grounded granite plinth pad (skirted to -0.35 m)
+      - Dark anthracite structural H-columns & cantilevered glazed canopy roof
+      - Recessed clear window_glass rear & side windbreak panes with aluminum glazing bars
+      - Warm European oak slatted passenger bench with brushed-steel legs & armrests
+      - Integrated backlit Bus Sedunois timetable/route vitrine on right windbreak bay"""
+    pb = PropBuilder("france_bus_shelter", mats)
+
+    # Grounded dark contact-AO plinth pad + granite curb apron
+    pb.add_contact_ao_rect(0.0, 0.0, 2.16, 0.88, y_top=0.016, y_bot=-0.35)
+    pb.add_chamfer_box(0.0, -0.30, 0.0, 2.04, 0.36, 0.76, 0.022, "plinth_stone", ao=0.84)
+
+    # 3 rear structural anthracite columns (x = -1.78, 0.0, +1.78, z = -0.58)
+    for cx in (-1.78, 0.0, 1.78):
+        pb.add_chamfer_box(cx, 0.04, -0.58, 0.065, 2.46, 0.065, 0.010, "metal_dark", ao=0.90)
+        # Cantilever roof bracket arm projecting forward to z = +0.68
+        pb.add_box(cx - 0.045, 2.38, -0.62, cx + 0.045, 2.50, 0.68, "metal_dark", ao=0.90)
+
+    # Sleek cantilevered roof fascia frame + recessed roof glass skylight
+    pb.add_chamfer_box(0.0, 2.48, 0.04, 2.08, 0.11, 0.78, 0.016, "metal_dark", ao=0.92)
+    pb.add_box(-1.92, 2.56, -0.58, 1.92, 2.595, 0.64, "window_glass", ao=0.96)
+    # Brushed-aluminum front drip edge
+    pb.add_box(-2.06, 2.49, 0.79, 2.06, 2.58, 0.825, "metal_galv", ao=0.95)
+
+    # Rear glazing bays (between x=-1.78..0.0 and x=0.0..+1.78) with recessed window_glass
+    for bx0, bx1 in [(-1.72, -0.06), (0.06, 1.72)]:
+        # Bottom kick rail & top transom rail
+        pb.add_box(bx0, 0.24, -0.61, bx1, 0.32, -0.55, "metal_dark", ao=0.88)
+        pb.add_box(bx0, 2.26, -0.61, bx1, 2.34, -0.55, "metal_dark", ao=0.88)
+        # Clear rear safety glass pane
+        pb.add_box(bx0 + 0.02, 0.32, -0.59, bx1 - 0.02, 2.26, -0.57, "window_glass", ao=0.98)
+
+    # Right-side integrated backlit Bus Sedunois timetable vitrine bay (at x=+1.78, z=-0.52..+0.54)
+    pb.add_chamfer_box(1.78, 0.05, 0.02, 0.085, 2.44, 0.62, 0.014, "metal_dark", ao=0.88)
+    # Timetable poster facing -X (inward to waiting passengers) and +X (outward along sidewalk)
+    # Rotate panel 90 deg around Y so +Z faces +X and -Z faces -X
+    tt_xf = Matrix.Translation((1.78, 1.32, 0.02)) @ Matrix.Rotation(math.pi * 0.5, 4, "Y")
+    pb.add_textured_panel_box(
+        -0.48, -0.72, -0.095,
+         0.48,  0.72,  0.095,
+        front_mat="tex_bus_timetable",
+        back_mat="tex_bus_timetable",
+        edge_mat="metal_dark",
+        ao=0.99,
+        xform=tt_xf,
+    )
+    # Protective glass over timetable faces
+    pb.add_box(1.882, 0.58, -0.49, 1.892, 2.06, 0.53, "window_glass", ao=0.98)
+    pb.add_box(1.668, 0.58, -0.49, 1.678, 2.06, 0.53, "window_glass", ao=0.98)
+
+    # Warm European oak slatted passenger bench (centered at x=-0.22, z=-0.24)
+    for lx in (-1.18, -0.22, 0.74):
+        pb.add_contact_ao_rect(lx, -0.24, 0.08, 0.24, y_top=0.075, y_bot=0.02)
+        pb.add_chamfer_box(lx, 0.05, -0.24, 0.036, 0.42, 0.21, 0.008, "metal_dark", ao=0.88)
+        # Brushed-steel armrest loop on outer & center supports
+        pb.add_box(lx - 0.018, 0.48, -0.42, lx + 0.018, 0.64, -0.38, "metal_galv", ao=0.94)
+        pb.add_box(lx - 0.018, 0.61, -0.42, lx + 0.018, 0.645, -0.08, "metal_galv", ao=0.94)
+        pb.add_box(lx - 0.018, 0.48, -0.12, lx + 0.018, 0.64, -0.08, "metal_galv", ao=0.94)
+    # 4 contoured European oak seat slats + 2 backrest slats
+    for sz in (-0.39, -0.29, -0.19, -0.09):
+        pb.add_chamfer_box(-0.22, 0.455, sz, 1.12, 0.038, 0.038, 0.008, "oak_bench", ao=0.94)
+    for sy in (0.64, 0.77):
+        pb.add_chamfer_box(-0.22, sy, -0.44, 1.12, 0.085, 0.026, 0.006, "oak_bench", ao=0.94)
 
     return pb.finalize()
 
@@ -1277,6 +1863,8 @@ BUILDERS = [
     build_directional_sign_blue,
     build_transit_map_vitrine,
     build_boulevard_planter_bollard,
+    build_ca_commercial_signage,
+    build_bus_shelter,
 ]
 
 
@@ -1328,6 +1916,9 @@ def export_prop(obj: bpy.types.Object, val_report: dict, out_path: pathlib.Path)
         export_texcoords=True,
         export_materials="EXPORT",
         export_attributes=True,
+        export_image_format="JPEG",
+        export_jpeg_quality=90,
+        export_draco_mesh_compression_enable=False,
     )
     ds_info = enforce_double_sided_false(out_path)
 
@@ -1389,6 +1980,8 @@ PROP_RADIUS = {
     "france_directional_sign_blue": 0.90,
     "france_transit_map_vitrine": 1.15,
     "france_boulevard_planter_bollard": 0.85,
+    "france_ca_commercial_signage": 0.45,
+    "france_bus_shelter": 1.15,
 }
 
 
@@ -1705,9 +2298,17 @@ def sample_zone2_placements(out_path: pathlib.Path) -> list[dict]:
     for x, z, yaw in ca_apron_planters:
         try_place("france_boulevard_planter_bollard", "av_de_france_roundabout", x, z, yaw, y_offset=-0.02, search_normal_deg=yaw)
 
-    # Hero Swiss blue directional sign ("Lausanne / Martigny") visible on roundabout approaches
-    try_place("france_directional_sign_blue", "av_de_france_roundabout", -436.0, 419.5, 100.0, y_offset=-0.02, search_normal_deg=180.0)
+    # Hero Swiss blue directional sign ("Lausanne / Martigny") visible on roundabout left & right approaches
+    # Left sidewalk (-440.0, 416.0) sits at ndcX=-0.67 in av_de_france.png, matching refs/av_de_france.jpg!
+    try_place("france_directional_sign_blue", "av_de_france_roundabout", -440.0, 416.0, 104.0, y_offset=-0.02, search_normal_deg=180.0)
     try_place("france_directional_sign_blue", "av_de_france_roundabout", -410.0, 392.0, -78.0, y_offset=-0.02, search_normal_deg=0.0)
+
+    # Restrained C&A commercial corner fascia signage + 'Clinique de Valere' Swiss signpost + 'P' sign
+    # Mounted cleanly on the verified sidewalk right in front of the curved C&A corner (bid=1857, -443.3, 381.2)
+    try_place("france_ca_commercial_signage", "av_de_france_roundabout", -442.2, 383.5, 108.0, y_offset=-0.02, cull_dist_m=380.0, search_normal_deg=45.0)
+
+    # Clean Sion Bus Sedunois shelter on the commercial avenue sidewalk approaching the C&A corner
+    try_place("france_bus_shelter", "av_de_france_roundabout", -424.0, 393.0, 194.0, y_offset=-0.02, cull_dist_m=320.0, search_normal_deg=180.0)
 
     # Traffic signal cantilevers framing the roundabout entries
     try_place("france_traffic_signal_cantilever", "av_de_france_roundabout", -441.5, 418.0, 102.0, y_offset=-0.02, search_normal_deg=180.0)
@@ -1738,7 +2339,9 @@ def sample_zone2_placements(out_path: pathlib.Path) -> list[dict]:
         # South sidewalk alternating furniture
         pt_s = find_curb_sidewalk(x, cz, -av_nx, -av_nz, 4.0, 14.0, 2.0)
         if pt_s:
-            if x in (-474, -522):
+            if x == -474:
+                try_place("france_bus_shelter", "av_de_france_west", pt_s[0], pt_s[1], av_yaw_s, cull_dist_m=320.0, search_normal_deg=av_ndeg_s)
+            elif x == -522:
                 try_place("france_transit_map_vitrine", "av_de_france_west", pt_s[0], pt_s[1], av_yaw_s, search_normal_deg=av_ndeg_s)
             elif x == -490:
                 try_place("france_directional_sign_blue", "av_de_france_west", pt_s[0], pt_s[1], av_yaw_s + 90.0, search_normal_deg=av_ndeg_s)
@@ -1789,9 +2392,9 @@ def sample_zone2_placements(out_path: pathlib.Path) -> list[dict]:
             elif x in (-594, -576, -522):
                 try_place("france_boulevard_planter_bollard", "rue_de_lausanne_boulevard", pt_s[0], pt_s[1], rl_yaw_s, search_normal_deg=rl_ndeg_s)
 
-    # Cap gently inside [35, 50] keeping full geographic coverage & hero roundabout complete
-    if len(accepted) > 48:
-        accepted = accepted[:48]
+    # Cap gently inside [35, 52] keeping full geographic coverage & hero roundabout complete
+    if len(accepted) > 52:
+        accepted = accepted[:52]
 
     # Strip internal audit tags before writing public manifest while reporting them to stdout
     surf_counts = Counter(a["_surface"] for a in accepted)
@@ -1870,8 +2473,10 @@ def render_individual_tiles(glb_paths: dict[str, pathlib.Path], tile_dir: pathli
         "france_roundabout_island":         ((9.8, 3.8, 8.6),  (-0.2, 1.1, 0.0), 36.0, 36.0),
         "france_traffic_signal_cantilever": ((4.8, 3.6, 8.2),  (1.6, 2.9, 0.0),  34.0, 26.0),
         "france_directional_sign_blue":     ((1.8, 2.0, 4.8),  (0.3, 1.5, 0.0),  38.0, 18.0),
-        "france_transit_map_vitrine":       ((2.3, 1.8, 4.8),  (0.2, 1.15, 0.0), 38.0, 18.0),
+        "france_transit_map_vitrine":       ((1.6, 1.5, 3.8),  (-0.2, 1.35, 0.0), 38.0, 18.0),
         "france_boulevard_planter_bollard": ((2.8, 2.2, 4.8),  (0.0, 1.28, 0.0), 38.0, 16.0),
+        "france_ca_commercial_signage":     ((4.5, 5.5, 13.5), (-0.3, 5.2, 0.0), 36.0, 26.0),
+        "france_bus_shelter":               ((3.8, 2.2, 5.6),  (0.0, 1.35, 0.0), 36.0, 20.0),
     }
     rendered: dict[str, pathlib.Path] = {}
     for name in PROP_NAMES:
@@ -1948,6 +2553,7 @@ def parse_args() -> argparse.Namespace:
     ap.add_argument("--out-dir", default="assets/kits/sion/props/avenue_de_france")
     ap.add_argument("--sheet", default="")
     ap.add_argument("--skip-render", action="store_true")
+    ap.add_argument("--rebuild-roundabout", action="store_true", help="Explicitly rebuild france_roundabout_island.glb (default preserves existing)")
     return ap.parse_args(argv)
 
 
@@ -1956,11 +2562,28 @@ def main():
     out_dir = pathlib.Path(args.out_dir).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
 
+    tmp_tex = pathlib.Path(tempfile.mkdtemp(prefix="sion_av_france_tex_"))
+    tex_paths = generate_zone2_textures(tmp_tex)
+    print(f"[TEXTURES] Generated {len(tex_paths)} crisp Swiss signage/map textures in {tmp_tex}", flush=True)
+
     stats = []
     glb_paths: dict[str, pathlib.Path] = {}
     for fn in BUILDERS:
+        if fn is build_roundabout_island and not args.rebuild_roundabout:
+            existing = out_dir / "france_roundabout_island.glb"
+            if existing.exists():
+                glb_paths["france_roundabout_island"] = existing
+                stats.append({
+                    "name": "france_roundabout_island",
+                    "glb": str(existing),
+                    "bytes": existing.stat().st_size,
+                    "triangles": 0,
+                    "preserved": True,
+                })
+                print(f"[SKIP] Preserving existing france_roundabout_island.glb ({existing.stat().st_size} bytes)", flush=True)
+                continue
         clear_scene()
-        mats = ensure_materials()
+        mats = ensure_materials(tex_paths)
         obj, vrep = fn(mats)
         glb_path = out_dir / f"{obj.name}.glb"
         info = export_prop(obj, vrep, glb_path)
@@ -1975,11 +2598,11 @@ def main():
 
     total_bytes = sum(s["bytes"] for s in stats)
     total_tris = sum(s["triangles"] for s in stats)
-    print(f"[SUMMARY] 5 GLBs: {total_tris} tris, {total_bytes} bytes ({total_bytes / (1024*1024):.3f} MiB <= 2.500 MiB)", flush=True)
-    assert total_bytes <= int(2.5 * 1024 * 1024), f"Exceeded 2.5 MiB budget: {total_bytes}"
+    print(f"[SUMMARY] {len(stats)} GLBs: {total_tris} rebuilt tris, {total_bytes} bytes ({total_bytes / (1024*1024):.3f} MiB <= 3.500 MiB)", flush=True)
+    assert total_bytes <= int(3.5 * 1024 * 1024), f"Exceeded 3.5 MiB budget: {total_bytes}"
 
     placements = sample_zone2_placements(out_dir / "placements.json")
-    assert 35 <= len(placements) <= 50, f"Placement count {len(placements)} outside [35, 50]!"
+    assert 35 <= len(placements) <= 52, f"Placement count {len(placements)} outside [35, 52]!"
 
     if args.sheet and not args.skip_render:
         sheet_path = pathlib.Path(args.sheet).resolve()

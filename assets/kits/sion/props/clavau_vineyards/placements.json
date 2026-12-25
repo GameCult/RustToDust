@@ -12,7 +12,7 @@
     ]
   },
   "notes": "Contour-aligned UNESCO-style Valais terraced vineyard props on sunny Tourbillon/Clavau slopes. Grounded strictly to heightmap_05m.u16z (grounding='terrain'), clear of RCGA buildings, RSTR roads, tracks_sion.rdtk brushes, and crossings_sion.json ramps (>= 14 m).",
-  "total_bytes": 1111768,
+  "total_bytes": 1110492,
   "count": 77,
   "min_graded_cut_dist_m": 14.02,
   "counts_by_asset": {

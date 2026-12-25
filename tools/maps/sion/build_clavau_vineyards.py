@@ -988,9 +988,9 @@ def _build_in_blender(out_dir: pathlib.Path, preview_dir: pathlib.Path | None) -
         mat_grape_red = make_tex_material("clavau_pinot_grapes", base_color=(0.14, 0.04, 0.18, 1.0), roughness=0.42)
         mat_grape_gold = make_tex_material("clavau_fendant_grapes", base_color=(0.56, 0.62, 0.16, 1.0), roughness=0.44)
 
-        # Narrow tilled dark stony soil berm along row (-0.65m buried skirt)
+        # Narrow tilled dark stony soil berm along row (-1.05m buried skirt for steep slopes)
         bm_soil = bmesh.new()
-        add_battered_box(bm_soil, -3.15, 3.15, -0.48, 0.48, -0.26, 0.26, -0.65, 0.11, sub_x=8, jitter=0.05, rng=rng)
+        add_battered_box(bm_soil, -3.15, 3.15, -0.48, 0.48, -0.26, 0.26, -1.05, 0.11, sub_x=8, jitter=0.05, rng=rng)
         box_project_uvs(bm_soil, scale=0.45)
         create_mesh_obj("VineSoilBerm", bm_soil, mat_soil)
 
@@ -1088,11 +1088,15 @@ def _build_in_blender(out_dir: pathlib.Path, preview_dir: pathlib.Path | None) -
         mat_glass = make_tex_material("mazot_window_dark", base_color=(0.04, 0.055, 0.075, 1.0), metallic=0.15, roughness=0.14)
 
         hw, hd = 1.90, 1.60  # 3.8m x 3.2m footprint
-        # 1) Deep dry-stone schist plinth base (-2.0m buried hillside skirt up to z=1.55m!)
+        # 1) Deep dry-stone schist plinth base (-4.2m buried hillside skirt up to z=1.55m!)
+        #    Plus a battered dry-stone retaining foundation pier under the downhill (-Y) balcony
+        #    so zero corner or stilt ever floats or looks perched on 34-43 deg Tourbillon slopes.
         bm_stone = bmesh.new()
-        add_battered_box(bm_stone, -hw, hw, -hd, hd, -hd * 0.96, hd * 0.96, -2.0, 1.55, sub_x=4, jitter=0.03, rng=rng)
-        # Front stone threshold step & cellar doorway lintel + jambs
-        add_box(bm_stone, -0.78, 0.78, -hd - 0.52, -hd + 0.10, -1.2, 0.16)
+        add_battered_box(bm_stone, -hw, hw, -hd, hd, -hd * 0.94, hd * 0.96, -4.2, 1.55, sub_x=4, jitter=0.03, rng=rng)
+        # Solid battered Valais stone foundation terrace under front (-Y) balcony (-1.90..-0.56)
+        add_battered_box(bm_stone, -hw, -0.56, -hd - 0.80, -hd + 0.12, -hd - 0.74, -hd + 0.10, -4.2, 1.56, sub_x=2, jitter=0.025, rng=rng)
+        # Front stone threshold step & cellar doorway lintel + jambs (deep-skirted into slope)
+        add_box(bm_stone, -0.78, 0.78, -hd - 0.56, -hd + 0.10, -4.2, 0.16)
         add_box(bm_stone, -0.62, 0.62, -hd - 0.09, -hd + 0.08, 1.24, 1.46)
         # Stone chimney stack piercing roof ridge
         add_box(bm_stone, 0.85, 1.38, 0.25, 0.78, 3.1, 4.92)
@@ -1132,13 +1136,11 @@ def _build_in_blender(out_dir: pathlib.Path, preview_dir: pathlib.Path | None) -
         # Overhanging purlin beams under gable eaves
         for py, pz in ((-1.85, 3.42), (-0.95, 4.02), (0.0, 4.62), (0.95, 4.02), (1.85, 3.42)):
             add_box(bm_larch, -hw - 0.56, hw + 0.56, py - 0.075, py + 0.075, pz - 0.14, pz)
-        # Small upper side balcony/landing rail overlooking vines on front (-Y)
+        # Small upper side balcony/landing rail overlooking vines on front (-Y), seated directly on stone foundation terrace
         add_box(bm_larch, -1.85, -0.65, -hd - 0.72, -hd + 0.05, 1.56, 1.71)
         for bx in (-1.75, -1.25, -0.75):
             add_cylinder(bm_larch, Vector((bx, -hd - 0.66, 1.68)), Vector((bx, -hd - 0.66, 2.52)), 0.045, 0.042, segs=6)
         add_box(bm_larch, -1.82, -0.68, -hd - 0.70, -hd - 0.60, 2.48, 2.56)
-        for bx in (-1.75, -0.75):
-            add_cylinder(bm_larch, Vector((bx, -hd - 0.66, -1.0)), Vector((bx, -hd - 0.66, 1.58)), 0.065, 0.060, segs=6)
         box_project_uvs(bm_larch, scale=0.45)
         create_mesh_obj("MazotLarchCabin", bm_larch, mat_larch)
 
@@ -1225,9 +1227,9 @@ def _build_in_blender(out_dir: pathlib.Path, preview_dir: pathlib.Path | None) -
         mat_g_red = make_tex_material("harvest_pinot_grapes", base_color=(0.15, 0.04, 0.19, 1.0), roughness=0.42)
         mat_g_gold = make_tex_material("harvest_fendant_grapes", base_color=(0.56, 0.62, 0.17, 1.0), roughness=0.44)
 
-        # Low schist curb pad buried -0.75m so stack never floats on sloped landings!
+        # Low schist curb pad buried -1.10m so stack never floats on sloped landings!
         bm_pad = bmesh.new()
-        add_box(bm_pad, -1.25, 1.25, -0.92, 0.92, -0.75, 0.06, sub_x=3, jitter=0.02, rng=rng)
+        add_box(bm_pad, -1.25, 1.25, -0.92, 0.92, -1.10, 0.06, sub_x=3, jitter=0.02, rng=rng)
         box_project_uvs(bm_pad, scale=0.6)
         create_mesh_obj("HarvestStonePad", bm_pad, mat_stone)
 
@@ -1328,7 +1330,7 @@ def _build_in_blender(out_dir: pathlib.Path, preview_dir: pathlib.Path | None) -
         mat_sign = make_tex_material("stair_clavau_sign", tex["sign"], roughness=0.36, metallic=0.05)
 
         bm_stone = bmesh.new()
-        # 7 rising rough-hewn schist slab steps ascending toward +Y (uphill), buried -1.4m deep!
+        # 7 rising rough-hewn schist slab steps ascending toward +Y (uphill), buried -2.0m deep!
         n_steps = 7
         step_w = 1.48
         step_d = 0.36
@@ -1337,8 +1339,8 @@ def _build_in_blender(out_dir: pathlib.Path, preview_dir: pathlib.Path | None) -
             y0 = -1.25 + i * step_d
             y1 = y0 + step_d + 0.04
             z_top = 0.24 + i * step_h
-            add_battered_box(bm_stone, -step_w * 0.5, step_w * 0.5, y0, y1, y0, y1, -1.4, z_top, sub_x=2, jitter=0.015, rng=rng)
-        # Flanking stepped battered dry-stone wing walls
+            add_battered_box(bm_stone, -step_w * 0.5, step_w * 0.5, y0, y1, y0, y1, -2.0, z_top, sub_x=2, jitter=0.015, rng=rng)
+        # Flanking stepped battered dry-stone wing walls (fixed y0_top=wy0 typo!)
         for sgn in (-1.0, 1.0):
             wx0 = sgn * 0.74 if sgn > 0 else -1.26
             wx1 = 1.26 if sgn > 0 else -0.74
@@ -1346,9 +1348,9 @@ def _build_in_blender(out_dir: pathlib.Path, preview_dir: pathlib.Path | None) -
                 wy0 = -1.30 + k * 0.90
                 wy1 = wy0 + 0.94
                 wz = 0.86 + k * 0.52
-                add_battered_box(bm_stone, wx0, wx1, wy0, wy1, wx0, wy1, -1.4, wz)
+                add_battered_box(bm_stone, wx0, wx1, wy0, wy1, wy0, wy1, -2.0, wz)
         # Sturdy right-side low stone gatepost pier with projecting flat schist cap stone
-        add_box(bm_stone, 0.74, 1.48, -1.38, -0.68, -1.4, 1.46)
+        add_box(bm_stone, 0.74, 1.48, -1.38, -0.68, -2.0, 1.46)
         add_box(bm_stone, 0.66, 1.56, -1.46, -0.60, 1.46, 1.62)
         box_project_uvs(bm_stone, scale=0.50)
         create_mesh_obj("VineyardStairMasonry", bm_stone, mat_stone)
@@ -1401,8 +1403,8 @@ def _build_in_blender(out_dir: pathlib.Path, preview_dir: pathlib.Path | None) -
     # -----------------------------------------------------------------------
     with tempfile.TemporaryDirectory(prefix="clavau_tex_") as td:
         tex = generate_textures(pathlib.Path(td))
-        build_dry_stone_wall(tex, out_dir / "clavau_dry_stone_wall_6m.glb", length=6.0, height=2.3, skirt=1.8, pilaster_xs=[], seed=11)
-        build_dry_stone_wall(tex, out_dir / "clavau_dry_stone_wall_10m.glb", length=10.0, height=2.6, skirt=2.0, pilaster_xs=[-2.4, 2.4], seed=22)
+        build_dry_stone_wall(tex, out_dir / "clavau_dry_stone_wall_6m.glb", length=6.0, height=2.3, skirt=2.4, pilaster_xs=[], seed=11)
+        build_dry_stone_wall(tex, out_dir / "clavau_dry_stone_wall_10m.glb", length=10.0, height=2.6, skirt=2.8, pilaster_xs=[-2.4, 2.4], seed=22)
         build_vine_trellis_row(tex, out_dir / "clavau_vine_trellis_row_6m.glb", seed=33)
         build_mazot_guerite(tex, out_dir / "clavau_mazot_guerite.glb")
         build_barrel_crate_stack(tex, out_dir / "clavau_barrel_crate_stack.glb")

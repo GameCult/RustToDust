@@ -81,39 +81,61 @@ void main() {
     vec2 outUv = in_uv;
 
     if (isTussock) {
-        // Per-blade irregular unkempt height & droop modulation for Valais steppe realism
+        // Exact per-blade basis matching BuildSharedGeometryBuffers (5 blades, cardPhase = b / 5.0)
+        int bIdx = clamp(int(floor(cardPhase * 5.0 + 0.5)), 0, 4);
+        const float BLADE_AZ[5] = float[5](0.05, 1.31, 2.55, 3.84, 5.10);
+        const float BLADE_HALF_W[5] = float[5](0.020, 0.023, 0.019, 0.022, 0.020);
+        float bAz = BLADE_AZ[bIdx];
+        vec2 bOut = vec2(cos(bAz), sin(bAz));
+        vec2 bRight = vec2(bOut.y, -bOut.x); // cross(Up, outDir) in RHS
+
+        // Slim close-range blades to delicate Valais alpine fescue wisps, slightly fuller on rocky scree tufts so they read as cushions not dark hair-sticks
+        bool isRockyBladePre = (biomeKind >= 0.10 && biomeKind < 0.19);
+        float nearSlim = mix(isRockyBladePre ? 0.36 : 0.24, 1.0, smoothstep(2.5, 16.0, camDist));
+        float tipSlim = mix(1.0, 0.68, tip);
+        float segW = (tip < 0.15) ? 1.00 : ((tip < 0.52) ? 0.78 : ((tip < 0.85) ? 0.44 : 0.0));
+        float sideSign = (in_uv.x - 0.5) * 2.0; // -1 left, +1 right, 0 apex
+        float exactHw = BLADE_HALF_W[bIdx] * segW * scale;
+        localP.xz -= bRight * (sideSign * exactHw * (1.0 - nearSlim * tipSlim));
+
+        // Per-blade irregular unkempt height, organic arch droop & lateral curl for Valais alpine steppe realism
         float bladeJitter = fract(rndSeed * 13.37 + cardPhase * 5.71);
+        float curlSign = (fract(rndSeed * 29.7 + cardPhase * 11.3) > 0.5) ? 1.0 : -1.0;
+        bool isRockyBlade = (biomeKind >= 0.10 && biomeKind < 0.19);
         bool isShaggyWeed = (biomeKind >= 0.19 && biomeKind < 0.32);
         bool isFloralSpeck = (biomeKind >= 0.32 && biomeKind < 0.48);
 
         if (isShaggyWeed) {
-            // Shaggy weeds & dry seed stalks: 3 upright scraggly tall stalks (blades 0, 2, 4) + 2 coarse basal leaves
+            // Shaggy weeds & dry seed stalks: compact on rocky verge (biomeKind >= 0.24) so zero spiky X-stalks poke up
+            bool isRockyVergeWeed = (biomeKind >= 0.24);
             bool isTallStalk = (cardPhase < 0.10 || (cardPhase > 0.30 && cardPhase < 0.50) || cardPhase > 0.70);
             if (isTallStalk) {
-                localP.y *= mix(1.38, 1.72, bladeJitter);
-                localP.xz *= mix(0.62, 0.78, tip);
-                // Irregular ragged seed-plume bulge along upper stem
-                float plume = sin(clamp((tip - 0.35) * 4.8, 0.0, 3.14159)) * 0.022 * scale;
-                localP.xz += normalize(localP.xz + vec2(1e-4, 0.0)) * plume * (in_uv.x - 0.5) * 2.0;
+                localP.y *= isRockyVergeWeed ? mix(0.84, 1.06, bladeJitter) : mix(1.12, 1.42, bladeJitter);
+                localP.xz *= mix(0.56, 0.70, tip);
+                float stalkDroop = tip * tip * (0.04 + 0.05 * bladeJitter) * scale;
+                localP.y = max(0.0, localP.y - stalkDroop * 0.35);
+                localP.xz += bOut * (stalkDroop * 0.70) + bRight * (curlSign * 0.012 * tip * tip * scale);
             } else {
-                localP.y *= mix(0.68, 0.92, bladeJitter);
-                localP.xz *= 1.18;
+                localP.y *= mix(0.58, 0.82, bladeJitter);
+                float basalDroop = tip * tip * (0.06 + 0.08 * bladeJitter) * scale;
+                localP.y = max(0.0, localP.y - basalDroop * 0.50);
+                localP.xz += bOut * (basalDroop * 0.85);
             }
         } else if (isFloralSpeck) {
             // Sparse localized floral specks: 2 slender stems (blades 1, 3) carry tiny muted flower heads at apex
             bool isFlowerStem = ((cardPhase > 0.12 && cardPhase < 0.28) || (cardPhase > 0.52 && cardPhase < 0.68));
             if (isFlowerStem) {
-                localP.y *= mix(1.18, 1.38, bladeJitter);
-                localP.xz *= mix(0.70, 0.58, tip);
+                localP.y *= mix(1.06, 1.26, bladeJitter);
+                localP.xz *= mix(0.62, 0.52, tip);
             } else {
-                localP.y *= mix(0.75, 1.02, bladeJitter);
+                localP.y *= mix(0.68, 0.94, bladeJitter);
             }
         } else {
-            // Coarse dry steppe fescue/brome: uneven unkempt blade heights & arched droop
-            localP.y *= mix(0.76, 1.24, bladeJitter);
-            float extraDroop = tip * tip * (0.04 + 0.08 * bladeJitter) * scale;
-            localP.y = max(0.0, localP.y - extraDroop * 0.45);
-            localP.xz *= (1.0 + extraDroop * 0.85);
+            // Fine alpine fescue/brome: low outward-splaying tufted cushions on rocky slopes (zero vertical X-billboard spikes)
+            localP.y *= isRockyBlade ? mix(0.56, 0.84, bladeJitter) : mix(0.70, 1.12, bladeJitter);
+            float extraDroop = tip * tip * (isRockyBlade ? (0.045 + 0.075 * bladeJitter) : (0.05 + 0.09 * bladeJitter)) * scale;
+            localP.y = max(0.0, localP.y - extraDroop * 0.42);
+            localP.xz += bOut * (extraDroop * (isRockyBlade ? 0.92 : 0.72)) + bRight * (curlSign * sin(tip * 2.4) * 0.012 * scale);
         }
 
         // Subtle width-preservation beyond 22m so opaque blades stay dense and anti-aliased at mid-range
@@ -121,6 +143,10 @@ void main() {
         localP.xz *= farWiden;
         // Pass bladePhase in outUv.y for Cmd 0 opaque blades (no atlas V needed)
         outUv.y = cardPhase;
+    } else if (isRock) {
+        // Flatten scree chunks into low weathered limestone cobbles/flagstones embedded in talus (never tall origami wedges)
+        localP.y *= mix(0.38, 0.62, rndSeed);
+        localP.xz *= mix(0.95, 1.28, fract(rndSeed * 7.31 + cardPhase * 3.1));
     } else if (isWildScrub) {
         // Low hugging cushion silhouette on steep Valais rock shelves & embankments
         localP.y *= isCliffScrub ? 0.78 : 0.84;
