@@ -397,6 +397,7 @@ public sealed partial class ClusterLodRenderer : Node3D
     private int _rigidUploadedSectionCount;
     private int _rigidMaxArchetypeChunks;
     private int _rigidArchetypeCount;
+    private volatile bool _rigidSectionReadyForUpload;
     private readonly object _rigidTrackerLock = new();
     private readonly RigidSectionTransformTracker _rigidTracker = new(RigidSectionsMaxCapacity);
     private bool _rigidPinAllPages = true;
@@ -1021,6 +1022,7 @@ public sealed partial class ClusterLodRenderer : Node3D
         }
 
         _rigidPinAllPages = pinAllPages;
+        _rigidSectionReadyForUpload = false;
         EnsureSharedRenderingServerObjects();
         EnsureStreamRenderingServerObjects(stream);
 
@@ -1045,6 +1047,7 @@ public sealed partial class ClusterLodRenderer : Node3D
         catch (Exception ex)
         {
             GD.PrintErr($"ClusterLodRenderer: failed to mount RigidSections '{clodPath}': {ex.Message}");
+            _rigidSectionReadyForUpload = false;
             stream.Asset = null;
             stream.LoadedClodPath = null;
             SetStreamActive(ClusterStreamId.RigidSections, false);
@@ -1057,6 +1060,7 @@ public sealed partial class ClusterLodRenderer : Node3D
 
     public void UnmountRigidSectionLibrary()
     {
+        _rigidSectionReadyForUpload = false;
         lock (_rigidTrackerLock)
         {
             _rigidTracker.Clear();
@@ -1067,6 +1071,34 @@ public sealed partial class ClusterLodRenderer : Node3D
         stream.Asset = null;
         stream.LoadedClodPath = null;
         SetStreamActive(ClusterStreamId.RigidSections, false);
+
+        if (!_isHeadless && RenderingServer.GetRenderingDevice() is not null)
+        {
+            RenderingServer.CallOnRenderThread(Callable.From(() =>
+            {
+                _pageCache.UnmountStream(_rd, (int)ClusterStreamId.RigidSections);
+                if (_rd is not null)
+                {
+                    if (_rigidArchSsboRd.IsValid)
+                    {
+                        _rd.FreeRid(_rigidArchSsboRd);
+                    }
+                    if (stream.ClusterDescSsboRd.IsValid)
+                    {
+                        _rd.FreeRid(stream.ClusterDescSsboRd);
+                    }
+                }
+                _rigidArchSsboRd = default;
+                stream.ClusterDescSsboRd = default;
+                stream.UploadedClusterCount = 0;
+                stream.UploadedPageCount = 0;
+                stream.UploadedGroupCount = 0;
+                _rigidArchetypeCount = 0;
+                _rigidMaxArchetypeChunks = 0;
+                _rigidUploadedSectionCount = 0;
+                _rigidSectionReadyForUpload = false;
+            }));
+        }
     }
 
     public void SetRigidSectionTransforms(ReadOnlySpan<RigidSectionTransformUpdate> updates, bool clearMissing = false)
@@ -1992,11 +2024,14 @@ public sealed partial class ClusterLodRenderer : Node3D
         byte[]? rigidUploadBytes = null;
         int rigidSectionCount = 0;
         bool rigidHadChanges = false;
-        if (activeRigid)
+        if (activeRigid && _rigidSectionReadyForUpload)
         {
             lock (_rigidTrackerLock)
             {
-                rigidSectionCount = _rigidTracker.SnapshotBytesAndCommit(out rigidUploadBytes, out rigidHadChanges);
+                if (_rigidTracker.IsDirty)
+                {
+                    rigidSectionCount = _rigidTracker.SnapshotBytesAndCommit(out rigidUploadBytes, out rigidHadChanges);
+                }
             }
         }
 
@@ -2072,7 +2107,7 @@ public sealed partial class ClusterLodRenderer : Node3D
             }
             if (activeRigid)
             {
-                if ((rigidHadChanges || _rigidUploadedSectionCount != rigidSectionCount) &&
+                if (rigidHadChanges &&
                     rigidUploadBytes is not null &&
                     _rigidInstanceSsboRd.IsValid)
                 {
@@ -2697,6 +2732,7 @@ public sealed partial class ClusterLodRenderer : Node3D
         }
         if (_rdFailed || _rd is null)
         {
+            _rigidSectionReadyForUpload = false;
             return;
         }
 
@@ -2704,6 +2740,12 @@ public sealed partial class ClusterLodRenderer : Node3D
         _rigidArchSsboRd = _rd.StorageBufferCreate((uint)archBytes.Length, archBytes);
         _rigidArchetypeCount = archCount;
         _rigidMaxArchetypeChunks = maxArchChunks;
+        _rigidSectionReadyForUpload = _rdInitialized
+            && !_rdFailed
+            && _rigidArchetypeCount > 0
+            && _rigidInstanceSsboRd.IsValid
+            && _rigidArchSsboRd.IsValid
+            && _pageCache.IsStreamMounted((int)ClusterStreamId.RigidSections);
     }
 
     private void RenderThreadDispatchRigidSections(ClusterStream stream, FrameDispatchParams p)
@@ -3055,6 +3097,7 @@ public sealed partial class ClusterLodRenderer : Node3D
 
     private void RenderThreadDisposeResources()
     {
+        _rigidSectionReadyForUpload = false;
         RenderingDevice? rd = _rd;
         _rd = null;
         _rdInitialized = false;

@@ -13,7 +13,6 @@ uniform bool u_is_shadow_pass = false;
 uniform float u_roughness = 0.62;
 uniform float u_metallic = 0.15;
 
-varying vec3 v_world_normal;
 varying vec2 v_uv;
 varying vec4 v_tint;
 varying float v_edge_ao;
@@ -66,7 +65,6 @@ void vertex() {
 		VERTEX = p0;
 		NORMAL = vec3(0.0, 1.0, 0.0);
 		UV = vec2(0.0);
-		v_world_normal = vec3(0.0, 1.0, 0.0);
 		v_uv = vec2(0.0);
 		v_tint = vec4(1.0);
 		v_edge_ao = 1.0;
@@ -86,7 +84,6 @@ void vertex() {
 		if (u_is_shadow_pass) {
 			NORMAL = vec3(0.0, 1.0, 0.0);
 			UV = vec2(0.0);
-			v_world_normal = vec3(0.0, 1.0, 0.0);
 			v_uv = vec2(0.0);
 			v_tint = vec4(1.0);
 			v_edge_ao = 1.0;
@@ -104,7 +101,6 @@ void vertex() {
 
 			NORMAL = nrm;
 			UV = uv;
-			v_world_normal = normalize(MODEL_NORMAL_MATRIX * nrm);
 			v_uv = uv;
 			v_tint = COLOR;
 			v_edge_ao = mix(0.35, 1.0, attr1_ao);

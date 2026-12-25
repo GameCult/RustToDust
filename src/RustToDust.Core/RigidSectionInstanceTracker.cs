@@ -218,13 +218,19 @@ public sealed class RigidSectionTransformTracker
     }
 
     /// <summary>
-    /// Copies the current dense instance buffer into a newly-sized or existing byte array for GPU upload,
-    /// then latches <see cref="CommitFrame"/> so stationary sections emit zero velocity on the next frame.
+    /// Snapshots the current dense instance buffer into a newly-sized byte array for GPU upload
+    /// and latches <see cref="CommitFrame"/> when <see cref="IsDirty"/> is true.
+    /// Returns <see langword="false"/> with <see cref="Array.Empty{T}"/> and zero heap allocation when not dirty.
     /// </summary>
-    public int SnapshotBytesAndCommit(out byte[] bytes, out bool hadChanges)
+    public bool TrySnapshotDirtyBytes(out byte[] bytes, out int count)
     {
-        hadChanges = _dirty;
-        int count = _count;
+        count = _count;
+        if (!_dirty)
+        {
+            bytes = Array.Empty<byte>();
+            return false;
+        }
+
         int byteLen = Math.Max(16, count * Marshal.SizeOf<GpuRigidSectionInstance>());
         bytes = new byte[byteLen];
         if (count > 0)
@@ -233,6 +239,17 @@ public sealed class RigidSectionTransformTracker
         }
 
         CommitFrame();
+        return true;
+    }
+
+    /// <summary>
+    /// Copies the current dense instance buffer into a newly-sized byte array for GPU upload when dirty,
+    /// then latches <see cref="CommitFrame"/> so stationary sections emit zero velocity on the next frame.
+    /// Performs zero heap allocation when <see cref="IsDirty"/> is false.
+    /// </summary>
+    public int SnapshotBytesAndCommit(out byte[] bytes, out bool hadChanges)
+    {
+        hadChanges = TrySnapshotDirtyBytes(out bytes, out int count);
         return count;
     }
 

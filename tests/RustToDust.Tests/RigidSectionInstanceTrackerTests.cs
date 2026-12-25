@@ -115,6 +115,37 @@ public sealed class RigidSectionInstanceTrackerTests
     }
 
     [Fact]
+    public void TrySnapshotDirtyBytes_WhenNotDirtyAfterCommit_ReturnsFalseWithZeroHeapAllocation()
+    {
+        var tracker = new RigidSectionTransformTracker(16);
+        tracker.ApplyUpdates(new[] { new RigidSectionTransformUpdate(9u, 1u, Matrix4x4.CreateTranslation(2f, 3f, 4f)) });
+        tracker.CommitFrame();
+        Assert.False(tracker.IsDirty);
+
+        // Warm JIT before measuring per-thread allocations
+        _ = tracker.TrySnapshotDirtyBytes(out _, out _);
+        _ = tracker.SnapshotBytesAndCommit(out _, out _);
+
+        long beforeTry = GC.GetAllocatedBytesForCurrentThread();
+        bool dirtyTry = tracker.TrySnapshotDirtyBytes(out byte[] bytesTry, out int countTry);
+        long afterTry = GC.GetAllocatedBytesForCurrentThread();
+
+        Assert.False(dirtyTry);
+        Assert.Equal(1, countTry);
+        Assert.Same(Array.Empty<byte>(), bytesTry);
+        Assert.Equal(0L, afterTry - beforeTry);
+
+        long beforeSnap = GC.GetAllocatedBytesForCurrentThread();
+        int countSnap = tracker.SnapshotBytesAndCommit(out byte[] bytesSnap, out bool hadChangesSnap);
+        long afterSnap = GC.GetAllocatedBytesForCurrentThread();
+
+        Assert.False(hadChangesSnap);
+        Assert.Equal(1, countSnap);
+        Assert.Same(Array.Empty<byte>(), bytesSnap);
+        Assert.Equal(0L, afterSnap - beforeSnap);
+    }
+
+    [Fact]
     public void ClearMissing_RemovesAbsentSections_AndPreservesRemaining()
     {
         var tracker = new RigidSectionTransformTracker(16);
