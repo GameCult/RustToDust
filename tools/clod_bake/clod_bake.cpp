@@ -155,6 +155,7 @@ struct BuiltCluster
     std::vector<ClodVertex24> verts24;
     std::vector<uint8_t> tris;
     uint32_t buildOrder = 0;
+    bool isHorizonProxy = false;
 };
 
 static uint16_t readU16LE(const uint8_t* p)
@@ -1222,6 +1223,8 @@ struct FoliageSpeciesStats
     uint32_t rootCount = 0;
     uint32_t clusterOffset = 0;
     uint32_t clusterCount = 0;
+    uint32_t horizonClusterIdx = 0;
+    uint32_t horizonTriCount = 0;
     float maxRootError = 0.0f;
 };
 
@@ -1358,6 +1361,8 @@ struct KitArchetypeStats
     uint32_t rootCount = 0;
     uint32_t clusterOffset = 0;
     uint32_t clusterCount = 0;
+    uint32_t horizonClusterIdx = 0;
+    uint32_t horizonTriCount = 0;
     float maxRootError = 0.0f;
 };
 
@@ -1609,8 +1614,8 @@ static void writeClod(
     else if (kitPackMode)
     {
         cfg.cluster_spatial = true;
+        cfg.simplify_permissive = true;
         cfg.simplify_fallback_sloppy = false;
-        cfg.simplify_fallback_permissive = false;
         cfg.simplify_preserve_folds = true;
     }
     else if (vertexStride == 24u)
@@ -1794,6 +1799,207 @@ static void writeClod(
     if (allClusters.empty())
         throw std::runtime_error("clodBuild produced zero clusters");
 
+    // In --kit-pack mode, build 1 merged <=32-tri/<=64-vert horizon proxy cluster per archetype
+    // so Stage A can render far bays & shadows through a 96-vert FarDummyMesh instead of expanding
+    // ~6.13 semantic root clusters per bay.
+    if (kitPackMode && kitStats)
+    {
+        const uint8_t horizonLod = std::max<uint8_t>(1u, maxLodLevel);
+        for (const auto& st : *kitStats)
+        {
+            std::vector<InputVertex> mergedVerts;
+            std::vector<uint32_t> mergedIndices;
+            double slotArea[32] = {};
+
+            for (const auto& mat : materials)
+            {
+                if (mat.materialId != static_cast<uint8_t>(st.archetypeIdx) || mat.indices.empty())
+                    continue;
+                uint32_t baseV = static_cast<uint32_t>(mergedVerts.size());
+                mergedVerts.insert(mergedVerts.end(), mat.vertices.begin(), mat.vertices.end());
+                mergedIndices.reserve(mergedIndices.size() + mat.indices.size());
+                for (size_t ii = 0; ii + 2 < mat.indices.size(); ii += 3)
+                {
+                    uint32_t a = mat.indices[ii + 0];
+                    uint32_t b = mat.indices[ii + 1];
+                    uint32_t c = mat.indices[ii + 2];
+                    const InputVertex& va = mat.vertices[a];
+                    const InputVertex& vb = mat.vertices[b];
+                    const InputVertex& vc = mat.vertices[c];
+                    float e1x = vb.pos[0] - va.pos[0], e1y = vb.pos[1] - va.pos[1], e1z = vb.pos[2] - va.pos[2];
+                    float e2x = vc.pos[0] - va.pos[0], e2y = vc.pos[1] - va.pos[1], e2z = vc.pos[2] - va.pos[2];
+                    float cx = e1y * e2z - e1z * e2y;
+                    float cy = e1z * e2x - e1x * e2z;
+                    float cz = e1x * e2y - e1y * e2x;
+                    double area = 0.5 * std::sqrt(static_cast<double>(cx * cx + cy * cy + cz * cz));
+                    uint8_t slot = va.attr[0] < 32u ? va.attr[0] : 31u;
+                    slotArea[slot] += area;
+
+                    mergedIndices.push_back(baseV + a);
+                    mergedIndices.push_back(baseV + b);
+                    mergedIndices.push_back(baseV + c);
+                }
+            }
+
+            uint8_t dominantSlot = 31u;
+            double bestArea = -1.0;
+            for (uint8_t s = 0; s < 32u; ++s)
+            {
+                if (slotArea[s] > bestArea)
+                {
+                    bestArea = slotArea[s];
+                    dominantSlot = s;
+                }
+            }
+
+            std::vector<InputVertex> proxyVerts;
+            std::vector<uint8_t> proxyTris;
+
+            auto trySloppyTarget = [&](size_t targetTris) -> bool {
+                if (mergedIndices.empty() || mergedVerts.empty())
+                    return false;
+                std::vector<uint32_t> simpIdx(mergedIndices.size());
+                float simpErr = 0.0f;
+                size_t outIdxCount = meshopt_simplifySloppy(
+                    simpIdx.data(),
+                    mergedIndices.data(),
+                    mergedIndices.size(),
+                    &mergedVerts[0].pos[0],
+                    mergedVerts.size(),
+                    sizeof(InputVertex),
+                    nullptr,
+                    targetTris * 3u,
+                    1.0f,
+                    &simpErr);
+                simpIdx.resize(outIdxCount);
+
+                // Filter out degenerate triangles
+                std::vector<uint32_t> cleanIdx;
+                cleanIdx.reserve(simpIdx.size());
+                for (size_t ii = 0; ii + 2 < simpIdx.size(); ii += 3)
+                {
+                    uint32_t a = simpIdx[ii + 0];
+                    uint32_t b = simpIdx[ii + 1];
+                    uint32_t c = simpIdx[ii + 2];
+                    if (a == b || b == c || c == a) continue;
+                    cleanIdx.push_back(a);
+                    cleanIdx.push_back(b);
+                    cleanIdx.push_back(c);
+                }
+
+                size_t triCount = cleanIdx.size() / 3u;
+                if (triCount == 0 || triCount > 32u)
+                    return false;
+
+                std::map<uint32_t, uint8_t> vertRemap;
+                std::vector<InputVertex> localV;
+                std::vector<uint8_t> localT;
+                localT.reserve(cleanIdx.size());
+                for (uint32_t gi : cleanIdx)
+                {
+                    auto it = vertRemap.find(gi);
+                    if (it == vertRemap.end())
+                    {
+                        if (localV.size() >= 64u)
+                            return false;
+                        uint8_t ni = static_cast<uint8_t>(localV.size());
+                        vertRemap.emplace(gi, ni);
+                        localV.push_back(mergedVerts[gi]);
+                        localT.push_back(ni);
+                    }
+                    else
+                    {
+                        localT.push_back(it->second);
+                    }
+                }
+                if (localV.empty() || localV.size() > 64u)
+                    return false;
+
+                proxyVerts = std::move(localV);
+                proxyTris = std::move(localT);
+                return true;
+            };
+
+            if (!trySloppyTarget(32u) && !trySloppyTarget(20u) && !trySloppyTarget(12u))
+            {
+                // Fallback: 12-triangle, 24-vertex AABB box with dominant kit_slot and outward CCW normals
+                proxyVerts.clear();
+                proxyTris.clear();
+                float x0 = st.boundsMin[0], y0 = st.boundsMin[1], z0 = st.boundsMin[2];
+                float x1 = std::max(st.boundsMax[0], x0 + 0.02f);
+                float y1 = std::max(st.boundsMax[1], y0 + 0.02f);
+                float z1 = std::max(st.boundsMax[2], z0 + 0.02f);
+
+                auto addQuad = [&](float ax, float ay, float az,
+                                   float bx, float by, float bz,
+                                   float cx, float cy, float cz,
+                                   float dx, float dy, float dz,
+                                   float nx, float ny, float nz) {
+                    uint8_t base = static_cast<uint8_t>(proxyVerts.size());
+                    auto pushV = [&](float px, float py, float pz, float u, float v) {
+                        InputVertex iv{};
+                        iv.pos[0] = px; iv.pos[1] = py; iv.pos[2] = pz;
+                        iv.normal[0] = nx; iv.normal[1] = ny; iv.normal[2] = nz;
+                        iv.uv[0] = u; iv.uv[1] = v;
+                        iv.attr[0] = dominantSlot;
+                        iv.attr[1] = 220u;
+                        iv.attr[2] = 0u;
+                        iv.attr[3] = 0u;
+                        proxyVerts.push_back(iv);
+                    };
+                    pushV(ax, ay, az, 0.0f, 0.0f);
+                    pushV(bx, by, bz, 1.0f, 0.0f);
+                    pushV(cx, cy, cz, 1.0f, 1.0f);
+                    pushV(dx, dy, dz, 0.0f, 1.0f);
+                    proxyTris.push_back(base + 0); proxyTris.push_back(base + 1); proxyTris.push_back(base + 2);
+                    proxyTris.push_back(base + 0); proxyTris.push_back(base + 2); proxyTris.push_back(base + 3);
+                };
+                // +Z, -Z, +X, -X, +Y, -Y (CCW outward)
+                addQuad(x0,y0,z1, x1,y0,z1, x1,y1,z1, x0,y1,z1,  0, 0, 1);
+                addQuad(x1,y0,z0, x0,y0,z0, x0,y1,z0, x1,y1,z0,  0, 0,-1);
+                addQuad(x1,y0,z1, x1,y0,z0, x1,y1,z0, x1,y1,z1,  1, 0, 0);
+                addQuad(x0,y0,z0, x0,y0,z1, x0,y1,z1, x0,y1,z0, -1, 0, 0);
+                addQuad(x0,y1,z1, x1,y1,z1, x1,y1,z0, x0,y1,z0,  0, 1, 0);
+                addQuad(x0,y0,z0, x1,y0,z0, x1,y0,z1, x0,y0,z1,  0,-1, 0);
+            }
+
+            BuiltCluster hc;
+            hc.buildOrder = buildOrderCounter++;
+            hc.isHorizonProxy = true;
+            std::memset(&hc.entry, 0, sizeof(hc.entry));
+            hc.entry.sphereCenter[0] = st.canonCenter[0];
+            hc.entry.sphereCenter[1] = st.canonCenter[1];
+            hc.entry.sphereCenter[2] = st.canonCenter[2];
+            hc.entry.sphereRadius = st.canonRadius;
+            hc.entry.parentSphereCenter[0] = st.canonCenter[0];
+            hc.entry.parentSphereCenter[1] = st.canonCenter[1];
+            hc.entry.parentSphereCenter[2] = st.canonCenter[2];
+            hc.entry.parentSphereRadius = st.canonRadius;
+            hc.entry.error = 0.0f;
+            hc.entry.parentError = std::numeric_limits<float>::infinity();
+            hc.entry.vertexCount = static_cast<uint8_t>(proxyVerts.size());
+            hc.entry.triangleCount = static_cast<uint8_t>(proxyTris.size() / 3u);
+            hc.entry.lodLevel = horizonLod;
+            hc.entry.materialId = static_cast<uint8_t>(st.archetypeIdx);
+
+            hc.verts16.resize(proxyVerts.size());
+            for (size_t vi = 0; vi < proxyVerts.size(); ++vi)
+            {
+                const InputVertex& iv = proxyVerts[vi];
+                ClodVertex16& ov = hc.verts16[vi];
+                ov.posQ[0] = quantizeAxisU16(iv.pos[0], boundsMin[0], boundsMax[0]);
+                ov.posQ[1] = quantizeAxisU16(iv.pos[1], boundsMin[1], boundsMax[1]);
+                ov.posQ[2] = quantizeAxisU16(iv.pos[2], boundsMin[2], boundsMax[2]);
+                encodeOctNormal(iv.normal, ov.octN);
+                ov.uvH[0] = meshopt_quantizeHalf(iv.uv[0]);
+                ov.uvH[1] = meshopt_quantizeHalf(iv.uv[1]);
+                std::memcpy(ov.attr, iv.attr, 4);
+            }
+            hc.tris = std::move(proxyTris);
+            allClusters.push_back(std::move(hc));
+        }
+    }
+
     // Hard post-bake assertion for 24B mode: zero attribute bleed across any triangle in any cluster/LOD
     if (vertexStride == 24u)
     {
@@ -1851,6 +2057,7 @@ static void writeClod(
         else if (kitPackMode)
         {
             if (a.entry.materialId != b.entry.materialId) return a.entry.materialId < b.entry.materialId;
+            if (a.isHorizonProxy != b.isHorizonProxy) return !a.isHorizonProxy;
         }
         if (a.entry.lodLevel != b.entry.lodLevel) return a.entry.lodLevel > b.entry.lodLevel;
         if (a.entry.materialId != b.entry.materialId) return a.entry.materialId < b.entry.materialId;
@@ -2090,6 +2297,8 @@ static void writeClod(
             st.rootCount = 0;
             st.clusterOffset = 0;
             st.clusterCount = 0;
+            st.horizonClusterIdx = 0;
+            st.horizonTriCount = 0;
             st.maxRootError = 0.0f;
             archToStatIdx[st.archetypeIdx] = i;
         }
@@ -2107,8 +2316,15 @@ static void writeClod(
             else if (ci != st.rootOffset + st.rootCount)
                 throw std::runtime_error("Kit root slice is not contiguous for archetype " + std::to_string(arch));
             st.rootCount++;
-            if (std::isfinite(ce.error) && ce.error > st.maxRootError)
+            if (allClusters[rootIdx[ci]].isHorizonProxy)
+            {
+                st.horizonClusterIdx = ci;
+                st.horizonTriCount = ce.triangleCount;
+            }
+            else if (std::isfinite(ce.error) && ce.error > st.maxRootError)
+            {
                 st.maxRootError = ce.error;
+            }
         }
         for (uint32_t ci = rootEnd; ci < hdr.clusterCount; ++ci)
         {
@@ -2147,6 +2363,8 @@ static void writeClod(
                  << "      \"rootCount\": " << st.rootCount << ",\n"
                  << "      \"clusterOffset\": " << st.clusterOffset << ",\n"
                  << "      \"clusterCount\": " << st.clusterCount << ",\n"
+                 << "      \"horizonClusterIdx\": " << st.horizonClusterIdx << ",\n"
+                 << "      \"horizonTriCount\": " << st.horizonTriCount << ",\n"
                  << "      \"boundsMin\": [" << st.boundsMin[0] << ", " << st.boundsMin[1] << ", " << st.boundsMin[2] << "],\n"
                  << "      \"boundsMax\": [" << st.boundsMax[0] << ", " << st.boundsMax[1] << ", " << st.boundsMax[2] << "],\n"
                  << "      \"canonCenter\": [" << st.canonCenter[0] << ", " << st.canonCenter[1] << ", " << st.canonCenter[2] << "],\n"
