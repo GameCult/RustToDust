@@ -163,7 +163,7 @@ public partial class WorldCityRenderer : Node3D
     public int ActiveLod1TileCount { get; private set; }
     public int ActiveKitTileCount { get; private set; }
     private bool _cityKitOwnedByClod;
-    private Action<SionCityCatalog, SionCityDestructionState?, TerrainField?, int, int>? _syncCityKitDestructionTile;
+    private Action<SionCityCatalog?, SionCityDestructionState?, TerrainField?, int, int>? _syncCityKitDestructionTile;
     private readonly int[] _cityKitSyncedRenderVer = new int[SionCityCatalog.TileCount];
 
     public bool CityKitOwnedByClod
@@ -186,7 +186,7 @@ public partial class WorldCityRenderer : Node3D
         }
     }
 
-    public void BindCityKitDestructionSync(Action<SionCityCatalog, SionCityDestructionState?, TerrainField?, int, int>? callback)
+    public void BindCityKitDestructionSync(Action<SionCityCatalog?, SionCityDestructionState?, TerrainField?, int, int>? callback)
     {
         _syncCityKitDestructionTile = callback;
     }
@@ -776,7 +776,8 @@ public partial class WorldCityRenderer : Node3D
         {
             _boundDestruction = destruction;
             ResetGlobalDamageTexture();
-        Array.Clear(_cityKitSyncedRenderVer, 0, _cityKitSyncedRenderVer.Length);
+            Array.Clear(_cityKitSyncedRenderVer, 0, _cityKitSyncedRenderVer.Length);
+            _syncCityKitDestructionTile?.Invoke(_boundCatalog, null, null, -1, -1);
             bool anyTileInvalidated = builtEntriesNow;
             for (int i = 0; i < _tiles.Count; i++)
             {
@@ -1724,7 +1725,7 @@ public partial class WorldCityRenderer : Node3D
                 LastRebuildMs = (System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
             }
 
-            if (entry.PendingDamagedKit is { } kit &&
+            if (!_cityKitOwnedByClod && entry.PendingDamagedKit is { } kit &&
                 (!entry.HasKitBuilt || entry.KitRenderVer != curRenderVer) &&
                 (SynchronousStreaming || kitRebuildsThisFrame < MaxDamagedKitRebuildsPerFrame))
             {
@@ -3089,6 +3090,7 @@ public partial class WorldCityRenderer : Node3D
         _damageWarmupFrames = 0;
         ResetGlobalDamageTexture();
         Array.Clear(_cityKitSyncedRenderVer, 0, _cityKitSyncedRenderVer.Length);
+        _syncCityKitDestructionTile?.Invoke(_boundCatalog, null, null, -1, -1);
         if (_damagePrewarmInstance is not null)
         {
             _damagePrewarmInstance.Visible = false;

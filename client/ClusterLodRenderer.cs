@@ -161,6 +161,7 @@ public sealed partial class ClusterLodRenderer : Node3D
     [StructLayout(LayoutKind.Sequential, Pack = 4)]
     private struct KitCullUbo
     {
+        public Vector4 PrevVp0, PrevVp1, PrevVp2, PrevVp3;
         public Vector4 Frustum0, Frustum1, Frustum2, Frustum3, Frustum4, Frustum5;
         public Vector4 CamPosAndNear;
         public Vector4 LodParams;    // x = pxPerM, y = mainErrPx, z = nearMaxDistM, w = shadowMaxDistM
@@ -176,6 +177,11 @@ public sealed partial class ClusterLodRenderer : Node3D
         public uint HasDamageTex;
         public uint DmgTexWidth;
         public uint DmgTexHeight;
+        public uint HasPrevHiZ;
+        public uint HiZWidth;
+        public uint HiZHeight;
+        public uint HiZMipCount;
+        public Vector4 PrevCamPos;
     }
 
     private readonly struct FrameDispatchParams
@@ -440,7 +446,7 @@ public sealed partial class ClusterLodRenderer : Node3D
             CityKitNearMaxMainInstances,
             CityKitMaxShadowInstances,
             maxCandidateOccluded: 64,
-            enableHiZCulling: false,
+            enableHiZCulling: true,
             useColorFormat: true,
             pinAllPages: true,
             isInstanced: true,
@@ -938,6 +944,7 @@ public sealed partial class ClusterLodRenderer : Node3D
         {
             return;
         }
+        Array.Clear(_kitBayStateWords, dirtyStartWord, dirtyWordCount);
         for (int i = 0; i < hiddenBayIndices.Count; i++)
         {
             int idx = hiddenBayIndices[i];
@@ -946,7 +953,15 @@ public sealed partial class ClusterLodRenderer : Node3D
                 _kitBayStateWords[idx >> 5] |= 1u << (idx & 31);
             }
         }
+        UploadCityKitBayStateRange(dirtyStartWord, dirtyWordCount);
+    }
 
+    private void UploadCityKitBayStateRange(int dirtyStartWord, int dirtyWordCount)
+    {
+        if (dirtyStartWord < 0 || dirtyWordCount <= 0 || dirtyStartWord + dirtyWordCount > _kitBayStateWords.Length)
+        {
+            return;
+        }
         byte[] sliceBytes = new byte[dirtyWordCount * 4];
         MemoryMarshal.AsBytes(_kitBayStateWords.AsSpan(dirtyStartWord, dirtyWordCount)).CopyTo(sliceBytes);
         uint byteOffset = (uint)(dirtyStartWord * 4);
@@ -961,7 +976,7 @@ public sealed partial class ClusterLodRenderer : Node3D
     }
 
     private void SyncCityKitDestructionTile(
-        SionCityCatalog catalog,
+        SionCityCatalog? catalog,
         SionCityDestructionState? destruction,
         TerrainField? terrain,
         int tx,
@@ -972,9 +987,8 @@ public sealed partial class ClusterLodRenderer : Node3D
             return;
         }
 
-        if (destruction is null || tx < 0 || tz < 0)
+        if (catalog is null || destruction is null || tx < 0 || tz < 0)
         {
-            Array.Clear(_kitBayStateWords, 0, _kitBayStateWords.Length);
             SyncCityKitHiddenBays(Array.Empty<int>(), 0, _kitBayStateWords.Length);
             return;
         }
@@ -1030,7 +1044,7 @@ public sealed partial class ClusterLodRenderer : Node3D
 
         if (maxWord >= minWord)
         {
-            SyncCityKitHiddenBays(Array.Empty<int>(), minWord, maxWord - minWord + 1);
+            UploadCityKitBayStateRange(minWord, maxWord - minWord + 1);
         }
     }
 
@@ -2260,12 +2274,36 @@ public sealed partial class ClusterLodRenderer : Node3D
             dmgH = 1;
         }
 
-        float kitMainErrPx = p.MainErrorBudgetPx * 1.4f;
-        float kitNearMaxDistM = 135f;
-        float kitShadowMaxDistM = MathF.Min(p.ShadowMaxDistM, 240f);
+        bool hasPrevHiZ = false;
+        Rid prevHiZRd = _fallbackHiZRid;
+        Vector2I hiZSize = new(1, 1);
+        int hiZMips = 1;
+        Projection prevVp = Projection.Identity;
+        Vector3 prevCamPos = p.CamPos;
+
+        if (stream.EnableHiZCulling &&
+            _hiZEffect is not null &&
+            _hiZEffect.TryGetPrevHiZState(out Rid candHiZ, out Vector2I candSize, out int candMips, out Projection candVp, out Vector3 candCamPos) &&
+            _rd.TextureIsValid(candHiZ))
+        {
+            hasPrevHiZ = true;
+            prevHiZRd = candHiZ;
+            hiZSize = candSize;
+            hiZMips = candMips;
+            prevVp = candVp;
+            prevCamPos = candCamPos;
+        }
+
+        float kitMainErrPx = p.MainErrorBudgetPx * 2.4f;
+        float kitNearMaxDistM = 70f;
+        float kitShadowMaxDistM = MathF.Min(p.ShadowMaxDistM, 65f);
 
         var ubo = new KitCullUbo
         {
+            PrevVp0 = prevVp.X,
+            PrevVp1 = prevVp.Y,
+            PrevVp2 = prevVp.Z,
+            PrevVp3 = prevVp.W,
             Frustum0 = p.Frustum0,
             Frustum1 = p.Frustum1,
             Frustum2 = p.Frustum2,
@@ -2285,7 +2323,12 @@ public sealed partial class ClusterLodRenderer : Node3D
             MaxShadowInstances = (uint)stream.MaxShadowInstances,
             HasDamageTex = hasDamageTex ? 1u : 0u,
             DmgTexWidth = (uint)dmgW,
-            DmgTexHeight = (uint)dmgH
+            DmgTexHeight = (uint)dmgH,
+            HasPrevHiZ = hasPrevHiZ ? 1u : 0u,
+            HiZWidth = (uint)hiZSize.X,
+            HiZHeight = (uint)hiZSize.Y,
+            HiZMipCount = (uint)hiZMips,
+            PrevCamPos = new Vector4(prevCamPos.X, prevCamPos.Y, prevCamPos.Z, 0f)
         };
         MemoryMarshal.Write(_kitCullUboBytes.AsSpan(0, (int)KitCullUboBytes), in ubo);
         _rd.BufferUpdate(_kitCullUboRid, 0u, KitCullUboBytes, _kitCullUboBytes);
@@ -2309,6 +2352,10 @@ public sealed partial class ClusterLodRenderer : Node3D
         uDmg.AddId(_nearestMipSamplerRid);
         uDmg.AddId(dmgTexRd);
 
+        var uHiZ = new RDUniform { UniformType = RenderingDevice.UniformType.SamplerWithTexture, Binding = 14 };
+        uHiZ.AddId(_nearestMipSamplerRid);
+        uHiZ.AddId(prevHiZRd);
+
         Rid uSetA = UniformSetCacheRD.GetCache(
             _kitStageAShaderRid,
             0,
@@ -2327,7 +2374,8 @@ public sealed partial class ClusterLodRenderer : Node3D
                 MakeSsbo(10, stream.ShadowBufRd),
                 MakeSsbo(11, _kitNearWorklistSsboRd),
                 MakeSsbo(12, _kitStageBDispatchCmdRd),
-                uDmg
+                uDmg,
+                uHiZ
             });
 
         Rid uSetB = UniformSetCacheRD.GetCache(
@@ -2343,7 +2391,9 @@ public sealed partial class ClusterLodRenderer : Node3D
                 MakeSsbo(5, groupResRd),
                 MakeSsbo(6, stream.MainCmdRd),
                 MakeSsbo(7, stream.MainBufRd),
-                MakeSsbo(8, _kitNearWorklistSsboRd)
+                MakeSsbo(8, _kitNearWorklistSsboRd),
+                MakeSsbo(9, stream.FarCmdRd),
+                MakeSsbo(10, stream.FarBufRd)
             });
 
         uint bayGroups = (uint)((_kitUploadedBayCount + 63) / 64);

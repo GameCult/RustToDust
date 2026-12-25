@@ -143,6 +143,30 @@ void vertex() {
 		uint local_vert = fetch_local_index(page_slot, idx_base_texel, tri_idx * 3u + corner, vert_count);
 		int tx = int(base_texel + local_vert * texels_per_vert);
 		uvec4 raw0 = texelFetch(u_page_atlas, ivec2(tx, int(page_slot)), 0);
+
+		// Fast shadow-pass vertex path for CityKit: Stage A already culled collapsed/hidden bays,
+		// so directional shadow cascades only need quantized position (skip raw1, normal, UV, damage tex).
+		if (u_is_shadow_pass && u_is_kit_stream) {
+			vec3 spos = u_bounds_min + vec3(float(raw0.x), float(raw0.y), float(raw0.z)) * (1.0 / 65535.0) * u_bounds_size;
+			VERTEX = spos;
+			NORMAL = vec3(0.0, 1.0, 0.0);
+			UV = vec2(0.0);
+			v_world_pos = spos;
+			v_world_normal = vec3(0.0, 1.0, 0.0);
+			v_uv = vec2(0.0);
+			v_dmg = 0.0;
+			v_strat_id = 1;
+			v_zone_idx = 0;
+			v_pal_id = 0;
+			v_has_win = 0;
+			v_facade_style = 0;
+			v_bldg_slot = 0;
+			v_kit_slot = 0;
+			v_is_civic = 0;
+			v_edge_ao = 1.0;
+			v_roof_ortho_lin = vec3(0.0);
+			v_has_roof_ortho = 0;
+		} else {
 		uvec4 raw1 = texelFetch(u_page_atlas, ivec2(tx + 1, int(page_slot)), 0);
 
 		int zone_idx;
@@ -271,6 +295,7 @@ void vertex() {
 			v_edge_ao = edge_ao;
 			v_roof_ortho_lin = roof_ortho_lin;
 			v_has_roof_ortho = has_roof_ortho;
+		}
 		}
 	}
 }

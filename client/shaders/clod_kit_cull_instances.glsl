@@ -31,12 +31,15 @@ layout(push_constant) uniform PushConstants {
 } pc;
 
 layout(set = 0, binding = 0, std140) uniform KitCullUbo {
+    mat4 prevViewProj;
     vec4 frustumPlanes[6];
     vec4 camPosAndNear;    // xyz = camPos, w = nearPlaneM
     vec4 lodParams;        // x = pxPerMeterAtUnitDist, y = mainErrorBudgetPx, z = nearMaxDistM, w = shadowMaxDistM
     uvec4 counts;          // x = bayCount, y = maxNearMainInstances (65_536), z = maxFarMainInstances (196_608), w = maxNearBays (16_384)
     uvec4 stageBParams;    // x = maxArchetypeChunks, y = pageCount, z = groupCount, w = archetypeCount
     uvec4 shadowAndDmg;    // x = maxShadowInstances (65_536), y = hasDamageTex (0/1), z = dmgTexWidth, w = dmgTexHeight
+    uvec4 hiZParams;       // x = hasPrevHiZ (0/1), y = hiZWidth, z = hiZHeight, w = hiZMipCount
+    vec4 prevCamPos;       // xyz = prevCamPos, w = unused
 } u_cull;
 
 layout(set = 0, binding = 1, std430) readonly buffer BayBuf {
@@ -90,6 +93,7 @@ layout(set = 0, binding = 12, std430) buffer StageBDispatchBuf {
 } b_stageB;
 
 layout(set = 0, binding = 13) uniform sampler2D u_city_damage_tex;
+layout(set = 0, binding = 14) uniform sampler2D u_prevHiZ;
 
 bool sphereInFrustum(vec3 center, float radius) {
     for (int i = 0; i < 6; ++i) {
@@ -99,6 +103,63 @@ bool sphereInFrustum(vec3 center, float radius) {
         }
     }
     return true;
+}
+
+// Conservative previous-frame Reverse-Z min Hi-Z occlusion test
+bool isOccludedByPrevHiZ(vec3 center, float radius) {
+    if (u_cull.hiZParams.x == 0u) {
+        return false;
+    }
+    float nearM = max(0.01, u_cull.camPosAndNear.w);
+    if (distance(u_cull.prevCamPos.xyz, center) <= radius + nearM * 2.0 + 4.0) {
+        return false;
+    }
+
+    vec3 bMin = center - vec3(radius);
+    vec3 bMax = center + vec3(radius);
+
+    vec2 uvMin = vec2(1.0);
+    vec2 uvMax = vec2(0.0);
+    float maxZ = 0.0;
+
+    for (int i = 0; i < 8; ++i) {
+        vec3 corner = vec3(
+            ((i & 1) != 0) ? bMax.x : bMin.x,
+            ((i & 2) != 0) ? bMax.y : bMin.y,
+            ((i & 4) != 0) ? bMax.z : bMin.z
+        );
+        vec4 clip = u_cull.prevViewProj * vec4(corner, 1.0);
+        if (clip.w <= 1e-4) {
+            return false;
+        }
+        vec3 ndc = clip.xyz / clip.w;
+        vec2 uv = ndc.xy * 0.5 + 0.5;
+        uvMin = min(uvMin, uv);
+        uvMax = max(uvMax, uv);
+        maxZ = max(maxZ, ndc.z);
+    }
+
+    if (uvMax.x < 0.0 || uvMax.y < 0.0 || uvMin.x > 1.0 || uvMin.y > 1.0) {
+        return false;
+    }
+
+    uvMin = clamp(uvMin, vec2(0.0), vec2(1.0));
+    uvMax = clamp(uvMax, vec2(0.0), vec2(1.0));
+
+    vec2 hiZSize = vec2(float(u_cull.hiZParams.y), float(u_cull.hiZParams.z));
+    vec2 rectPx = (uvMax - uvMin) * hiZSize;
+    float maxDim = max(rectPx.x, rectPx.y);
+    float mipF = (maxDim > 1.0) ? ceil(log2(maxDim)) : 0.0;
+    int maxMip = max(0, int(u_cull.hiZParams.w) - 1);
+    float mip = clamp(mipF, 0.0, float(maxMip));
+
+    float d00 = textureLod(u_prevHiZ, vec2(uvMin.x, uvMin.y), mip).r;
+    float d10 = textureLod(u_prevHiZ, vec2(uvMax.x, uvMin.y), mip).r;
+    float d01 = textureLod(u_prevHiZ, vec2(uvMin.x, uvMax.y), mip).r;
+    float d11 = textureLod(u_prevHiZ, vec2(uvMax.x, uvMax.y), mip).r;
+    float minDepth = min(min(d00, d10), min(d01, d11));
+
+    return maxZ < minDepth;
 }
 
 vec3 transformKitPoint(vec3 lp, vec3 pos, vec3 sc, float cy, float sy) {
@@ -178,7 +239,7 @@ void main() {
             b_stageB.dispatchCmd[1] = u_cull.stageBParams.x;
             b_stageB.dispatchCmd[2] = 1u;
 
-            b_farCmd.farCmd[1] = min(b_farCmd.farCmd[1], u_cull.counts.z);
+            // FarCmd[1] is clamped in Stage B Mode 2 after Stage B overflow fallback writes
             b_shadowCmd.shadowCmd[1] = min(b_shadowCmd.shadowCmd[1], u_cull.shadowAndDmg.x);
         }
         return;
@@ -226,9 +287,10 @@ void main() {
     float nearM = max(0.01, u_cull.camPosAndNear.w);
     float dist = max(distance(camPos, worldCenter) - worldRadius, nearM);
 
-    // 1. Shadow pass: NO camera frustum reject and NO backface reject (behind-camera walls cast shadows)
+    // 1. Shadow pass: conservative padded frustum cull (30m margin preserves behind-camera shadow casters)
+    //    and distance cap so shadow cascades aren't flooded by out-of-view bays (CityRcga casts full building silhouettes)
     float shadowDist = distance(camPos, worldCenter) - worldRadius;
-    if (shadowDist <= u_cull.lodParams.w) {
+    if (shadowDist <= u_cull.lodParams.w && sphereInFrustum(worldCenter, worldRadius + 30.0)) {
         GpuClodCluster hc = b_clusters.clusters[arch.horizonMeta.x];
         uint pageId = hc.meta.x;
         uint atlasSlot = (pageId < u_cull.stageBParams.y) ? b_pageResident.slots[pageId] : 0xFFFFFFFFu;
@@ -245,6 +307,13 @@ void main() {
         return;
     }
 
+    // 2b. Sub-pixel screen-size cull: beyond <7px projected bay diameter, CityRcga underneath renders clean facades
+    //     without 32-tri horizon proxy 2x2 quad overdraw on Pascal GPUs.
+    float projPx = (worldRadius * 2.0 / dist) * u_cull.lodParams.x;
+    if (projPx < 7.0) {
+        return;
+    }
+
     // 3. Conservative backface cull for flat wall roles (meta.w & 1)
     if ((inst.meta.w & 1u) != 0u) {
         vec3 nOut = vec3(sy, 0.0, cy);
@@ -253,10 +322,15 @@ void main() {
         }
     }
 
-    // 4. Far/horizon vs Near DAG split (with overflow fallback to FarMmRid so zero bays vanish)
+    // 4. Previous-frame Reverse-Z Hi-Z occlusion cull (culls back-street facades behind front buildings)
+    if (isOccludedByPrevHiZ(worldCenter, worldRadius)) {
+        return;
+    }
+
+    // 5. Far/horizon vs Near DAG split (with overflow fallback to FarMmRid so zero bays vanish)
     float maxRootErr = uintBitsToFloat(arch.horizonMeta.w);
     float rootErrPx = (maxRootErr * maxScale / dist) * u_cull.lodParams.x;
-    float stageBMaxDistM = u_cull.lodParams.z * clamp(u_cull.lodParams.x / 677.0, 1.0, 3.5);
+    float stageBMaxDistM = u_cull.lodParams.z * clamp(u_cull.lodParams.x / 677.0, 1.0, 1.7);
 
     if (dist > stageBMaxDistM || (maxRootErr > 0.0 && rootErrPx <= u_cull.lodParams.y * 1.5)) {
         emitHorizonFar(arch, pos, sc, cy, sy, col);
