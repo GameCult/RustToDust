@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Numerics;
+using System.Threading.Tasks;
 
 namespace RustToDust.Core
 {
@@ -2584,6 +2585,363 @@ namespace RustToDust.Core
             }
             var winKey = new WallCellKey(buildingId, zoneIndex, segIndex, cu, cv, (byte)ConstructiveMemberKind.FramedWindowUnit);
             return destruction.TryGetWallCellState(in winKey, out _);
+        }
+
+        // ====================================================================
+        // Cut 2 (city-kit-clod-stream): Flat deterministic CityKit CLOD batch
+        // ====================================================================
+
+        public const byte CityKitFlagFlatWallRole = 1;
+
+        public readonly record struct CityKitBayInstance(
+            Vector3 Position,
+            float YawRad,
+            float ScaleX,
+            float ScaleY,
+            Vector4 CustomData,
+            string RelativeGlbPath,
+            ushort BuildingId,
+            byte ZoneIndex,
+            byte LocalSlot,
+            byte Flags);
+
+        public sealed class CityKitBatch
+        {
+            public CityKitBatch(
+                CityKitBayInstance[] bays,
+                int[] buildingBayStart,
+                int[] buildingBayCount,
+                int nonEmptyTileCount)
+            {
+                Bays = bays;
+                BuildingBayStart = buildingBayStart;
+                BuildingBayCount = buildingBayCount;
+                NonEmptyTileCount = nonEmptyTileCount;
+            }
+
+            public CityKitBayInstance[] Bays { get; }
+            public int[] BuildingBayStart { get; }
+            public int[] BuildingBayCount { get; }
+            public int NonEmptyTileCount { get; }
+        }
+
+        private static readonly string[] CoreSlotRelPaths = BuildCoreSlotRelPaths();
+        private static readonly byte[] CoreSlotFlags = BuildCoreSlotFlags();
+        private static readonly Dictionary<string, (string RelPath, byte Flags)> OptionalVariantInfo = BuildOptionalVariantInfo();
+
+        private static string[] BuildCoreSlotRelPaths()
+        {
+            var arr = new string[SionKitCatalog.TotalSlotCount];
+            for (int k = 0; k < SionKitCatalog.KitCount; k++)
+            {
+                for (int r = 0; r < SionKitCatalog.RoleCount; r++)
+                {
+                    arr[SionKitCatalog.SlotIndex((SionKitId)k, (SionKitPieceRole)r)] =
+                        SionKitCatalog.GetRelativeGlbPath((SionKitId)k, (SionKitPieceRole)r);
+                }
+            }
+            return arr;
+        }
+
+        private static byte[] BuildCoreSlotFlags()
+        {
+            var arr = new byte[SionKitCatalog.TotalSlotCount];
+            for (int k = 0; k < SionKitCatalog.KitCount; k++)
+            {
+                for (int r = 0; r < SionKitCatalog.RoleCount; r++)
+                {
+                    var role = (SionKitPieceRole)r;
+                    bool flat = role != SionKitPieceRole.CornerPilaster && role != SionKitPieceRole.CorniceEave;
+                    arr[SionKitCatalog.SlotIndex((SionKitId)k, role)] = flat ? CityKitFlagFlatWallRole : (byte)0;
+                }
+            }
+            return arr;
+        }
+
+        private static Dictionary<string, (string RelPath, byte Flags)> BuildOptionalVariantInfo()
+        {
+            var dict = new Dictionary<string, (string, byte)>(SionKitCatalog.OptionalPieces.Count, StringComparer.Ordinal);
+            for (int i = 0; i < SionKitCatalog.OptionalPieces.Count; i++)
+            {
+                var p = SionKitCatalog.OptionalPieces[i];
+                bool flat = p.VariantKey is
+                    SionKitCatalog.OldTownGroundNoAwningKey or
+                    "oldtown_heritage_ground_arcade_colonnade" or
+                    "oldtown_heritage_ground_rusticated_arch" or
+                    "oldtown_heritage_wall_juliette_balcony" or
+                    "ronquoz_industrial_clerestory_bay" or
+                    "ronquoz_industrial_office_entry";
+                dict[p.VariantKey] = (p.RelativeGlbPath, flat ? CityKitFlagFlatWallRole : (byte)0);
+            }
+            return dict;
+        }
+
+        /// <summary>
+        /// Builds the complete deterministic flat bay array across all 256 Sion tiles in parallel
+        /// (terrain = null, destruction = null) for upload to <c>ClusterStreamId.CityKit</c>.
+        /// </summary>
+        public static CityKitBatch BuildCityKitBatch(SionCityCatalog catalog)
+        {
+            ArgumentNullException.ThrowIfNull(catalog);
+
+            int tileCount = SionCityCatalog.TileCount;
+            var perTileBays = new List<CityKitBayInstance>?[tileCount];
+            var perTileRanges = new List<(ushort BuildingId, int LocalStart, int Count)>?[tileCount];
+
+            Parallel.For(0, tileCount, tileIdx =>
+            {
+                int tx = tileIdx % SionCityCatalog.TileGrid;
+                int tz = tileIdx / SionCityCatalog.TileGrid;
+                if (!catalog.TryGetTileGeometry(tx, tz, out var tile) || tile is null || tile.Buildings.Length == 0)
+                {
+                    return;
+                }
+
+                var bays = new List<CityKitBayInstance>(256);
+                var ranges = new List<(ushort BuildingId, int LocalStart, int Count)>(tile.Buildings.Length);
+                NearbyWallIndex? wallIndex = null;
+
+                ushort curBid = 0;
+                byte curLocalSlot = 0;
+
+                void EmitSlot(int slot, in StagedKitInstance inst)
+                {
+                    byte zIdx = (byte)Math.Clamp((int)MathF.Round(inst.CustomData.X * 255f), 0, 63);
+                    bays.Add(new CityKitBayInstance(
+                        inst.Position,
+                        inst.YawRad,
+                        inst.Scale.X,
+                        inst.Scale.Y,
+                        inst.CustomData,
+                        CoreSlotRelPaths[slot],
+                        curBid,
+                        zIdx,
+                        curLocalSlot,
+                        CoreSlotFlags[slot]));
+                }
+
+                void EmitOptional(string variantKey, in StagedKitInstance inst)
+                {
+                    if (!OptionalVariantInfo.TryGetValue(variantKey, out var info))
+                    {
+                        return;
+                    }
+                    byte zIdx = (byte)Math.Clamp((int)MathF.Round(inst.CustomData.X * 255f), 0, 63);
+                    bays.Add(new CityKitBayInstance(
+                        inst.Position,
+                        inst.YawRad,
+                        inst.Scale.X,
+                        inst.Scale.Y,
+                        inst.CustomData,
+                        info.RelPath,
+                        curBid,
+                        zIdx,
+                        curLocalSlot,
+                        info.Flags));
+                }
+
+                for (int bi = 0; bi < tile.Buildings.Length; bi++)
+                {
+                    ref readonly var bh = ref tile.Buildings[bi];
+                    curBid = bh.BuildingId;
+                    curLocalSlot = bh.LocalSlot;
+                    int zoneCount = bh.ZoneCount;
+                    ulong allMask = zoneCount >= 64 ? ulong.MaxValue : (zoneCount <= 0 ? 0UL : ((1UL << zoneCount) - 1UL));
+                    if (allMask == 0UL)
+                    {
+                        continue;
+                    }
+
+                    int start = bays.Count;
+                    StageBuildingZoneKitInstancesCore(
+                        catalog,
+                        tile,
+                        bi,
+                        targetZoneMask: allMask,
+                        occlusionCollapsedMask: 0UL,
+                        deferQuoinZoneMask: 0UL,
+                        destruction: null,
+                        snapshot: null,
+                        terrain: null,
+                        ref wallIndex,
+                        EmitSlot,
+                        EmitOptional,
+                        coveredSegments: null);
+                    int count = bays.Count - start;
+                    if (count > 0)
+                    {
+                        ranges.Add((curBid, start, count));
+                    }
+                }
+
+                if (bays.Count > 0)
+                {
+                    perTileBays[tileIdx] = bays;
+                    perTileRanges[tileIdx] = ranges;
+                }
+            });
+
+            int totalBays = 0;
+            int nonEmptyTiles = 0;
+            for (int t = 0; t < tileCount; t++)
+            {
+                if (perTileBays[t] is { Count: > 0 } list)
+                {
+                    totalBays += list.Count;
+                    nonEmptyTiles++;
+                }
+            }
+
+            var flatBays = new CityKitBayInstance[totalBays];
+            int bldgCount = catalog.Buildings.Count;
+            var bldgStart = new int[bldgCount];
+            var bldgCountArr = new int[bldgCount];
+            Array.Fill(bldgStart, -1);
+
+            int cursor = 0;
+            for (int t = 0; t < tileCount; t++)
+            {
+                var list = perTileBays[t];
+                if (list is null || list.Count == 0)
+                {
+                    continue;
+                }
+                list.CopyTo(flatBays, cursor);
+                var ranges = perTileRanges[t]!;
+                for (int r = 0; r < ranges.Count; r++)
+                {
+                    var (bid, localStart, count) = ranges[r];
+                    if (bid < bldgCount)
+                    {
+                        bldgStart[bid] = cursor + localStart;
+                        bldgCountArr[bid] = count;
+                    }
+                }
+                cursor += list.Count;
+            }
+
+            return new CityKitBatch(flatBays, bldgStart, bldgCountArr, nonEmptyTiles);
+        }
+
+        /// <summary>
+        /// Computes the exact flat bay indices in <paramref name="batch"/> that must be hidden in
+        /// <c>KitBayStateBuf</c> for a decomposed building <paramref name="buildingId"/>, hiding only
+        /// breached bays while keeping surviving intact sibling bays in the same decomposed zone alive.
+        /// </summary>
+        public static void ComputeDecomposedHiddenBayIndices(
+            SionCityCatalog catalog,
+            CityKitBatch batch,
+            SionCityDestructionState destruction,
+            TerrainField? terrain,
+            ushort buildingId,
+            List<int> outHiddenBayIndices)
+        {
+            ArgumentNullException.ThrowIfNull(catalog);
+            ArgumentNullException.ThrowIfNull(batch);
+            ArgumentNullException.ThrowIfNull(destruction);
+            ArgumentNullException.ThrowIfNull(outHiddenBayIndices);
+
+            if (buildingId >= catalog.Buildings.Count || buildingId >= batch.BuildingBayStart.Length)
+            {
+                return;
+            }
+            int bayStart = batch.BuildingBayStart[buildingId];
+            int bayCount = batch.BuildingBayCount[buildingId];
+            if (bayStart < 0 || bayCount <= 0)
+            {
+                return;
+            }
+
+            if (!destruction.HasBuildingDecomposedCells(buildingId))
+            {
+                return;
+            }
+
+            var bm = catalog.Buildings[buildingId];
+            if (!catalog.TryGetTileGeometry(bm.Tx, bm.Tz, out var tile) || tile is null)
+            {
+                return;
+            }
+
+            int bi = -1;
+            for (int i = 0; i < tile.Buildings.Length; i++)
+            {
+                if (tile.Buildings[i].BuildingId == buildingId)
+                {
+                    bi = i;
+                    break;
+                }
+            }
+            if (bi < 0)
+            {
+                return;
+            }
+
+            int zoneCount = tile.Buildings[bi].ZoneCount;
+            ulong allMask = zoneCount >= 64 ? ulong.MaxValue : (zoneCount <= 0 ? 0UL : ((1UL << zoneCount) - 1UL));
+            ulong collapsedMask = destruction.GetCollapsedMask(buildingId);
+            ulong targetZoneMask = allMask & ~collapsedMask;
+
+            var survivingKeys = new HashSet<(int Qx, int Qy, int Qz, byte ZoneIdx, string RelPath)>();
+            NearbyWallIndex? wallIndex = null;
+
+            void RecordSurviving(string relPath, in StagedKitInstance inst)
+            {
+                byte zIdx = (byte)Math.Clamp((int)MathF.Round(inst.CustomData.X * 255f), 0, 63);
+                survivingKeys.Add((
+                    (int)MathF.Round(inst.Position.X * 1000f),
+                    (int)MathF.Round(inst.Position.Y * 1000f),
+                    (int)MathF.Round(inst.Position.Z * 1000f),
+                    zIdx,
+                    relPath));
+            }
+
+            void EmitSlot(int slot, in StagedKitInstance inst) => RecordSurviving(CoreSlotRelPaths[slot], in inst);
+            void EmitOptional(string variantKey, in StagedKitInstance inst)
+            {
+                if (OptionalVariantInfo.TryGetValue(variantKey, out var info))
+                {
+                    RecordSurviving(info.RelPath, in inst);
+                }
+            }
+
+            if (targetZoneMask != 0UL)
+            {
+                StageBuildingZoneKitInstancesCore(
+                    catalog,
+                    tile,
+                    bi,
+                    targetZoneMask: targetZoneMask,
+                    occlusionCollapsedMask: collapsedMask,
+                    deferQuoinZoneMask: 0UL,
+                    destruction: destruction,
+                    snapshot: null,
+                    terrain: terrain,
+                    ref wallIndex,
+                    EmitSlot,
+                    EmitOptional,
+                    coveredSegments: null);
+            }
+
+            for (int i = 0; i < bayCount; i++)
+            {
+                int flatIdx = bayStart + i;
+                ref readonly var bay = ref batch.Bays[flatIdx];
+                if (!destruction.HasZoneDecomposedCells(buildingId, bay.ZoneIndex))
+                {
+                    continue;
+                }
+                var key = (
+                    (int)MathF.Round(bay.Position.X * 1000f),
+                    (int)MathF.Round(bay.Position.Y * 1000f),
+                    (int)MathF.Round(bay.Position.Z * 1000f),
+                    bay.ZoneIndex,
+                    bay.RelativeGlbPath);
+                if (!survivingKeys.Contains(key))
+                {
+                    outHiddenBayIndices.Add(flatIdx);
+                }
+            }
         }
     }
 }

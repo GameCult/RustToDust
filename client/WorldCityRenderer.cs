@@ -162,6 +162,76 @@ public partial class WorldCityRenderer : Node3D
     public int BuildingTileCount => _tiles.Count;
     public int ActiveLod1TileCount { get; private set; }
     public int ActiveKitTileCount { get; private set; }
+    private bool _cityKitOwnedByClod;
+    private Action<SionCityCatalog, SionCityDestructionState?, TerrainField?, int, int>? _syncCityKitDestructionTile;
+    private readonly int[] _cityKitSyncedRenderVer = new int[SionCityCatalog.TileCount];
+
+    public bool CityKitOwnedByClod
+    {
+        get => _cityKitOwnedByClod;
+        set
+        {
+            if (_cityKitOwnedByClod == value)
+            {
+                return;
+            }
+            _cityKitOwnedByClod = value;
+            if (value)
+            {
+                for (int i = 0; i < _tiles.Count; i++)
+                {
+                    SetTileKitVisibility(_tiles[i], false);
+                }
+            }
+        }
+    }
+
+    public void BindCityKitDestructionSync(Action<SionCityCatalog, SionCityDestructionState?, TerrainField?, int, int>? callback)
+    {
+        _syncCityKitDestructionTile = callback;
+    }
+
+    public void SyncCityKitDestruction(SionCityDestructionState? destruction, TerrainField? terrain = null)
+    {
+        if (!_cityKitOwnedByClod || _boundCatalog is null || _syncCityKitDestructionTile is null)
+        {
+            return;
+        }
+        if (destruction is null)
+        {
+            bool anyNonZero = false;
+            for (int i = 0; i < _cityKitSyncedRenderVer.Length; i++)
+            {
+                if (_cityKitSyncedRenderVer[i] != 0)
+                {
+                    _cityKitSyncedRenderVer[i] = 0;
+                    anyNonZero = true;
+                }
+            }
+            if (anyNonZero)
+            {
+                _syncCityKitDestructionTile(_boundCatalog, null, terrain, -1, -1);
+            }
+            return;
+        }
+
+        for (int i = 0; i < _tiles.Count; i++)
+        {
+            var t = _tiles[i];
+            int curRenVer = destruction.TileRenderVersions[t.TileIdx];
+            if (_cityKitSyncedRenderVer[t.TileIdx] == curRenVer)
+            {
+                continue;
+            }
+            if (destruction.HasDecomposedCellsInTile(t.Tx, t.Tz) &&
+                !CanCommitDecomposedTileMesh(_boundCatalog, t, destruction))
+            {
+                continue;
+            }
+            _syncCityKitDestructionTile(_boundCatalog, destruction, terrain, t.Tx, t.Tz);
+            _cityKitSyncedRenderVer[t.TileIdx] = curRenVer;
+        }
+    }
     public int CulledTileCount { get; private set; }
     public int TileRebuilds { get; private set; }
     public double LastRebuildMs { get; private set; }
@@ -181,7 +251,7 @@ public partial class WorldCityRenderer : Node3D
         {
             return false;
         }
-        if (_kitAssets is not null && !t.HasKitBuilt)
+        if (!_cityKitOwnedByClod && _kitAssets is not null && !t.HasKitBuilt)
         {
             return false;
         }
@@ -209,7 +279,7 @@ public partial class WorldCityRenderer : Node3D
         }
 
         var bm = _boundCatalog.Buildings[buildingId];
-        if (_kitAssets is not null && SionTileMeshStaging.IsBuildingKitEligible(in bm, out _))
+        if (!_cityKitOwnedByClod && _kitAssets is not null && SionTileMeshStaging.IsBuildingKitEligible(in bm, out _))
         {
             if (!_boundCatalog.TryGetTileGeometry(t.Tx, t.Tz, out var tile) || tile is null)
             {
@@ -706,6 +776,7 @@ public partial class WorldCityRenderer : Node3D
         {
             _boundDestruction = destruction;
             ResetGlobalDamageTexture();
+        Array.Clear(_cityKitSyncedRenderVer, 0, _cityKitSyncedRenderVer.Length);
             bool anyTileInvalidated = builtEntriesNow;
             for (int i = 0; i < _tiles.Count; i++)
             {
@@ -892,7 +963,7 @@ public partial class WorldCityRenderer : Node3D
             for (int i = 0; i < _tiles.Count; i++)
             {
                 var t = _tiles[i];
-                if (_kitAssets is not null && !t.HasKitBuilt)
+                if (!_cityKitOwnedByClod && _kitAssets is not null && !t.HasKitBuilt)
                 {
                     continue;
                 }
@@ -928,7 +999,7 @@ public partial class WorldCityRenderer : Node3D
 
             if (!SynchronousStreaming)
             {
-                if (_kitAssets is not null && d2 <= preloadSq && !t.HasKitBuilt)
+                if (!_cityKitOwnedByClod && _kitAssets is not null && d2 <= preloadSq && !t.HasKitBuilt)
                 {
                     if (curRenderVer == 0)
                     {
@@ -1007,7 +1078,7 @@ public partial class WorldCityRenderer : Node3D
                 }
             }
 
-            if (_kitAssets is not null && !t.HasKitBuilt)
+            if (!_cityKitOwnedByClod && _kitAssets is not null && !t.HasKitBuilt)
             {
                 if (SynchronousStreaming)
                 {
@@ -1082,7 +1153,7 @@ public partial class WorldCityRenderer : Node3D
                 }
             }
 
-            if (_kitAssets is not null && !rearCulled)
+            if (!_cityKitOwnedByClod && _kitAssets is not null && !rearCulled)
             {
                 if (t.PendingDamagedKit is { } pendingKit && pendingKit.RenderVer == curRenderVer)
                 {
@@ -1132,6 +1203,10 @@ public partial class WorldCityRenderer : Node3D
             else
             {
                 SetTileKitVisibility(t, false);
+                if (_cityKitOwnedByClod && !rearCulled)
+                {
+                    kitCount++;
+                }
             }
 
             var desiredShadow = (d2 <= shadowSq && !rearShadowCulled)
@@ -1350,10 +1425,11 @@ public partial class WorldCityRenderer : Node3D
                 {
                     byte dmgByte = hasDmg ? destruction.GetZoneDamageByte(bid, z) : (byte)0;
                     bool hidden = (hiddenMask & (1UL << z)) != 0UL;
+                    bool collapsedOnly = (collapsedMask & (1UL << z)) != 0UL;
                     int strat = dmgByte > 0
                         ? (z < zones.Length ? ResolveStratigraphyClass(in bm, in zones[z]) : ResolveBuildingFallbackStratigraphy(in bm))
                         : 0;
-                    byte gByte = (byte)((strat & 3) | (hidden ? 0x80 : 0));
+                    byte gByte = (byte)((strat & 3) | (hidden ? 0x80 : 0) | (collapsedOnly ? 0x40 : 0));
                     _globalDamageImg.SetPixel(z, bid, new Color(dmgByte / 255f, gByte / 255f, 0f, 1f));
                 }
                 _gpuHiddenZoneMasks[bid] = hiddenMask;
@@ -1548,6 +1624,10 @@ public partial class WorldCityRenderer : Node3D
             case SionTileStageKind.IntactKit:
             case SionTileStageKind.DamagedKit:
                 {
+                    if (_cityKitOwnedByClod)
+                    {
+                        return false;
+                    }
                     int curRenderVer = destruction is not null ? destruction.TileRenderVersions[entry.TileIdx] : 0;
                     if (res.RenderVer == curRenderVer &&
                         (!entry.HasKitBuilt || entry.KitRenderVer != curRenderVer) &&
@@ -3008,6 +3088,7 @@ public partial class WorldCityRenderer : Node3D
         _stagingGeneration = _stageQueue.CancelAndBumpGeneration();
         _damageWarmupFrames = 0;
         ResetGlobalDamageTexture();
+        Array.Clear(_cityKitSyncedRenderVer, 0, _cityKitSyncedRenderVer.Length);
         if (_damagePrewarmInstance is not null)
         {
             _damagePrewarmInstance.Visible = false;

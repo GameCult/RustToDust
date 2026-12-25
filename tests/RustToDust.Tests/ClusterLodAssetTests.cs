@@ -1741,10 +1741,20 @@ namespace RustToDust.Tests
                 int rootCount = archEl.GetProperty("rootCount").GetInt32();
                 int clusterOffset = archEl.GetProperty("clusterOffset").GetInt32();
                 int clusterCount = archEl.GetProperty("clusterCount").GetInt32();
+                int horizonClusterIdx = archEl.GetProperty("horizonClusterIdx").GetInt32();
+                int horizonTriCount = archEl.GetProperty("horizonTriCount").GetInt32();
 
-                Assert.True(rootCount >= 1, $"Archetype {archIdx} ({relGlbPath}) has rootCount={rootCount}.");
+                Assert.True(rootCount >= 2, $"Archetype {archIdx} ({relGlbPath}) expected >=2 roots (semantic + horizon), got {rootCount}.");
                 Assert.InRange(rootOffset, 0, (int)asset.Header.RootClusterCount - 1);
                 Assert.True(rootOffset + rootCount <= (int)asset.Header.RootClusterCount);
+                Assert.Equal(rootOffset + rootCount - 1, horizonClusterIdx);
+                Assert.InRange(horizonTriCount, 1, 32);
+                ref readonly var hc = ref asset.GetCluster(horizonClusterIdx);
+                Assert.True(hc.IsRoot);
+                Assert.Equal((byte)archIdx, hc.MaterialId);
+                Assert.Equal(horizonTriCount, hc.TriangleCount);
+                Assert.InRange(hc.VertexCount, (byte)3, (byte)64);
+                Assert.True(hc.PageId < asset.PinnedPageCount);
                 if (clusterCount > 0)
                 {
                     Assert.InRange(clusterOffset, (int)asset.Header.RootClusterCount, asset.ClusterCount - 1);
@@ -1801,6 +1811,88 @@ namespace RustToDust.Tests
 
             Assert.Equal(asset.ClusterCount, totalSliceClusters);
             Assert.True(worstNearestErrM < 0.001f);
+        }
+
+        [Fact]
+        public void BuildCityKitBatch_DeterministicAndDecompSiblingHiding()
+        {
+            SionMapData sion = SionMapLoader.Load();
+            SionCityCatalog catalog = Assert.IsType<SionCityCatalog>(sion.CityCatalog);
+
+            var batchA = SionTileMeshStaging.BuildCityKitBatch(catalog);
+            var batchB = SionTileMeshStaging.BuildCityKitBatch(catalog);
+
+            Assert.Equal(302_485, batchA.Bays.Length);
+            Assert.Equal(batchA.Bays.Length, batchB.Bays.Length);
+            Assert.Equal(batchA.NonEmptyTileCount, batchB.NonEmptyTileCount);
+            Assert.True(batchA.NonEmptyTileCount > 200);
+
+            // Spot-check deterministic ordering across full array
+            for (int i = 0; i < batchA.Bays.Length; i += 97)
+            {
+                Assert.Equal(batchA.Bays[i], batchB.Bays[i]);
+            }
+
+            // Pick a kit-eligible building with a multi-bay exterior wall segment so breaching 1 cell
+            // hides the breached bay(s) while keeping surviving intact sibling bays in the same zone alive.
+            ushort targetBid = 0;
+            byte targetZone = 0;
+            byte targetSeg = 0;
+            int zoneBayCount = 0;
+            for (int bi = 0; bi < catalog.Buildings.Count && zoneBayCount == 0; bi++)
+            {
+                ushort bid = (ushort)bi;
+                int start = batchA.BuildingBayStart[bid];
+                int count = batchA.BuildingBayCount[bid];
+                if (start < 0 || count < 8)
+                {
+                    continue;
+                }
+                var bm = catalog.Buildings[bid];
+                for (byte z = 0; z < bm.ZoneCount; z++)
+                {
+                    if (!catalog.TryGetConstructiveZoneData(bid, z, out var zData) || zData.Segments.Length == 0)
+                    {
+                        continue;
+                    }
+                    int zBays = 0;
+                    for (int k = 0; k < count; k++)
+                    {
+                        if (batchA.Bays[start + k].ZoneIndex == z) zBays++;
+                    }
+                    if (zBays < 6)
+                    {
+                        continue;
+                    }
+                    for (byte si = 0; si < zData.Segments.Length; si++)
+                    {
+                        ref readonly var seg = ref zData.Segments[si];
+                        if ((seg.UMax - seg.UMin) >= 7.5f && (seg.YTop - seg.YBot) >= 2.5f)
+                        {
+                            targetBid = bid;
+                            targetZone = z;
+                            targetSeg = si;
+                            zoneBayCount = zBays;
+                            break;
+                        }
+                    }
+                    if (zoneBayCount > 0) break;
+                }
+            }
+            Assert.True(zoneBayCount >= 6, "Expected a Sion kit-eligible building with a multi-bay exterior wall zone.");
+
+            var destruction = new SionCityDestructionState(catalog);
+            var cellKey = new WallCellKey(targetBid, targetZone, targetSeg, 0, 0);
+            Assert.True(destruction.ApplyWallCellMissingMask(in cellKey, 0xFFFF_FFFF_FFFF_FFFFUL, 0xFFFF_FFFF_FFFF_FFFFUL));
+            Assert.True(destruction.HasZoneDecomposedCells(targetBid, targetZone));
+
+            var hidden = new List<int>();
+            SionTileMeshStaging.ComputeDecomposedHiddenBayIndices(
+                catalog, batchA, destruction, terrain: null, targetBid, hidden);
+
+            Assert.True(hidden.Count > 0, $"Expected breached cell on bldg={targetBid} zone={targetZone} to hide >=1 bay.");
+            Assert.True(hidden.Count < zoneBayCount,
+                $"Expected surviving intact sibling bays in decomposed zone {targetZone} to remain alive (hidden={hidden.Count}, zoneBays={zoneBayCount}).");
         }
     }
 }

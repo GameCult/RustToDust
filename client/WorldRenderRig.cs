@@ -194,6 +194,11 @@ public sealed class WorldRenderRig
             {
                 Arena.Sync(session, elapsedSeconds, 0f, 1f);
             }
+            if (ClusterLod is not null)
+            {
+                string kitClodPath = Path.Combine(state.SionMap.DirectoryPath, "city_kit.clod");
+                WorldCity.CityKitOwnedByClod = ClusterLod.TryMountCityKitStream(kitClodPath, state.SionMap.CityCatalog, WorldCity, Atmosphere);
+            }
             if (flushTilesSync)
             {
                 WorldCity.FlushPendingTilesSync(state, Camera.GlobalPosition);
@@ -211,7 +216,7 @@ public sealed class WorldRenderRig
             Foliage.Sync(state, Camera.GlobalPosition);
             Props.Sync(state, Camera.GlobalPosition);
             SionWater.Sync(state, Camera.GlobalPosition);
-            SyncClusterLod(state.SionMap, elapsedSeconds, flushTilesSync, state.SionTrees);
+            SyncClusterLod(state.SionMap, elapsedSeconds, flushTilesSync, state.SionTrees, state.SionCity, state.Terrain);
             GroundCover.Sync(Terrain, state.SionMap, Atmosphere, Camera.GlobalPosition, elapsedSeconds);
         }
         else
@@ -293,6 +298,11 @@ public sealed class WorldRenderRig
                 Terrain.SionDemScaleSpan,
                 Terrain.SionDemGridRes,
                 Terrain.MapSizeMeters);
+            if (ClusterLod is not null)
+            {
+                string kitClodPath = Path.Combine(state.SionMap.DirectoryPath, "city_kit.clod");
+                WorldCity.CityKitOwnedByClod = ClusterLod.TryMountCityKitStream(kitClodPath, state.SionMap.CityCatalog, WorldCity, Atmosphere);
+            }
             if (flushTilesSync)
             {
                 WorldCity.FlushPendingTilesSync(state, Camera.GlobalPosition);
@@ -310,7 +320,7 @@ public sealed class WorldRenderRig
             SionWater.Sync(state, Camera.GlobalPosition);
             Foliage.Sync(state, Camera.GlobalPosition);
             Props.Sync(state, Camera.GlobalPosition);
-            SyncClusterLod(state.SionMap, elapsedSeconds, flushTilesSync, state.SionTrees);
+            SyncClusterLod(state.SionMap, elapsedSeconds, flushTilesSync, state.SionTrees, state.SionCity, state.Terrain);
             GroundCover.Sync(Terrain, state.SionMap, Atmosphere, Camera.GlobalPosition, elapsedSeconds);
         }
         else
@@ -327,13 +337,19 @@ public sealed class WorldRenderRig
         SionMapData? sionMap,
         float elapsedSeconds,
         bool flushSync,
-        SionTreeDestructionState? treeDestruction = null)
+        SionTreeDestructionState? treeDestruction = null,
+        SionCityDestructionState? cityDestruction = null,
+        TerrainField? terrainField = null)
     {
         if (sionMap is null || Terrain is null || Atmosphere is null || ClusterLod is null)
         {
             ClusterLod?.SetActive(false);
             Terrain?.SetHeroCliffActive(false);
             GroundCover?.SetTreesOwnedByClod(false);
+            if (WorldCity is not null)
+            {
+                WorldCity.CityKitOwnedByClod = false;
+            }
             return;
         }
 
@@ -341,10 +357,19 @@ public sealed class WorldRenderRig
         bool cliffsActive = ClusterLod.TryMountClodFile(cliffClodPath, Terrain, Atmosphere, elapsedSeconds);
 
         bool rcgaActive = false;
+        bool kitActive = false;
         if (WorldCity is not null)
         {
             string rcgaClodPath = Path.Combine(sionMap.DirectoryPath, "city_rcga.clod");
             rcgaActive = ClusterLod.TryMountRcgaStream(rcgaClodPath, WorldCity, Atmosphere);
+
+            string kitClodPath = Path.Combine(sionMap.DirectoryPath, "city_kit.clod");
+            kitActive = ClusterLod.TryMountCityKitStream(kitClodPath, sionMap.CityCatalog, WorldCity, Atmosphere);
+            WorldCity.CityKitOwnedByClod = kitActive;
+            if (kitActive)
+            {
+                WorldCity.SyncCityKitDestruction(cityDestruction, terrainField);
+            }
         }
 
         string foliageClodPath = Path.Combine(sionMap.DirectoryPath, "foliage_species.clod");
@@ -355,7 +380,7 @@ public sealed class WorldRenderRig
         }
         GroundCover?.SetTreesOwnedByClod(foliageActive);
 
-        if ((cliffsActive || rcgaActive || foliageActive) && flushSync)
+        if ((cliffsActive || rcgaActive || foliageActive || kitActive) && flushSync)
         {
             ClusterLod.FlushPendingPagesSync();
         }

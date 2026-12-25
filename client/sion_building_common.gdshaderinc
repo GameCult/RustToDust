@@ -1756,6 +1756,16 @@ void apply_kit_slot_surface(
 		rough = clamp(mix(0.72, frame_rough, 0.55) + (1.0 - safe_edge) * 0.12, 0.54, 0.92);
 		spec = 0.36;
 		surf_ao = clamp(min(surf_ao, frame_ao) * mix(0.10, 0.92, punch_ao), 0.08, 0.95);
+		// Ground-floor Old Town shopfront timber frames (h_local < 3.15): warm darkened heritage wood/stone instead of stark white PVC
+		if (facade_style == 0 && has_dem_tex > 0.5) {
+			float max_idx = dem_grid_res - 1.0;
+			vec2 dem_uv = ((wp.xz + map_size * 0.5) / map_size * max_idx + 0.5) / dem_grid_res;
+			float kit_terrain_y = dem_min_y + textureLod(base_dem_tex, clamp(dem_uv, vec2(0.0), vec2(1.0)), 0.0).r * dem_scale_span;
+			if ((wp.y - kit_terrain_y) < 3.15) {
+				albedo *= vec3(0.58, 0.54, 0.48);
+				rough = clamp(rough, 0.52, 0.88);
+			}
+		}
 	} else if (kit_slot == 29 && facade_style <= 1) {
 		vec3 aw_col = albedo * inv_cavity;
 		if (resolved_pal == 16) aw_col = vec3(0.16, 0.24, 0.34);
@@ -1798,5 +1808,10 @@ void apply_kit_slot_surface(
 		vec3 civic_stone = vec3(0.56, 0.54, 0.49) * c_detail * cavity_alb;
 		albedo = mix(albedo, civic_stone, 0.35);
 		rough = clamp(mix(rough, c_rough, 0.30), 0.56, 0.95);
+	}
+
+	// Palais du Gouvernement (refs/place_de_la_planta.jpg): warm dusty salmon-terracotta plaster
+	if (kit_slot == 31 && resolved_pal == 4 && wp.x >= -350.0 && wp.x <= -290.0 && wp.z >= -165.0 && wp.z <= -120.0) {
+		albedo = mix(albedo, vec3(0.455, 0.285, 0.225) * mix(0.45, 1.02, pow(max(safe_edge, 0.0001), 1.50)), 0.55);
 	}
 }

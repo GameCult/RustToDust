@@ -10,6 +10,8 @@ render_mode cull_back, depth_draw_opaque;
 uniform usampler2D u_page_atlas : filter_nearest, repeat_disable;
 uniform vec3 u_bounds_min = vec3(0.0);
 uniform vec3 u_bounds_size = vec3(1.0);
+uniform bool u_is_kit_stream = false;
+uniform bool u_is_shadow_pass = false;
 
 uniform sampler2D u_city_damage_tex : filter_nearest, repeat_disable;
 uniform float u_has_damage_tex = 0.0;
@@ -48,12 +50,25 @@ varying flat int v_pal_id;
 varying flat int v_has_win;
 varying flat int v_facade_style;
 varying flat int v_bldg_slot;
+varying flat int v_kit_slot;
+varying flat int v_is_civic;
 varying float v_edge_ao;
 varying flat vec3 v_roof_ortho_lin;
 varying flat int v_has_roof_ortho;
 
 #include "res://sky_visibility_common.gdshaderinc"
 #include "res://sion_building_common.gdshaderinc"
+
+int resolve_awning_palette(int choice) {
+	if (choice == 0) return 13; // burgundy red
+	if (choice == 1) return 12; // forest green
+	if (choice == 2) return 16; // dark slate
+	if (choice == 3) return 14; // heritage brown
+	if (choice == 4) return 24; // charcoal
+	if (choice == 5) return 2;  // warm ochre
+	if (choice == 6) return 18; // classic cream canvas
+	return 27;                  // swiss accent yellow
+}
 
 vec3 decode_oct_normal(int qx, int qy) {
 	float ox = clamp(float(qx) / 127.0, -1.0, 1.0);
@@ -79,8 +94,8 @@ uint fetch_local_index(uint page_slot, uint idx_base_texel, uint byte_idx, uint 
 	return min(idx, vert_count - 1u);
 }
 
-vec3 fetch_vertex_pos(uint page_slot, uint base_texel, uint local_vert) {
-	int tx = int(base_texel + local_vert * 3u);
+vec3 fetch_vertex_pos(uint page_slot, uint base_texel, uint local_vert, uint texels_per_vert) {
+	int tx = int(base_texel + local_vert * texels_per_vert);
 	uvec4 raw0 = texelFetch(u_page_atlas, ivec2(tx, int(page_slot)), 0);
 	return u_bounds_min + vec3(float(raw0.x), float(raw0.y), float(raw0.z)) * (1.0 / 65535.0) * u_bounds_size;
 }
@@ -93,13 +108,14 @@ void vertex() {
 	uint vert_count = max(1u, (packed_w >> 8u) & 0xFFu);
 	uint clod_flags = (packed_w >> 16u) & 0xFFu;
 	bool ccw_winding = (clod_flags & 4u) != 0u;
+	uint texels_per_vert = u_is_kit_stream ? 2u : 3u;
 
 	uint vid = uint(VERTEX_ID);
 	uint tri_idx = vid / 3u;
 	uint corner = vid - tri_idx * 3u;
 
 	if (tri_idx >= tri_count) {
-		vec3 p0 = fetch_vertex_pos(page_slot, base_texel, 0u);
+		vec3 p0 = fetch_vertex_pos(page_slot, base_texel, 0u, texels_per_vert);
 		VERTEX = p0;
 		NORMAL = vec3(0.0, 1.0, 0.0);
 		UV = vec2(0.0);
@@ -113,6 +129,8 @@ void vertex() {
 		v_has_win = 0;
 		v_facade_style = 0;
 		v_bldg_slot = 0;
+		v_kit_slot = 0;
+		v_is_civic = 0;
 		v_edge_ao = 1.0;
 		v_roof_ortho_lin = vec3(0.0);
 		v_has_roof_ortho = 0;
@@ -121,30 +139,83 @@ void vertex() {
 			corner = 3u - corner;
 		}
 
-		uint idx_base_texel = base_texel + vert_count * 3u;
+		uint idx_base_texel = base_texel + vert_count * texels_per_vert;
 		uint local_vert = fetch_local_index(page_slot, idx_base_texel, tri_idx * 3u + corner, vert_count);
-		int tx = int(base_texel + local_vert * 3u);
+		int tx = int(base_texel + local_vert * texels_per_vert);
 		uvec4 raw0 = texelFetch(u_page_atlas, ivec2(tx, int(page_slot)), 0);
 		uvec4 raw1 = texelFetch(u_page_atlas, ivec2(tx + 1, int(page_slot)), 0);
-		uvec4 raw2 = texelFetch(u_page_atlas, ivec2(tx + 2, int(page_slot)), 0);
 
-		int zone_idx = clamp(int(raw1.z & 0xFFu), 0, 63);
-		int pal_raw = int((raw1.z >> 8u) & 0xFFu);
-		int pal_id = clamp(pal_raw & 31, 0, 28);
-		uint bldg_id = raw2.x | (raw2.y << 16u);
+		int zone_idx;
+		int bldg_id_int;
+		int pal_id;
+		int has_win;
+		int facade_style;
+		int local_slot;
+		int kit_slot;
+		int is_civic;
+		float edge_ao;
+		vec3 roof_ortho_lin = vec3(0.0);
+		int has_roof_ortho = 0;
+
+		if (u_is_kit_stream) {
+			uint zone_slot_packed = uint(round(COLOR.r));
+			zone_idx = clamp(int(zone_slot_packed & 63u), 0, 63);
+			local_slot = int((zone_slot_packed >> 6u) & 255u);
+			int inst_wall_raw = int(clamp(floor(COLOR.g * 255.0 + 0.5), 0.0, 255.0));
+			int inst_shutter_awning_raw = int(clamp(floor(COLOR.b * 255.0 + 0.5), 0.0, 255.0));
+			bldg_id_int = max(0, int(round(COLOR.a)));
+
+			kit_slot = int(raw1.z & 0xFFu);
+			edge_ao = float((raw1.z >> 8u) & 0xFFu) * (1.0 / 255.0);
+			if (kit_slot == 31) {
+				pal_id = clamp(inst_wall_raw & 31, 0, 28);
+			} else if (kit_slot == 30) {
+				pal_id = clamp(inst_shutter_awning_raw & 31, 0, 28);
+			} else if (kit_slot == 29) {
+				pal_id = resolve_awning_palette((inst_shutter_awning_raw >> 5) & 7);
+			} else {
+				pal_id = clamp(kit_slot, 0, 28);
+			}
+			has_win = 0;
+			is_civic = (inst_wall_raw >> 5) & 1;
+			facade_style = (inst_wall_raw >> 6) & 3;
+		} else {
+			uvec4 raw2 = texelFetch(u_page_atlas, ivec2(tx + 2, int(page_slot)), 0);
+			zone_idx = clamp(int(raw1.z & 0xFFu), 0, 63);
+			int pal_raw = int((raw1.z >> 8u) & 0xFFu);
+			pal_id = clamp(pal_raw & 31, 0, 28);
+			bldg_id_int = int(raw2.x | (raw2.y << 16u));
+			has_win = (pal_raw >> 5) & 1;
+			facade_style = (pal_raw >> 6) & 3;
+			edge_ao = float(raw1.w & 0xFFu) * (1.0 / 255.0);
+			local_slot = int((raw1.w >> 8u) & 0xFFu);
+			kit_slot = 0;
+			is_civic = 0;
+
+			uint roof555 = raw2.z;
+			has_roof_ortho = ((roof555 & 0x8000u) != 0u) ? 1 : 0;
+			vec3 roof_srgb = vec3(
+				float((roof555 >> 10u) & 31u),
+				float((roof555 >> 5u) & 31u),
+				float(roof555 & 31u)
+			) * (1.0 / 31.0);
+			roof_ortho_lin = roof_srgb * (roof_srgb * (roof_srgb * 0.305306011 + 0.682171111) + 0.012522878);
+		}
 
 		vec2 dmg_rg = vec2(0.0);
 		if (u_has_damage_tex > 0.5) {
 			ivec2 dmg_size = textureSize(u_city_damage_tex, 0);
-			if (zone_idx < dmg_size.x && int(bldg_id) < dmg_size.y) {
-				dmg_rg = texelFetch(u_city_damage_tex, ivec2(zone_idx, int(bldg_id)), 0).rg;
+			if (zone_idx < dmg_size.x && bldg_id_int < dmg_size.y) {
+				dmg_rg = texelFetch(u_city_damage_tex, ivec2(zone_idx, bldg_id_int), 0).rg;
 			}
 		}
 		uint g_byte = uint(round(dmg_rg.g * 255.0));
-		bool zone_hidden = (g_byte & 128u) != 0u;
+		// CityKit checks bit 6 (0x40 = collapsedOnly) so decomposed zones keep surviving intact sibling bays visible;
+		// CityRcga checks bit 7 (0x80 = collapsed | decomposed).
+		bool zone_hidden = u_is_kit_stream ? ((g_byte & 64u) != 0u) : ((g_byte & 128u) != 0u);
 
 		if (zone_hidden) {
-			vec3 p0 = fetch_vertex_pos(page_slot, base_texel, 0u);
+			vec3 p0 = fetch_vertex_pos(page_slot, base_texel, 0u, texels_per_vert);
 			VERTEX = p0;
 			NORMAL = vec3(0.0, 1.0, 0.0);
 			UV = vec2(0.0);
@@ -158,6 +229,8 @@ void vertex() {
 			v_has_win = 0;
 			v_facade_style = 0;
 			v_bldg_slot = 0;
+			v_kit_slot = 0;
+			v_is_civic = 0;
 			v_edge_ao = 1.0;
 			v_roof_ortho_lin = vec3(0.0);
 			v_has_roof_ortho = 0;
@@ -172,20 +245,6 @@ void vertex() {
 
 			vec2 uv = unpackHalf2x16(raw1.x | (raw1.y << 16u));
 
-			int has_win = (pal_raw >> 5) & 1;
-			int facade_style = (pal_raw >> 6) & 3;
-			float edge_ao = float(raw1.w & 0xFFu) * (1.0 / 255.0);
-			int local_slot = int((raw1.w >> 8u) & 0xFFu);
-
-			uint roof555 = raw2.z;
-			int has_roof_ortho = ((roof555 & 0x8000u) != 0u) ? 1 : 0;
-			vec3 roof_srgb = vec3(
-				float((roof555 >> 10u) & 31u),
-				float((roof555 >> 5u) & 31u),
-				float(roof555 & 31u)
-			) * (1.0 / 31.0);
-			vec3 roof_ortho_lin = roof_srgb * (roof_srgb * (roof_srgb * 0.305306011 + 0.682171111) + 0.012522878);
-
 			float dmg = dmg_rg.r;
 			int strat_id = infer_stratigraphy_from_palette(pal_id);
 			if (dmg > 0.002) {
@@ -196,7 +255,9 @@ void vertex() {
 			NORMAL = nrm;
 			UV = uv;
 			v_world_pos = (MODEL_MATRIX * vec4(pos, 1.0)).xyz;
-			v_world_normal = normalize((MODEL_MATRIX * vec4(nrm, 0.0)).xyz);
+			v_world_normal = u_is_kit_stream
+				? normalize(MODEL_NORMAL_MATRIX * nrm)
+				: normalize((MODEL_MATRIX * vec4(nrm, 0.0)).xyz);
 			v_uv = uv;
 			v_dmg = dmg;
 			v_strat_id = strat_id;
@@ -205,6 +266,8 @@ void vertex() {
 			v_has_win = has_win;
 			v_facade_style = facade_style;
 			v_bldg_slot = local_slot;
+			v_kit_slot = kit_slot;
+			v_is_civic = is_civic;
 			v_edge_ao = edge_ao;
 			v_roof_ortho_lin = roof_ortho_lin;
 			v_has_roof_ortho = has_roof_ortho;
@@ -213,60 +276,83 @@ void vertex() {
 }
 
 void fragment() {
-	vec3 albedo;
-	float metal;
-	float rough;
-	float spec;
-	float surf_ao;
-	vec3 surf_world_normal;
-	bool custom_normal;
-	vec3 emiss;
-	float terrain_y;
+	if (!u_is_shadow_pass) {
+		vec3 albedo;
+		float metal;
+		float rough;
+		float spec;
+		float surf_ao;
+		vec3 surf_world_normal;
+		bool custom_normal;
+		vec3 emiss;
+		float terrain_y;
 
-	vec3 wn_geo = (length(v_world_normal) > 1e-4) ? normalize(v_world_normal) : vec3(0.0, 1.0, 0.0);
-	eval_sion_building_fragment(
-		v_world_pos,
-		wn_geo,
-		v_uv,
-		v_pal_id,
-		v_has_win,
-		v_facade_style,
-		v_edge_ao,
-		v_zone_idx,
-		v_bldg_slot,
-		v_dmg,
-		v_strat_id,
-		true,
-		CAMERA_POSITION_WORLD,
-		0.0,
-		v_roof_ortho_lin,
-		v_has_roof_ortho,
-		albedo,
-		metal,
-		rough,
-		spec,
-		surf_ao,
-		surf_world_normal,
-		custom_normal,
-		emiss,
-		terrain_y
-	);
+		vec3 wn_geo = (length(v_world_normal) > 1e-4) ? normalize(v_world_normal) : vec3(0.0, 1.0, 0.0);
+		eval_sion_building_fragment(
+			v_world_pos,
+			wn_geo,
+			v_uv,
+			v_pal_id,
+			v_has_win,
+			v_facade_style,
+			v_edge_ao,
+			v_zone_idx,
+			v_bldg_slot,
+			v_dmg,
+			v_strat_id,
+			true,
+			CAMERA_POSITION_WORLD,
+			0.0,
+			v_roof_ortho_lin,
+			v_has_roof_ortho,
+			albedo,
+			metal,
+			rough,
+			spec,
+			surf_ao,
+			surf_world_normal,
+			custom_normal,
+			emiss,
+			terrain_y
+		);
 
-	vec3 final_wn = custom_normal ? surf_world_normal : wn_geo;
-	if (custom_normal) {
-		NORMAL = normalize((VIEW_MATRIX * vec4(final_wn, 0.0)).xyz);
+		if (u_is_kit_stream) {
+			apply_kit_slot_surface(
+				v_world_pos,
+				wn_geo,
+				CAMERA_POSITION_WORLD,
+				v_kit_slot,
+				v_pal_id,
+				v_facade_style,
+				v_is_civic,
+				v_edge_ao,
+				0.0,
+				albedo,
+				metal,
+				rough,
+				spec,
+				surf_ao,
+				surf_world_normal,
+				custom_normal
+			);
+		}
+
+		vec3 final_wn = custom_normal ? surf_world_normal : wn_geo;
+		if (custom_normal) {
+			NORMAL = normalize((VIEW_MATRIX * vec4(final_wn, 0.0)).xyz);
+		}
+
+		ALBEDO = albedo;
+		METALLIC = metal;
+		ROUGHNESS = rough;
+		SPECULAR = spec;
+		float bldg_ao_affect = (v_pal_id == 1) ? 0.68 : mix(0.72, 0.52, smoothstep(0.20, 0.90, v_edge_ao));
+		vec3 bounce_gi;
+		apply_sky_visibility_and_bounce(
+			v_world_pos, final_wn, albedo, terrain_y,
+			surf_ao, bldg_ao_affect,
+			AO, AO_LIGHT_AFFECT, bounce_gi);
+		// Unified with brickmap & kit shaders: suppress diffuse canyon-bounce glow on window glass (ARCH-V1)
+		EMISSION = emiss + bounce_gi * ((v_pal_id == 11) ? 0.15 : 1.0);
 	}
-
-	ALBEDO = albedo;
-	METALLIC = metal;
-	ROUGHNESS = rough;
-	SPECULAR = spec;
-	float bldg_ao_affect = (v_pal_id == 1) ? 0.68 : mix(0.72, 0.52, smoothstep(0.20, 0.90, v_edge_ao));
-	vec3 bounce_gi;
-	apply_sky_visibility_and_bounce(
-		v_world_pos, final_wn, albedo, terrain_y,
-		surf_ao, bldg_ao_affect,
-		AO, AO_LIGHT_AFFECT, bounce_gi);
-	// Unified with brickmap & kit shaders: suppress diffuse canyon-bounce glow on window glass (ARCH-V1)
-	EMISSION = emiss + bounce_gi * ((v_pal_id == 11) ? 0.15 : 1.0);
 }
