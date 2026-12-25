@@ -62,6 +62,10 @@ public partial class Smoke : Node
             {
                 await VerifyCleanFeedMirrorAsync();
             }
+            else if (Main.HasCmdlineFlag("--rigid-clod-smoke"))
+            {
+                await VerifyRigidClodSectionsTaaAsync(null);
+            }
             else
             {
                 await RunScenarioAsync();
@@ -3753,6 +3757,8 @@ public partial class Smoke : Node
         Check(clodCityKitActive,
             $"cut-vg1: expected active .clod CityKit stream on Sion, got clodCityKitActive={clodCityKitActive}");
 
+        await VerifyRigidClodSectionsTaaAsync(sionState.SionMap.DirectoryPath);
+
         // 2. Verify budgeted async streaming (SynchronousStreaming = false) + FlushPendingTilesSync
         var asyncCity = new WorldCityRenderer
         {
@@ -3804,6 +3810,149 @@ public partial class Smoke : Node
         {
             asyncCity.QueueFree();
             asyncStreets.QueueFree();
+        }
+    }
+
+    private async Task VerifyRigidClodSectionsTaaAsync(string? sionDirOverride)
+    {
+        if (string.Equals(DisplayServer.GetName(), "headless", StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
+        ClusterLodRenderer? clod = _main.RenderRig?.ClusterLod;
+        Check(clod is not null, "Cut 4b: expected RenderRig.ClusterLod != null");
+        if (clod is null)
+        {
+            return;
+        }
+
+        string sionDir = !string.IsNullOrWhiteSpace(sionDirOverride)
+            ? sionDirOverride
+            : ProjectSettings.GlobalizePath("res://../assets/maps/sion");
+        string clodPath = System.IO.Path.Combine(sionDir, "city_kit.clod");
+        string metaPath = System.IO.Path.Combine(sionDir, "city_kit_meta.json");
+        Check(System.IO.File.Exists(clodPath) && System.IO.File.Exists(metaPath),
+            $"Cut 4b: missing rigid-section test assets '{clodPath}' / '{metaPath}'");
+        if (!System.IO.File.Exists(clodPath) || !System.IO.File.Exists(metaPath))
+        {
+            return;
+        }
+
+        Viewport vp = _main.Camera.GetViewport();
+        bool prevTaa = vp.UseTaa;
+        Transform3D prevCamXf = _main.Camera.GlobalTransform;
+        bool prevHudVis = _main.Hud.Visible;
+        bool prevProc = _main.IsProcessing();
+        bool prevPhys = _main.IsPhysicsProcessing();
+
+        vp.UseTaa = true;
+        _main.SetProcess(false);
+        _main.SetPhysicsProcess(false);
+        _main.Hud.Visible = false;
+
+        // Place camera looking at 5 rigid sections hovering cleanly in front of the camera
+        Vector3 anchor = _main.Camera.GlobalPosition + new Vector3(0f, 18f, 0f);
+        _main.Camera.GlobalPosition = anchor + new Vector3(0f, 4f, 14f);
+        _main.Camera.LookAt(anchor + new Vector3(0f, 1.5f, 0f), Vector3.Up);
+
+        bool mounted = clod.MountRigidSectionLibrary(clodPath, metaPath, pinAllPages: true);
+        Check(mounted, "Cut 4b: MountRigidSectionLibrary(city_kit.clod) failed");
+        Check(clod.SupportsIndirectMotionVectors,
+            "Cut 4b: expected SupportsIndirectMotionVectors == true on Godot 4.9 (fa7cb732)");
+        Check(clod.IsStreamActive(ClusterStreamId.RigidSections),
+            "Cut 4b: expected ClusterStreamId.RigidSections to be active after mount");
+
+        try
+        {
+            var updates = new RigidSectionTransformUpdate[5];
+            var tints = new System.Numerics.Vector4[]
+            {
+                new(0.85f, 0.30f, 0.25f, 1f),
+                new(0.25f, 0.78f, 0.35f, 1f),
+                new(0.25f, 0.48f, 0.90f, 1f),
+                new(0.92f, 0.76f, 0.22f, 1f),
+                new(0.85f, 0.30f, 0.85f, 1f)
+            };
+
+            const int totalFrames = 14;
+            for (int f = 0; f < totalFrames; f++)
+            {
+                bool stationaryTail = f >= totalFrames - 2;
+                if (!stationaryTail)
+                {
+                    float t = f * 0.16f;
+                    for (int i = 0; i < 4; i++)
+                    {
+                        float x = (i - 1.5f) * 3.8f + MathF.Sin(t + i * 0.9f) * 0.75f;
+                        float y = 0.5f + MathF.Cos(t * 1.2f + i) * 0.35f;
+                        float z = -1.0f + (i % 2) * 1.2f;
+                        float yaw = t * (0.9f + i * 0.25f);
+                        float pitch = MathF.Sin(t + i) * 0.2f;
+                        var m = System.Numerics.Matrix4x4.CreateFromYawPitchRoll(yaw, pitch, 0f)
+                            * System.Numerics.Matrix4x4.CreateTranslation(anchor.X + x, anchor.Y + y, anchor.Z + z);
+                        updates[i] = new RigidSectionTransformUpdate(
+                            sectionId: (uint)(100 + i),
+                            archetypeIndex: (uint)i,
+                            transform: m,
+                            customData: tints[i],
+                            flags: 0u,
+                            teleport: false);
+                    }
+
+                    // 5th section teleports every 4 frames with Teleport=true (zero velocity)
+                    bool doTeleport = (f > 0) && (f % 4 == 0);
+                    float tpX = ((f / 4) % 2 == 0) ? -5.0f : 5.0f;
+                    var mTp = System.Numerics.Matrix4x4.CreateFromYawPitchRoll(0.3f * (f / 4), 0f, 0f)
+                        * System.Numerics.Matrix4x4.CreateTranslation(anchor.X + tpX, anchor.Y + 3.8f, anchor.Z - 2.5f);
+                    updates[4] = new RigidSectionTransformUpdate(
+                        sectionId: 104u,
+                        archetypeIndex: 4u,
+                        transform: mTp,
+                        customData: tints[4],
+                        flags: 1u,
+                        teleport: doTeleport);
+
+                    clod.SetRigidSectionTransforms(updates, clearMissing: true);
+                    Check(clod.MountedRigidSectionCount == 5,
+                        $"Cut 4b: expected MountedRigidSectionCount == 5 on frame {f}, got {clod.MountedRigidSectionCount}");
+                }
+
+                await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+
+                // Capture screenshot on frame 9 (mid-motion right after a teleport frame 8) if requested
+                if (f == 9)
+                {
+                    foreach (string arg in OS.GetCmdlineUserArgs())
+                    {
+                        const string prefix = "--rigid-clod-screenshot=";
+                        if (arg.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                        {
+                            string outPath = arg[prefix.Length..];
+                            Image img = vp.GetTexture().GetImage();
+                            Error err = img.SavePng(outPath);
+                            Check(err == Error.Ok, $"Cut 4b: failed to save rigid CLOD TAA screenshot to '{outPath}': {err}");
+                            GD.Print($"SMOKE INFO: Saved Cut 4b rigid CLOD TAA screenshot {outPath} ({img.GetWidth()}x{img.GetHeight()}, err={err})");
+                            break;
+                        }
+                    }
+                }
+            }
+
+            GD.Print($"SMOKE INFO: Cut 4b RigidSections TAA verified (supportsIndirectMv={clod.SupportsIndirectMotionVectors}, sections={clod.MountedRigidSectionCount}, frames={totalFrames}, useTaa={vp.UseTaa})");
+        }
+        finally
+        {
+            clod.UnmountRigidSectionLibrary();
+            Check(clod.MountedRigidSectionCount == 0,
+                $"Cut 4b: expected MountedRigidSectionCount == 0 after unmount, got {clod.MountedRigidSectionCount}");
+            Check(!clod.IsStreamActive(ClusterStreamId.RigidSections),
+                "Cut 4b: expected ClusterStreamId.RigidSections inactive after unmount");
+            vp.UseTaa = prevTaa;
+            _main.Camera.GlobalTransform = prevCamXf;
+            _main.Hud.Visible = prevHudVis;
+            _main.SetProcess(prevProc);
+            _main.SetPhysicsProcess(prevPhys);
         }
     }
 

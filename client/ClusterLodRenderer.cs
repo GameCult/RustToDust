@@ -12,7 +12,8 @@ public enum ClusterStreamId
     ValereCliffs = 0,
     CityRcga = 1,
     Foliage = 2,
-    CityKit = 3
+    CityKit = 3,
+    RigidSections = 4
 }
 
 /// <summary>
@@ -31,6 +32,9 @@ public sealed partial class ClusterLodRenderer : Node3D
     public const string FoliageMaterialShaderPath = "res://shaders/clod_cluster_foliage.gdshader";
     public const string KitCullInstancesShaderPath = "res://shaders/clod_kit_cull_instances.glsl";
     public const string KitCullClustersShaderPath = "res://shaders/clod_kit_cull_clusters.glsl";
+    public const string RigidSectionsShaderPath = "res://shaders/clod_cluster_rigid.gdshader";
+    public const string RigidSectionsCullInstancesShaderPath = "res://shaders/clod_rigid_cull_instances.glsl";
+    public const string RigidSectionsCullClustersShaderPath = "res://shaders/clod_rigid_cull_clusters.glsl";
 
     public const int MaxMainVisibleClusters = 16_384;
     public const int MaxShadowVisibleClusters = 8_192;
@@ -50,13 +54,18 @@ public sealed partial class ClusterLodRenderer : Node3D
     public const int CityKitMaxShadowInstances = 65_536;
     public const int CityKitMaxNearBays = 16_384;
 
+    public const int RigidSectionsMaxCapacity = RigidSectionTransformTracker.DefaultMaxCapacity;
+    public const int RigidSectionsMaxMainInstances = 65_536;
+    public const int RigidSectionsMaxShadowInstances = 32_768;
+    public const int RigidSectionsMaxNear = 2_048;
+
     private static readonly Aabb WorldSionAabb = new(new Vector3(-1600f, -100f, -1600f), new Vector3(3200f, 1000f, 3200f));
 
     public const int DummyMeshVertexCount = 372; // 124 tris * 3 verts (non-indexed)
     public const int FarDummyMeshVertexCount = 96; // 32 tris * 3 verts (non-indexed horizon/shadow proxy)
     public const int PageAtlasWidthTexels = 8192; // 8192 * 8B (RGBA16UI) = 65536B (exact 1 page per row)
 
-    private const int StreamCount = 4;
+    private const int StreamCount = 5;
 
     [StructLayout(LayoutKind.Sequential, Pack = 4)]
     private struct GpuClodCluster
@@ -184,6 +193,26 @@ public sealed partial class ClusterLodRenderer : Node3D
         public Vector4 PrevCamPos;
     }
 
+    [StructLayout(LayoutKind.Sequential, Pack = 4)]
+    private struct RigidCullUbo
+    {
+        public Vector4 Frustum0, Frustum1, Frustum2, Frustum3, Frustum4, Frustum5;
+        public Vector4 CamPosAndNear;
+        public Vector4 LodParams;    // x = pxPerM, y = mainErrPx, z = shadowErrPx, w = shadowMaxDistM
+        public uint SectionCount;
+        public uint MaxMainInstances;
+        public uint MaxShadowInstances;
+        public uint MaxNearSections;
+        public uint MaxArchetypeChunks;
+        public uint PageCount;
+        public uint GroupCount;
+        public uint ArchetypeCount;
+        public uint EnableIndirectMotionVectors;
+        public uint Pad0;
+        public uint Pad1;
+        public uint Pad2;
+    }
+
     private readonly struct FrameDispatchParams
     {
         public readonly Vector4 Frustum0, Frustum1, Frustum2, Frustum3, Frustum4, Frustum5;
@@ -220,6 +249,7 @@ public sealed partial class ClusterLodRenderer : Node3D
         public readonly bool UseColorFormat;
         public readonly bool PinAllPages;
         public readonly bool IsInstanced;
+        public readonly bool EnableIndirectMotionVectors;
 
         public ShaderMaterial? Material;
         public ShaderMaterial? ShadowMaterial;
@@ -258,7 +288,8 @@ public sealed partial class ClusterLodRenderer : Node3D
             bool useColorFormat = false,
             bool pinAllPages = false,
             bool isInstanced = false,
-            int maxFarMainInstances = 0)
+            int maxFarMainInstances = 0,
+            bool enableIndirectMotionVectors = false)
         {
             Id = id;
             ShaderPath = shaderPath;
@@ -270,22 +301,26 @@ public sealed partial class ClusterLodRenderer : Node3D
             UseColorFormat = useColorFormat;
             PinAllPages = pinAllPages;
             IsInstanced = isInstanced;
+            EnableIndirectMotionVectors = enableIndirectMotionVectors;
         }
     }
 
     private static readonly uint CullPhase1UboBytes = (uint)Marshal.SizeOf<CullPhase1Ubo>();
     private static readonly uint FoliageCullUboBytes = (uint)Marshal.SizeOf<FoliageCullUbo>();
     private static readonly uint KitCullUboBytes = (uint)Marshal.SizeOf<KitCullUbo>();
+    private static readonly uint RigidCullUboBytes = (uint)Marshal.SizeOf<RigidCullUbo>();
     private static readonly int GpuClusterBytes = Marshal.SizeOf<GpuClodCluster>();
     private static readonly int GpuFoliageTreeBytes = Marshal.SizeOf<GpuFoliageTree>();
     private static readonly int GpuFoliageArchetypeBytes = Marshal.SizeOf<GpuFoliageArchetype>();
     private static readonly int GpuKitInstanceBytes = Marshal.SizeOf<GpuKitInstance>();
     private static readonly int GpuKitArchetypeBytes = Marshal.SizeOf<GpuKitArchetype>();
+    private static readonly int GpuRigidInstanceBytes = Marshal.SizeOf<GpuRigidSectionInstance>();
 
     private readonly bool _isHeadless;
     private readonly byte[] _cullUboBytes = new byte[CullPhase1UboBytes];
     private readonly byte[] _foliageCullUboBytes = new byte[FoliageCullUboBytes];
     private readonly byte[] _kitCullUboBytes = new byte[KitCullUboBytes];
+    private readonly byte[] _rigidCullUboBytes = new byte[RigidCullUboBytes];
     private readonly byte[] _mode0PushBytes = new byte[16];
     private readonly byte[] _mode1PushBytes = new byte[16];
     private readonly byte[] _mode2PushBytes = new byte[16];
@@ -349,6 +384,23 @@ public sealed partial class ClusterLodRenderer : Node3D
     private WorldCityRenderer? _cityKitWorldCity;
     private readonly System.Collections.Generic.List<int> _kitHiddenScratch = new(256);
 
+    // RigidSections dynamic rigid-transform CLOD stream resources (Cut 4b)
+    private Rid _rigidStageAShaderRid;
+    private Rid _rigidStageAPipeRid;
+    private Rid _rigidStageBShaderRid;
+    private Rid _rigidStageBPipeRid;
+    private Rid _rigidCullUboRid;
+    private Rid _rigidInstanceSsboRd;
+    private Rid _rigidArchSsboRd;
+    private Rid _rigidNearWorklistSsboRd;
+    private Rid _rigidStageBDispatchCmdRd;
+    private int _rigidUploadedSectionCount;
+    private int _rigidMaxArchetypeChunks;
+    private int _rigidArchetypeCount;
+    private readonly object _rigidTrackerLock = new();
+    private readonly RigidSectionTransformTracker _rigidTracker = new(RigidSectionsMaxCapacity);
+    private bool _rigidPinAllPages = true;
+
     private Rid _nearestMipSamplerRid;
     private Rid _fallbackHiZRid;
     private Rid _dummyPageAtlasRd;
@@ -363,11 +415,14 @@ public sealed partial class ClusterLodRenderer : Node3D
             IsStreamActive(ClusterStreamId.ValereCliffs) ||
             IsStreamActive(ClusterStreamId.CityRcga) ||
             IsStreamActive(ClusterStreamId.Foliage) ||
-            IsStreamActive(ClusterStreamId.CityKit));
+            IsStreamActive(ClusterStreamId.CityKit) ||
+            IsStreamActive(ClusterStreamId.RigidSections));
 
     public long VirtualizedFoliageTriangleCount { get; private set; }
     public int MountedFoliageInstanceCount { get; private set; }
     public int MountedCityKitBayCount { get; private set; }
+    public bool SupportsIndirectMotionVectors { get; private set; }
+    public int MountedRigidSectionCount { get; private set; }
 
     public bool IsStreamActive(ClusterStreamId streamId)
     {
@@ -451,6 +506,17 @@ public sealed partial class ClusterLodRenderer : Node3D
             pinAllPages: true,
             isInstanced: true,
             maxFarMainInstances: CityKitFarMaxMainInstances);
+        _streams[(int)ClusterStreamId.RigidSections] = new ClusterStream(
+            ClusterStreamId.RigidSections,
+            RigidSectionsShaderPath,
+            RigidSectionsMaxMainInstances,
+            RigidSectionsMaxShadowInstances,
+            maxCandidateOccluded: 64,
+            enableHiZCulling: false,
+            useColorFormat: true,
+            pinAllPages: true,
+            isInstanced: true,
+            enableIndirectMotionVectors: true);
     }
 
     public void ConfigureCacheBudgetForTest(int maxAtlasSlots)
@@ -932,6 +998,131 @@ public sealed partial class ClusterLodRenderer : Node3D
 
         SetStreamActive(ClusterStreamId.CityKit, true);
         return IsStreamActive(ClusterStreamId.CityKit);
+    }
+
+    /// <summary>
+    /// Mounts a .clod v1 (16B vertex) archetype library onto <see cref="ClusterStreamId.RigidSections"/>.
+    /// Accepts metadata JSON matching the <c>city_kit_meta.json</c> <c>{ "archetypes": [...] }</c> schema.
+    /// </summary>
+    public bool MountRigidSectionLibrary(string clodPath, string metaJsonPath, bool pinAllPages = true)
+    {
+        ClusterStream stream = _streams[(int)ClusterStreamId.RigidSections];
+        if (_isHeadless || _rdFailed || RenderingServer.GetRenderingDevice() is null)
+        {
+            SetStreamActive(ClusterStreamId.RigidSections, false);
+            return false;
+        }
+
+        if (string.IsNullOrWhiteSpace(clodPath) || !File.Exists(clodPath) ||
+            string.IsNullOrWhiteSpace(metaJsonPath) || !File.Exists(metaJsonPath))
+        {
+            SetStreamActive(ClusterStreamId.RigidSections, false);
+            return false;
+        }
+
+        _rigidPinAllPages = pinAllPages;
+        EnsureSharedRenderingServerObjects();
+        EnsureStreamRenderingServerObjects(stream);
+
+        try
+        {
+            ClusterLodAsset loaded = ClusterLodAsset.Open(clodPath);
+            stream.Asset = loaded;
+            stream.LoadedClodPath = clodPath;
+            UploadStreamAssetToGpu(stream, loaded);
+
+            GpuKitArchetype[] archetypes = LoadRigidSectionMeta(metaJsonPath, out int maxArchChunks);
+            byte[] archBytes = new byte[Math.Max(16, archetypes.Length * GpuKitArchetypeBytes)];
+            if (archetypes.Length > 0)
+            {
+                MemoryMarshal.AsBytes(archetypes.AsSpan()).CopyTo(archBytes);
+            }
+
+            int archCount = archetypes.Length;
+            RenderingServer.CallOnRenderThread(Callable.From(() =>
+                RenderThreadUploadRigidArchetypes(archBytes, archCount, maxArchChunks)));
+        }
+        catch (Exception ex)
+        {
+            GD.PrintErr($"ClusterLodRenderer: failed to mount RigidSections '{clodPath}': {ex.Message}");
+            stream.Asset = null;
+            stream.LoadedClodPath = null;
+            SetStreamActive(ClusterStreamId.RigidSections, false);
+            return false;
+        }
+
+        SetStreamActive(ClusterStreamId.RigidSections, true);
+        return IsStreamActive(ClusterStreamId.RigidSections);
+    }
+
+    public void UnmountRigidSectionLibrary()
+    {
+        lock (_rigidTrackerLock)
+        {
+            _rigidTracker.Clear();
+            MountedRigidSectionCount = 0;
+        }
+
+        ClusterStream stream = _streams[(int)ClusterStreamId.RigidSections];
+        stream.Asset = null;
+        stream.LoadedClodPath = null;
+        SetStreamActive(ClusterStreamId.RigidSections, false);
+    }
+
+    public void SetRigidSectionTransforms(ReadOnlySpan<RigidSectionTransformUpdate> updates, bool clearMissing = false)
+    {
+        lock (_rigidTrackerLock)
+        {
+            _rigidTracker.ApplyUpdates(updates, clearMissing);
+            MountedRigidSectionCount = _rigidTracker.Count;
+        }
+    }
+
+    private static GpuKitArchetype[] LoadRigidSectionMeta(string metaPath, out int maxArchChunks)
+    {
+        using var fs = File.OpenRead(metaPath);
+        using var doc = JsonDocument.Parse(fs);
+        var arr = doc.RootElement.GetProperty("archetypes");
+        int count = arr.GetArrayLength();
+        var list = new GpuKitArchetype[count];
+        int maxTotal = 1;
+        int idx = 0;
+        foreach (JsonElement el in arr.EnumerateArray())
+        {
+            uint rootOff = el.GetProperty("rootOffset").GetUInt32();
+            uint rootCnt = el.GetProperty("rootCount").GetUInt32();
+            uint clusOff = el.GetProperty("clusterOffset").GetUInt32();
+            uint clusCnt = el.GetProperty("clusterCount").GetUInt32();
+            uint horizonIdx = el.TryGetProperty("horizonClusterIdx", out var hIdxEl) ? hIdxEl.GetUInt32() : uint.MaxValue;
+            uint horizonTris = el.TryGetProperty("horizonTriCount", out var hTriEl) ? hTriEl.GetUInt32() : 0u;
+            uint lod0Tris = el.TryGetProperty("lod0Tris", out var lod0El) ? lod0El.GetUInt32() : 0u;
+            int archIdx = el.TryGetProperty("archetypeIdx", out var aIdxEl) ? aIdxEl.GetInt32() : idx;
+            int dst = (archIdx >= 0 && archIdx < count) ? archIdx : idx;
+            var cArr = el.GetProperty("canonCenter");
+            float cx = cArr[0].GetSingle();
+            float cy = cArr[1].GetSingle();
+            float cz = cArr[2].GetSingle();
+            float cRad = el.GetProperty("canonRadius").GetSingle();
+            float maxRootErr = el.GetProperty("maxRootError").GetSingle();
+
+            list[dst] = new GpuKitArchetype
+            {
+                RootOffset = rootOff,
+                RootCount = rootCnt,
+                ClusterOffset = clusOff,
+                ClusterCount = clusCnt,
+                CenterRadius = new Vector4(cx, cy, cz, cRad),
+                HorizonClusterIdx = horizonIdx,
+                HorizonTriCount = horizonTris,
+                Lod0Tris = lod0Tris,
+                MaxRootErrorBits = BitConverter.SingleToUInt32Bits(maxRootErr)
+            };
+            int total = (int)(rootCnt + clusCnt);
+            if (total > maxTotal) maxTotal = total;
+            idx++;
+        }
+        maxArchChunks = Math.Max(1, (maxTotal + 63) / 64);
+        return list;
     }
 
     public void SyncCityKitHiddenBays(System.Collections.Generic.IReadOnlyList<int> hiddenBayIndices, int dirtyStartWord, int dirtyWordCount)
@@ -1515,9 +1706,16 @@ public sealed partial class ClusterLodRenderer : Node3D
             stream.ShadowMaterial.SetShaderParameter("u_is_kit_stream", true);
             stream.ShadowMaterial.SetShaderParameter("u_is_shadow_pass", true);
         }
+        else if (stream.Id == ClusterStreamId.RigidSections)
+        {
+            stream.Material.SetShaderParameter("u_is_shadow_pass", false);
+            stream.ShadowMaterial = new ShaderMaterial { Shader = shader };
+            stream.ShadowMaterial.SetShaderParameter("u_page_atlas", _pageAtlasTex2dRd!);
+            stream.ShadowMaterial.SetShaderParameter("u_is_shadow_pass", true);
+        }
 
-        // Exact MultiMesh setup sequence (Soul Fix #2):
-        // SetMesh BEFORE AllocateData; NEVER call SetVisibleInstances/SetTransform/SetBuffer after allocation!
+        // Exact MultiMesh setup sequence (Soul Fix #2 & Cut 4b):
+        // SetMesh -> AllocateData -> (optional multimesh_set_indirect_motion_vectors) -> GetBufferRdRid!
         var initialBounds = new Aabb(new Vector3(-2000f, -500f, -2000f), new Vector3(4000f, 2000f, 4000f));
 
         stream.MainMmRid = RenderingServer.MultimeshCreate();
@@ -1529,6 +1727,20 @@ public sealed partial class ClusterLodRenderer : Node3D
             colorFormat: stream.UseColorFormat,
             customDataFormat: true,
             useIndirect: true);
+        if (stream.EnableIndirectMotionVectors)
+        {
+            if (RenderingServer.Singleton is not null &&
+                RenderingServer.Singleton.HasMethod("multimesh_set_indirect_motion_vectors"))
+            {
+                RenderingServer.Singleton.Call("multimesh_set_indirect_motion_vectors", stream.MainMmRid, true);
+                SupportsIndirectMotionVectors = true;
+            }
+            else
+            {
+                GD.PushError("ClusterLodRenderer: RenderingServer.multimesh_set_indirect_motion_vectors is unavailable in this Godot build; disabling RigidSections indirect motion vectors.");
+                SupportsIndirectMotionVectors = false;
+            }
+        }
         RenderingServer.MultimeshSetCustomAabb(stream.MainMmRid, initialBounds);
 
         if (stream.MaxFarMainInstances > 0)
@@ -1775,6 +1987,18 @@ public sealed partial class ClusterLodRenderer : Node3D
         bool activeRcga = IsStreamActive(ClusterStreamId.CityRcga);
         bool activeFoliage = IsStreamActive(ClusterStreamId.Foliage);
         bool activeCityKit = IsStreamActive(ClusterStreamId.CityKit);
+        bool activeRigid = IsStreamActive(ClusterStreamId.RigidSections);
+
+        byte[]? rigidUploadBytes = null;
+        int rigidSectionCount = 0;
+        bool rigidHadChanges = false;
+        if (activeRigid)
+        {
+            lock (_rigidTrackerLock)
+            {
+                rigidSectionCount = _rigidTracker.SnapshotBytesAndCommit(out rigidUploadBytes, out rigidHadChanges);
+            }
+        }
 
         Rid kitDamageTexRsRid = new();
         int kitDmgW = 0;
@@ -1823,6 +2047,10 @@ public sealed partial class ClusterLodRenderer : Node3D
             {
                 _pageCache.DrainPendingUploadsForStream(_rd, (int)ClusterStreamId.CityRcga);
             }
+            if (activeRigid && !_rigidPinAllPages)
+            {
+                _pageCache.DrainPendingUploadsForStream(_rd, (int)ClusterStreamId.RigidSections);
+            }
             _pageCache.FlushAllDirtyResidency(_rd);
 
             // Phase 1 (all active streams): GPU frustum + resident DAG cut + shadow cull
@@ -1841,6 +2069,21 @@ public sealed partial class ClusterLodRenderer : Node3D
             if (activeCityKit)
             {
                 RenderThreadDispatchCityKit(_streams[(int)ClusterStreamId.CityKit], frameParams, kitDamageTexRsRid, kitDmgW, kitDmgH);
+            }
+            if (activeRigid)
+            {
+                if ((rigidHadChanges || _rigidUploadedSectionCount != rigidSectionCount) &&
+                    rigidUploadBytes is not null &&
+                    _rigidInstanceSsboRd.IsValid)
+                {
+                    if (rigidSectionCount > 0)
+                    {
+                        uint byteLen = (uint)(rigidSectionCount * GpuRigidInstanceBytes);
+                        _rd.BufferUpdate(_rigidInstanceSsboRd, 0u, byteLen, rigidUploadBytes);
+                    }
+                    _rigidUploadedSectionCount = rigidSectionCount;
+                }
+                RenderThreadDispatchRigidSections(_streams[(int)ClusterStreamId.RigidSections], frameParams);
             }
         }));
     }
@@ -1885,6 +2128,16 @@ public sealed partial class ClusterLodRenderer : Node3D
             _rdFailed = true;
             return;
         }
+        if (!TryCompileComputeFromFile(rd, RigidSectionsCullInstancesShaderPath, "clod_rigid_cull_instances", out _rigidStageAShaderRid, out _rigidStageAPipeRid))
+        {
+            _rdFailed = true;
+            return;
+        }
+        if (!TryCompileComputeFromFile(rd, RigidSectionsCullClustersShaderPath, "clod_rigid_cull_clusters", out _rigidStageBShaderRid, out _rigidStageBPipeRid))
+        {
+            _rdFailed = true;
+            return;
+        }
 
         _cullUboRid = rd.UniformBufferCreate(CullPhase1UboBytes);
         _foliageCullUboRid = rd.UniformBufferCreate(FoliageCullUboBytes);
@@ -1895,6 +2148,11 @@ public sealed partial class ClusterLodRenderer : Node3D
         _kitCullUboRid = rd.UniformBufferCreate(KitCullUboBytes);
         _kitNearWorklistSsboRd = rd.StorageBufferCreate((uint)(8 + CityKitMaxNearBays * 4));
         _kitStageBDispatchCmdRd = rd.StorageBufferCreate(16u, Array.Empty<byte>(), RenderingDevice.StorageBufferUsage.Indirect);
+
+        _rigidCullUboRid = rd.UniformBufferCreate(RigidCullUboBytes);
+        _rigidInstanceSsboRd = rd.StorageBufferCreate((uint)(RigidSectionsMaxCapacity * GpuRigidInstanceBytes));
+        _rigidNearWorklistSsboRd = rd.StorageBufferCreate((uint)(8 + RigidSectionsMaxNear * 8));
+        _rigidStageBDispatchCmdRd = rd.StorageBufferCreate(16u, Array.Empty<byte>(), RenderingDevice.StorageBufferUsage.Indirect);
 
         var fbDmgFmt = new RDTextureFormat
         {
@@ -2007,7 +2265,8 @@ public sealed partial class ClusterLodRenderer : Node3D
         }
 
         stream.ClusterDescSsboRd = _rd.StorageBufferCreate((uint)clusterBytes.Length, clusterBytes);
-        bool cacheOk = _pageCache.MountStream(_rd, (int)stream.Id, asset, pinAllPages: stream.PinAllPages);
+        bool pinAll = stream.Id == ClusterStreamId.RigidSections ? _rigidPinAllPages : stream.PinAllPages;
+        bool cacheOk = _pageCache.MountStream(_rd, (int)stream.Id, asset, pinAllPages: pinAll);
         if (!stream.ClusterDescSsboRd.IsValid || !cacheOk || !_pageCache.PageAtlasTexRd.IsValid)
         {
             GD.PrintErr($"ClusterLodRenderer: failed to upload cluster descriptors or mount ClusterPageCache for stream {stream.Id}.");
@@ -2430,6 +2689,154 @@ public sealed partial class ClusterLodRenderer : Node3D
         _rd.ComputeListEnd();
     }
 
+    private void RenderThreadUploadRigidArchetypes(byte[] archBytes, int archCount, int maxArchChunks)
+    {
+        if (!_rdInitialized)
+        {
+            RenderThreadInitBaseResources();
+        }
+        if (_rdFailed || _rd is null)
+        {
+            return;
+        }
+
+        if (_rigidArchSsboRd.IsValid) { _rd.FreeRid(_rigidArchSsboRd); _rigidArchSsboRd = new Rid(); }
+        _rigidArchSsboRd = _rd.StorageBufferCreate((uint)archBytes.Length, archBytes);
+        _rigidArchetypeCount = archCount;
+        _rigidMaxArchetypeChunks = maxArchChunks;
+    }
+
+    private void RenderThreadDispatchRigidSections(ClusterStream stream, FrameDispatchParams p)
+    {
+        int streamId = (int)stream.Id;
+        if (!_rdInitialized || _rdFailed || _rd is null || _rigidArchetypeCount <= 0
+            || !_pageCache.IsStreamMounted(streamId))
+        {
+            return;
+        }
+        if (!stream.ClusterDescSsboRd.IsValid || !stream.MainCmdRd.IsValid || !stream.MainBufRd.IsValid
+            || !stream.ShadowCmdRd.IsValid || !stream.ShadowBufRd.IsValid
+            || !_rigidInstanceSsboRd.IsValid || !_rigidArchSsboRd.IsValid
+            || !_rigidNearWorklistSsboRd.IsValid || !_rigidStageBDispatchCmdRd.IsValid)
+        {
+            return;
+        }
+
+        var ubo = new RigidCullUbo
+        {
+            Frustum0 = p.Frustum0,
+            Frustum1 = p.Frustum1,
+            Frustum2 = p.Frustum2,
+            Frustum3 = p.Frustum3,
+            Frustum4 = p.Frustum4,
+            Frustum5 = p.Frustum5,
+            CamPosAndNear = new Vector4(p.CamPos.X, p.CamPos.Y, p.CamPos.Z, p.NearM),
+            LodParams = new Vector4(p.PxPerMeterAtUnitDist, p.MainErrorBudgetPx, p.ShadowErrorBudgetPx, p.ShadowMaxDistM),
+            SectionCount = (uint)_rigidUploadedSectionCount,
+            MaxMainInstances = (uint)stream.MaxMainInstances,
+            MaxShadowInstances = (uint)stream.MaxShadowInstances,
+            MaxNearSections = RigidSectionsMaxNear,
+            MaxArchetypeChunks = (uint)_rigidMaxArchetypeChunks,
+            PageCount = (uint)stream.UploadedPageCount,
+            GroupCount = (uint)stream.UploadedGroupCount,
+            ArchetypeCount = (uint)_rigidArchetypeCount,
+            EnableIndirectMotionVectors = (stream.EnableIndirectMotionVectors && SupportsIndirectMotionVectors) ? 1u : 0u,
+            Pad0 = 0u,
+            Pad1 = 0u,
+            Pad2 = 0u
+        };
+        MemoryMarshal.Write(_rigidCullUboBytes.AsSpan(0, (int)RigidCullUboBytes), in ubo);
+        _rd.BufferUpdate(_rigidCullUboRid, 0u, RigidCullUboBytes, _rigidCullUboBytes);
+
+        Rid pageResRd = _pageCache.GetPageResidentSsboRd(streamId);
+        Rid groupResRd = _pageCache.GetGroupResidentSsboRd(streamId);
+
+        static RDUniform MakeUbo(int binding, Rid rid)
+        {
+            var u = new RDUniform { UniformType = RenderingDevice.UniformType.UniformBuffer, Binding = binding };
+            u.AddId(rid);
+            return u;
+        }
+        static RDUniform MakeSsbo(int binding, Rid rid)
+        {
+            var u = new RDUniform { UniformType = RenderingDevice.UniformType.StorageBuffer, Binding = binding };
+            u.AddId(rid);
+            return u;
+        }
+
+        Rid uSetA = UniformSetCacheRD.GetCache(
+            _rigidStageAShaderRid,
+            0,
+            new Godot.Collections.Array<RDUniform>
+            {
+                MakeUbo(0, _rigidCullUboRid),
+                MakeSsbo(1, _rigidInstanceSsboRd),
+                MakeSsbo(2, _rigidArchSsboRd),
+                MakeSsbo(3, stream.ClusterDescSsboRd),
+                MakeSsbo(4, pageResRd),
+                MakeSsbo(5, stream.MainCmdRd),
+                MakeSsbo(6, stream.MainBufRd),
+                MakeSsbo(7, stream.ShadowCmdRd),
+                MakeSsbo(8, stream.ShadowBufRd),
+                MakeSsbo(9, _rigidNearWorklistSsboRd),
+                MakeSsbo(10, _rigidStageBDispatchCmdRd)
+            });
+
+        Rid uSetB = UniformSetCacheRD.GetCache(
+            _rigidStageBShaderRid,
+            0,
+            new Godot.Collections.Array<RDUniform>
+            {
+                MakeUbo(0, _rigidCullUboRid),
+                MakeSsbo(1, _rigidInstanceSsboRd),
+                MakeSsbo(2, _rigidArchSsboRd),
+                MakeSsbo(3, stream.ClusterDescSsboRd),
+                MakeSsbo(4, pageResRd),
+                MakeSsbo(5, groupResRd),
+                MakeSsbo(6, stream.MainCmdRd),
+                MakeSsbo(7, stream.MainBufRd),
+                MakeSsbo(8, stream.ShadowCmdRd),
+                MakeSsbo(9, stream.ShadowBufRd),
+                MakeSsbo(10, _rigidNearWorklistSsboRd)
+            });
+
+        long cl = _rd.ComputeListBegin();
+        _rd.ComputeListBindComputePipeline(cl, _rigidStageAPipeRid);
+        _rd.ComputeListBindUniformSet(cl, uSetA, 0);
+
+        // Stage A Mode 0: reset indirect draw commands, NearWorkCount, and StageBDispatchCmd
+        _rd.ComputeListSetPushConstant(cl, _mode0PushBytes, (uint)_mode0PushBytes.Length);
+        _rd.ComputeListDispatch(cl, 1u, 1u, 1u);
+        _rd.ComputeListAddBarrier(cl);
+
+        if (_rigidUploadedSectionCount > 0)
+        {
+            uint sectionGroups = (uint)((_rigidUploadedSectionCount + 63) / 64);
+
+            // Stage A Mode 1: per-section frustum + shadow distance + paired distant root emit + near worklist append
+            _rd.ComputeListSetPushConstant(cl, _mode1PushBytes, (uint)_mode1PushBytes.Length);
+            _rd.ComputeListDispatch(cl, Math.Max(1u, sectionGroups), 1u, 1u);
+            _rd.ComputeListAddBarrier(cl);
+
+            // Stage A Mode 2: clamp NearWorkCount <= RigidSectionsMaxNear and write StageBDispatchCmd.x
+            _rd.ComputeListSetPushConstant(cl, _mode2PushBytes, (uint)_mode2PushBytes.Length);
+            _rd.ComputeListDispatch(cl, 1u, 1u, 1u);
+            _rd.ComputeListAddBarrier(cl);
+
+            // Stage B Mode 1: indirect dispatch over near sections x archetype cluster chunks
+            _rd.ComputeListBindComputePipeline(cl, _rigidStageBPipeRid);
+            _rd.ComputeListBindUniformSet(cl, uSetB, 0);
+            _rd.ComputeListSetPushConstant(cl, _mode1PushBytes, (uint)_mode1PushBytes.Length);
+            _rd.ComputeListDispatchIndirect(cl, _rigidStageBDispatchCmdRd, 0u);
+            _rd.ComputeListAddBarrier(cl);
+
+            // Stage B Mode 2: clamp MainCmd[1] <= RigidSectionsMaxMainInstances and ShadowCmd[1] <= RigidSectionsMaxShadowInstances
+            _rd.ComputeListSetPushConstant(cl, _mode2PushBytes, (uint)_mode2PushBytes.Length);
+            _rd.ComputeListDispatch(cl, 1u, 1u, 1u);
+        }
+        _rd.ComputeListEnd();
+    }
+
     private void RenderThreadDispatchPhase1(ClusterStream stream, FrameDispatchParams p)
     {
         int streamId = (int)stream.Id;
@@ -2686,6 +3093,15 @@ public sealed partial class ClusterLodRenderer : Node3D
         if (_kitBayStateSsboRd.IsValid) { rd.FreeRid(_kitBayStateSsboRd); _kitBayStateSsboRd = new Rid(); }
         if (_kitNearWorklistSsboRd.IsValid) { rd.FreeRid(_kitNearWorklistSsboRd); _kitNearWorklistSsboRd = new Rid(); }
         if (_kitStageBDispatchCmdRd.IsValid) { rd.FreeRid(_kitStageBDispatchCmdRd); _kitStageBDispatchCmdRd = new Rid(); }
+        if (_rigidStageAPipeRid.IsValid) { rd.FreeRid(_rigidStageAPipeRid); _rigidStageAPipeRid = new Rid(); }
+        if (_rigidStageAShaderRid.IsValid) { rd.FreeRid(_rigidStageAShaderRid); _rigidStageAShaderRid = new Rid(); }
+        if (_rigidStageBPipeRid.IsValid) { rd.FreeRid(_rigidStageBPipeRid); _rigidStageBPipeRid = new Rid(); }
+        if (_rigidStageBShaderRid.IsValid) { rd.FreeRid(_rigidStageBShaderRid); _rigidStageBShaderRid = new Rid(); }
+        if (_rigidCullUboRid.IsValid) { rd.FreeRid(_rigidCullUboRid); _rigidCullUboRid = new Rid(); }
+        if (_rigidInstanceSsboRd.IsValid) { rd.FreeRid(_rigidInstanceSsboRd); _rigidInstanceSsboRd = new Rid(); }
+        if (_rigidArchSsboRd.IsValid) { rd.FreeRid(_rigidArchSsboRd); _rigidArchSsboRd = new Rid(); }
+        if (_rigidNearWorklistSsboRd.IsValid) { rd.FreeRid(_rigidNearWorklistSsboRd); _rigidNearWorklistSsboRd = new Rid(); }
+        if (_rigidStageBDispatchCmdRd.IsValid) { rd.FreeRid(_rigidStageBDispatchCmdRd); _rigidStageBDispatchCmdRd = new Rid(); }
         if (_fallbackDamageTexRd.IsValid) { rd.FreeRid(_fallbackDamageTexRd); _fallbackDamageTexRd = new Rid(); }
         if (_nearestMipSamplerRid.IsValid) { rd.FreeRid(_nearestMipSamplerRid); _nearestMipSamplerRid = new Rid(); }
         if (_fallbackHiZRid.IsValid) { rd.FreeRid(_fallbackHiZRid); _fallbackHiZRid = new Rid(); }
