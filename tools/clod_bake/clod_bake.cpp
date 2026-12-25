@@ -1637,7 +1637,26 @@ static void writeClod(
     {
         if (mat.indices.empty()) continue;
 
-        const float attrWeights[3] = {0.5f, 0.5f, 0.5f};
+        clodConfig matCfg = cfg;
+        float attrWeights[3] = {0.5f, 0.5f, 0.5f};
+        if (kitPackMode && !mat.vertices.empty())
+        {
+            uint8_t kitSlot = mat.vertices[0].attr[0];
+            // Hard-surface kit meshes need strong normal weighting so LOD1+ simplification
+            // does not weld perpendicular side-edge normals onto front panes.
+            attrWeights[0] = 2.0f;
+            attrWeights[1] = 2.0f;
+            attrWeights[2] = 2.0f;
+            if (kitSlot == 11u) // window_glass: never collapse thin glass slabs across hard creases
+            {
+                matCfg.simplify_permissive = false;
+                matCfg.simplify_fallback_permissive = false;
+                matCfg.simplify_fallback_sloppy = false;
+                attrWeights[0] = 4.0f;
+                attrWeights[1] = 4.0f;
+                attrWeights[2] = 4.0f;
+            }
+        }
 
         // In 24B mode, lock any vertex whose 3D position is shared across different (buildingId, zoneIndex)
         // so simplification never collapses across building or zone boundaries.
@@ -1687,7 +1706,7 @@ static void writeClod(
         unsigned int localVerts[kMaxClusterVerts];
         unsigned char localTris[kMaxClusterTris * 3];
 
-        clodBuild(cfg, mesh, [&](clodGroup group, const clodCluster* clusters, size_t clusterCount) -> int {
+        clodBuild(matCfg, mesh, [&](clodGroup group, const clodCluster* clusters, size_t clusterCount) -> int {
             int groupId = static_cast<int>(groups.size());
 
             // Normalize terminal group error (FLT_MAX -> +inf)
@@ -1799,45 +1818,93 @@ static void writeClod(
     if (allClusters.empty())
         throw std::runtime_error("clodBuild produced zero clusters");
 
-    // In --kit-pack mode, build 1 merged <=32-tri/<=64-vert horizon proxy cluster per archetype
-    // so Stage A can render far bays & shadows through a 96-vert FarDummyMesh instead of expanding
-    // ~6.13 semantic root clusters per bay.
+    // In --kit-pack mode, build 1 semantic <=32-tri/<=64-vert horizon proxy cluster per archetype
+    // preserving exact per-slot kit_slot attributes and clean outward normals (zero sloppy scrambling).
     if (kitPackMode && kitStats)
     {
+        struct ProxyQuadCand
+        {
+            uint8_t kitSlot;
+            uint8_t axis; // 0:+Z, 1:-Z, 2:+X, 3:-X, 4:+Y, 5:-Y
+            float uMin, uMax;
+            float vMin, vMax;
+            float wMin, wMax;
+            double area;
+            double aoWeighted;
+            float score;
+        };
+
+        auto slotMergeEps = [](uint8_t slot) -> float {
+            if (slot == 11u) return 0.16f; // merge multi-pane glass inside one window opening
+            if (slot == 30u) return 0.04f; // keep left/right shutters distinct
+            if (slot == 31u || slot == 8u || slot == 0u) return 0.25f; // unify wall/plinth
+            return 0.08f;
+        };
+
+        auto slotImportance = [](uint8_t slot) -> float {
+            switch (slot)
+            {
+                case 11u: return 2.8f; // window_glass (Fresnel sky reflection)
+                case 30u: return 2.6f; // shutter_primary
+                case 29u: return 2.2f; // awning_primary
+                case 31u: return 1.5f; // wall_primary
+                case 8u:  return 1.5f; // concrete_slab
+                case 0u:  return 1.5f; // plinth_stone
+                case 10u: return 1.4f; // stone_trim
+                default:  return 0.85f;
+            }
+        };
+
+        auto axisImportance = [](uint8_t axis) -> float {
+            switch (axis)
+            {
+                case 0u: return 2.5f; // +Z front facade
+                case 4u: return 1.2f; // +Y top / roof / cornice
+                case 2u:
+                case 3u: return 1.0f; // +X / -X sides
+                case 5u: return 0.8f; // -Y soffit
+                default: return 0.5f; // -Z back (shadow volume)
+            }
+        };
+
         const uint8_t horizonLod = std::max<uint8_t>(1u, maxLodLevel);
         for (const auto& st : *kitStats)
         {
-            std::vector<InputVertex> mergedVerts;
-            std::vector<uint32_t> mergedIndices;
             double slotArea[32] = {};
+            double wallFrontZSum = 0.0;
+            double wallFrontArea = 0.0;
+            float wallFrontZMax = -FLT_MAX;
 
+            // Pass 1: find dominant slot and front-wall reference Z plane
             for (const auto& mat : materials)
             {
                 if (mat.materialId != static_cast<uint8_t>(st.archetypeIdx) || mat.indices.empty())
                     continue;
-                uint32_t baseV = static_cast<uint32_t>(mergedVerts.size());
-                mergedVerts.insert(mergedVerts.end(), mat.vertices.begin(), mat.vertices.end());
-                mergedIndices.reserve(mergedIndices.size() + mat.indices.size());
+                uint8_t slot = mat.vertices[0].attr[0] < 32u ? mat.vertices[0].attr[0] : 31u;
                 for (size_t ii = 0; ii + 2 < mat.indices.size(); ii += 3)
                 {
-                    uint32_t a = mat.indices[ii + 0];
-                    uint32_t b = mat.indices[ii + 1];
-                    uint32_t c = mat.indices[ii + 2];
-                    const InputVertex& va = mat.vertices[a];
-                    const InputVertex& vb = mat.vertices[b];
-                    const InputVertex& vc = mat.vertices[c];
+                    const InputVertex& va = mat.vertices[mat.indices[ii + 0]];
+                    const InputVertex& vb = mat.vertices[mat.indices[ii + 1]];
+                    const InputVertex& vc = mat.vertices[mat.indices[ii + 2]];
                     float e1x = vb.pos[0] - va.pos[0], e1y = vb.pos[1] - va.pos[1], e1z = vb.pos[2] - va.pos[2];
                     float e2x = vc.pos[0] - va.pos[0], e2y = vc.pos[1] - va.pos[1], e2z = vc.pos[2] - va.pos[2];
                     float cx = e1y * e2z - e1z * e2y;
                     float cy = e1z * e2x - e1x * e2z;
                     float cz = e1x * e2y - e1y * e2x;
-                    double area = 0.5 * std::sqrt(static_cast<double>(cx * cx + cy * cy + cz * cz));
-                    uint8_t slot = va.attr[0] < 32u ? va.attr[0] : 31u;
+                    float clen = std::sqrt(cx * cx + cy * cy + cz * cz);
+                    double area = 0.5 * static_cast<double>(clen);
                     slotArea[slot] += area;
-
-                    mergedIndices.push_back(baseV + a);
-                    mergedIndices.push_back(baseV + b);
-                    mergedIndices.push_back(baseV + c);
+                    if (clen > 1e-7f && (slot == 31u || slot == 8u || slot == 0u))
+                    {
+                        float nz = cz / clen;
+                        if (nz >= 0.45f)
+                        {
+                            float triZ = (va.pos[2] + vb.pos[2] + vc.pos[2]) / 3.0f;
+                            wallFrontZSum += static_cast<double>(triZ) * area;
+                            wallFrontArea += area;
+                            wallFrontZMax = std::max(wallFrontZMax, std::max(va.pos[2], std::max(vb.pos[2], vc.pos[2])));
+                        }
+                    }
                 }
             }
 
@@ -1851,76 +1918,228 @@ static void writeClod(
                     dominantSlot = s;
                 }
             }
+            bool hasWallFront = (wallFrontArea > 0.05);
+            float wallFrontZ = hasWallFront ? static_cast<float>(wallFrontZSum / wallFrontArea) : 0.0f;
+
+            // Pass 2: bucket triangles per (kitSlot, cardinalAxis) and merge spatially adjacent 2D boxes
+            std::vector<ProxyQuadCand> allCands;
+            for (const auto& mat : materials)
+            {
+                if (mat.materialId != static_cast<uint8_t>(st.archetypeIdx) || mat.indices.empty())
+                    continue;
+                uint8_t slot = mat.vertices[0].attr[0] < 32u ? mat.vertices[0].attr[0] : 31u;
+                std::vector<ProxyQuadCand> axisBuckets[6];
+
+                for (size_t ii = 0; ii + 2 < mat.indices.size(); ii += 3)
+                {
+                    const InputVertex& va = mat.vertices[mat.indices[ii + 0]];
+                    const InputVertex& vb = mat.vertices[mat.indices[ii + 1]];
+                    const InputVertex& vc = mat.vertices[mat.indices[ii + 2]];
+                    float e1x = vb.pos[0] - va.pos[0], e1y = vb.pos[1] - va.pos[1], e1z = vb.pos[2] - va.pos[2];
+                    float e2x = vc.pos[0] - va.pos[0], e2y = vc.pos[1] - va.pos[1], e2z = vc.pos[2] - va.pos[2];
+                    float cx = e1y * e2z - e1z * e2y;
+                    float cy = e1z * e2x - e1x * e2z;
+                    float cz = e1x * e2y - e1y * e2x;
+                    float clen = std::sqrt(cx * cx + cy * cy + cz * cz);
+                    if (clen <= 1e-7f) continue;
+                    double area = 0.5 * static_cast<double>(clen);
+                    float nx = cx / clen, ny = cy / clen, nz = cz / clen;
+                    float ax = std::fabs(nx), ay = std::fabs(ny), az = std::fabs(nz);
+
+                    uint8_t axis = 0u;
+                    if (az >= ax && az >= ay) axis = (nz >= 0.0f) ? 0u : 1u;
+                    else if (ax >= ay)        axis = (nx >= 0.0f) ? 2u : 3u;
+                    else                      axis = (ny >= 0.0f) ? 4u : 5u;
+
+                    auto projectUV = [&](const InputVertex& v, float& u, float& vv, float& w) {
+                        if (axis <= 1u)      { u = v.pos[0]; vv = v.pos[1]; w = v.pos[2]; }
+                        else if (axis <= 3u) { u = v.pos[2]; vv = v.pos[1]; w = v.pos[0]; }
+                        else                 { u = v.pos[0]; vv = v.pos[2]; w = v.pos[1]; }
+                    };
+
+                    float ua, va2, wa, ub, vb2, wb, uc, vc2, wc;
+                    projectUV(va, ua, va2, wa);
+                    projectUV(vb, ub, vb2, wb);
+                    projectUV(vc, uc, vc2, wc);
+
+                    ProxyQuadCand q{};
+                    q.kitSlot = slot;
+                    q.axis = axis;
+                    q.uMin = std::min(ua, std::min(ub, uc));
+                    q.uMax = std::max(ua, std::max(ub, uc));
+                    q.vMin = std::min(va2, std::min(vb2, vc2));
+                    q.vMax = std::max(va2, std::max(vb2, vc2));
+                    q.wMin = std::min(wa, std::min(wb, wc));
+                    q.wMax = std::max(wa, std::max(wb, wc));
+                    q.area = area;
+                    double avgTriAo = (static_cast<double>(va.attr[1]) + vb.attr[1] + vc.attr[1]) / 3.0;
+                    q.aoWeighted = avgTriAo * area;
+                    axisBuckets[axis].push_back(q);
+                }
+
+                float eps = slotMergeEps(slot);
+                for (uint8_t axis = 0u; axis < 6u; ++axis)
+                {
+                    auto& list = axisBuckets[axis];
+                    if (list.empty()) continue;
+
+                    // Iterative spatial AABB merge within (eps, depthEps=0.35m)
+                    bool mergedAny = true;
+                    while (mergedAny && list.size() > 1u)
+                    {
+                        mergedAny = false;
+                        for (size_t i = 0; i < list.size(); ++i)
+                        {
+                            for (size_t j = i + 1; j < list.size(); )
+                            {
+                                bool overlapU = (list[i].uMin - eps <= list[j].uMax) && (list[j].uMin - eps <= list[i].uMax);
+                                bool overlapV = (list[i].vMin - eps <= list[j].vMax) && (list[j].vMin - eps <= list[i].vMax);
+                                bool overlapW = (list[i].wMin - 0.35f <= list[j].wMax) && (list[j].wMin - 0.35f <= list[i].wMax);
+                                if (overlapU && overlapV && overlapW)
+                                {
+                                    list[i].uMin = std::min(list[i].uMin, list[j].uMin);
+                                    list[i].uMax = std::max(list[i].uMax, list[j].uMax);
+                                    list[i].vMin = std::min(list[i].vMin, list[j].vMin);
+                                    list[i].vMax = std::max(list[i].vMax, list[j].vMax);
+                                    list[i].wMin = std::min(list[i].wMin, list[j].wMin);
+                                    list[i].wMax = std::max(list[i].wMax, list[j].wMax);
+                                    list[i].area += list[j].area;
+                                    list[i].aoWeighted += list[j].aoWeighted;
+                                    list.erase(list.begin() + static_cast<ptrdiff_t>(j));
+                                    mergedAny = true;
+                                }
+                                else
+                                {
+                                    ++j;
+                                }
+                            }
+                        }
+                    }
+
+                    for (auto& q : list)
+                    {
+                        if ((q.uMax - q.uMin) < 0.03f || (q.vMax - q.vMin) < 0.03f || q.area < 0.015)
+                            continue;
+                        q.score = static_cast<float>(q.area) * slotImportance(q.kitSlot) * axisImportance(q.axis);
+                        allCands.push_back(q);
+                    }
+                }
+            }
+
+            std::sort(allCands.begin(), allCands.end(), [](const ProxyQuadCand& a, const ProxyQuadCand& b) {
+                if (a.score != b.score) return a.score > b.score;
+                if (a.kitSlot != b.kitSlot) return a.kitSlot < b.kitSlot;
+                if (a.axis != b.axis) return a.axis < b.axis;
+                if (a.uMin != b.uMin) return a.uMin < b.uMin;
+                return a.vMin < b.vMin;
+            });
 
             std::vector<InputVertex> proxyVerts;
             std::vector<uint8_t> proxyTris;
 
-            auto trySloppyTarget = [&](size_t targetTris) -> bool {
-                if (mergedIndices.empty() || mergedVerts.empty())
-                    return false;
-                std::vector<uint32_t> simpIdx(mergedIndices.size());
-                float simpErr = 0.0f;
-                size_t outIdxCount = meshopt_simplifySloppy(
-                    simpIdx.data(),
-                    mergedIndices.data(),
-                    mergedIndices.size(),
-                    &mergedVerts[0].pos[0],
-                    mergedVerts.size(),
-                    sizeof(InputVertex),
-                    nullptr,
-                    targetTris * 3u,
-                    1.0f,
-                    &simpErr);
-                simpIdx.resize(outIdxCount);
+            auto emitAxisQuad = [&](const ProxyQuadCand& q) {
+                if (proxyVerts.size() + 4u > 64u || proxyTris.size() + 6u > 96u)
+                    return;
 
-                // Filter out degenerate triangles
-                std::vector<uint32_t> cleanIdx;
-                cleanIdx.reserve(simpIdx.size());
-                for (size_t ii = 0; ii + 2 < simpIdx.size(); ii += 3)
+                bool isPosAxis = (q.axis == 0u || q.axis == 2u || q.axis == 4u);
+                float w = isPosAxis ? q.wMax : q.wMin;
+
+                // Layer +Z recessed facade features cleanly in front of wall quad to prevent Z-fighting/occlusion
+                if (hasWallFront && q.axis == 0u)
                 {
-                    uint32_t a = simpIdx[ii + 0];
-                    uint32_t b = simpIdx[ii + 1];
-                    uint32_t c = simpIdx[ii + 2];
-                    if (a == b || b == c || c == a) continue;
-                    cleanIdx.push_back(a);
-                    cleanIdx.push_back(b);
-                    cleanIdx.push_back(c);
-                }
-
-                size_t triCount = cleanIdx.size() / 3u;
-                if (triCount == 0 || triCount > 32u)
-                    return false;
-
-                std::map<uint32_t, uint8_t> vertRemap;
-                std::vector<InputVertex> localV;
-                std::vector<uint8_t> localT;
-                localT.reserve(cleanIdx.size());
-                for (uint32_t gi : cleanIdx)
-                {
-                    auto it = vertRemap.find(gi);
-                    if (it == vertRemap.end())
-                    {
-                        if (localV.size() >= 64u)
-                            return false;
-                        uint8_t ni = static_cast<uint8_t>(localV.size());
-                        vertRemap.emplace(gi, ni);
-                        localV.push_back(mergedVerts[gi]);
-                        localT.push_back(ni);
-                    }
+                    if (q.kitSlot == 31u || q.kitSlot == 8u || q.kitSlot == 0u)
+                        w = wallFrontZ;
+                    else if (q.kitSlot == 11u)
+                        w = std::max(w, wallFrontZ + 0.016f);
+                    else if (q.kitSlot == 18u || q.kitSlot == 24u || q.kitSlot == 20u)
+                        w = std::max(w, wallFrontZ + 0.022f);
+                    else if (q.kitSlot == 10u)
+                        w = std::max(w, wallFrontZ + 0.026f);
+                    else if (q.kitSlot == 30u)
+                        w = std::max(w, wallFrontZ + 0.032f);
+                    else if (q.kitSlot == 29u)
+                        w = std::max(w, wallFrontZ + 0.040f);
                     else
-                    {
-                        localT.push_back(it->second);
-                    }
+                        w = std::max(w, wallFrontZ + 0.020f);
                 }
-                if (localV.empty() || localV.size() > 64u)
-                    return false;
 
-                proxyVerts = std::move(localV);
-                proxyTris = std::move(localT);
-                return true;
+                uint8_t aoByte = static_cast<uint8_t>(std::clamp(
+                    static_cast<int>(std::lround(q.aoWeighted / std::max(q.area, 1e-6))), 64, 255));
+
+                float nx = 0.0f, ny = 0.0f, nz = 0.0f;
+                float p[4][3];
+                float u0 = q.uMin, u1 = q.uMax, v0 = q.vMin, v1 = q.vMax;
+                switch (q.axis)
+                {
+                    case 0u: // +Z
+                        nz = 1.0f;
+                        p[0][0]=u0; p[0][1]=v0; p[0][2]=w;
+                        p[1][0]=u1; p[1][1]=v0; p[1][2]=w;
+                        p[2][0]=u1; p[2][1]=v1; p[2][2]=w;
+                        p[3][0]=u0; p[3][1]=v1; p[3][2]=w;
+                        break;
+                    case 1u: // -Z
+                        nz = -1.0f;
+                        p[0][0]=u1; p[0][1]=v0; p[0][2]=w;
+                        p[1][0]=u0; p[1][1]=v0; p[1][2]=w;
+                        p[2][0]=u0; p[2][1]=v1; p[2][2]=w;
+                        p[3][0]=u1; p[3][1]=v1; p[3][2]=w;
+                        break;
+                    case 2u: // +X (u=z, v=y)
+                        nx = 1.0f;
+                        p[0][0]=w; p[0][1]=v0; p[0][2]=u1;
+                        p[1][0]=w; p[1][1]=v0; p[1][2]=u0;
+                        p[2][0]=w; p[2][1]=v1; p[2][2]=u0;
+                        p[3][0]=w; p[3][1]=v1; p[3][2]=u1;
+                        break;
+                    case 3u: // -X (u=z, v=y)
+                        nx = -1.0f;
+                        p[0][0]=w; p[0][1]=v0; p[0][2]=u0;
+                        p[1][0]=w; p[1][1]=v0; p[1][2]=u1;
+                        p[2][0]=w; p[2][1]=v1; p[2][2]=u1;
+                        p[3][0]=w; p[3][1]=v1; p[3][2]=u0;
+                        break;
+                    case 4u: // +Y (u=x, v=z)
+                        ny = 1.0f;
+                        p[0][0]=u0; p[0][1]=w; p[0][2]=v1;
+                        p[1][0]=u1; p[1][1]=w; p[1][2]=v1;
+                        p[2][0]=u1; p[2][1]=w; p[2][2]=v0;
+                        p[3][0]=u0; p[3][1]=w; p[3][2]=v0;
+                        break;
+                    default: // 5u: -Y (u=x, v=z)
+                        ny = -1.0f;
+                        p[0][0]=u0; p[0][1]=w; p[0][2]=v0;
+                        p[1][0]=u1; p[1][1]=w; p[1][2]=v0;
+                        p[2][0]=u1; p[2][1]=w; p[2][2]=v1;
+                        p[3][0]=u0; p[3][1]=w; p[3][2]=v1;
+                        break;
+                }
+
+                float uv[4][2] = {{u0, v0}, {u1, v0}, {u1, v1}, {u0, v1}};
+                uint8_t base = static_cast<uint8_t>(proxyVerts.size());
+                for (int k = 0; k < 4; ++k)
+                {
+                    InputVertex iv{};
+                    iv.pos[0] = p[k][0]; iv.pos[1] = p[k][1]; iv.pos[2] = p[k][2];
+                    iv.normal[0] = nx; iv.normal[1] = ny; iv.normal[2] = nz;
+                    iv.uv[0] = uv[k][0]; iv.uv[1] = uv[k][1];
+                    iv.attr[0] = q.kitSlot;
+                    iv.attr[1] = aoByte;
+                    iv.attr[2] = 0u;
+                    iv.attr[3] = 0u;
+                    proxyVerts.push_back(iv);
+                }
+                proxyTris.push_back(base + 0); proxyTris.push_back(base + 1); proxyTris.push_back(base + 2);
+                proxyTris.push_back(base + 0); proxyTris.push_back(base + 2); proxyTris.push_back(base + 3);
             };
 
-            if (!trySloppyTarget(32u) && !trySloppyTarget(20u) && !trySloppyTarget(12u))
+            const size_t maxQuads = 16u;
+            for (size_t qi = 0; qi < allCands.size() && qi < maxQuads; ++qi)
+            {
+                emitAxisQuad(allCands[qi]);
+            }
+
+            if (proxyVerts.empty() || proxyTris.empty())
             {
                 // Fallback: 12-triangle, 24-vertex AABB box with dominant kit_slot and outward CCW normals
                 proxyVerts.clear();
