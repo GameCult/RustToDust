@@ -6,6 +6,7 @@
 //   --rcga <path>         Sion procedural city tile (.rcga v1), optional --skip-bids <csv> -> .clod v1 (16B verts)
 //   --rcga-export <path>  Pre-staged city-wide RCGA export (.rcgaexp "RCE1") -> .clod v2 (24B verts)
 //   --foliage-pack <path> Multi-species foliage manifest JSON (.rfol meshes) -> .clod v1 (16B verts) + species meta JSON
+//   --kit-pack <path>     Multi-archetype Brokkr kit manifest JSON (.rfol meshes) -> .clod v1 (16B verts) + kit meta JSON
 //
 // Output: Little-Endian .clod binary (64B header, 32B PageTable, 48B ClusterTable, 64KiB ZLib pages).
 
@@ -25,6 +26,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <iomanip>
 #include <limits>
 #include <map>
 #include <set>
@@ -32,6 +34,7 @@
 #include <stdexcept>
 #include <string>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 namespace
@@ -1339,7 +1342,170 @@ static void loadFoliagePack(
 }
 
 // ============================================================================
-// Cluster-DAG Builder + Paging + .clod v1 Writer
+// Loader 5: --kit-pack (Multi-archetype Brokkr kit .rfol manifest JSON -> .clod v1)
+// ============================================================================
+struct KitArchetypeStats
+{
+    uint32_t archetypeIdx = 0;
+    std::string name;
+    std::string relativeGlbPath;
+    uint32_t lod0Tris = 0;
+    float boundsMin[3] = {FLT_MAX, FLT_MAX, FLT_MAX};
+    float boundsMax[3] = {-FLT_MAX, -FLT_MAX, -FLT_MAX};
+    float canonCenter[3] = {0.0f, 0.0f, 0.0f};
+    float canonRadius = 0.25f;
+    uint32_t rootOffset = 0;
+    uint32_t rootCount = 0;
+    uint32_t clusterOffset = 0;
+    uint32_t clusterCount = 0;
+    float maxRootError = 0.0f;
+};
+
+static std::string jsonEscape(const std::string& s)
+{
+    std::string out;
+    out.reserve(s.size() + 8);
+    for (char ch : s)
+    {
+        if (ch == '\\') out += "\\\\";
+        else if (ch == '"') out += "\\\"";
+        else if (ch == '\n') out += "\\n";
+        else if (ch == '\r') out += "\\r";
+        else if (ch == '\t') out += "\\t";
+        else out.push_back(ch);
+    }
+    return out;
+}
+
+static void loadKitPack(
+    const std::string& manifestPath,
+    std::vector<MaterialMesh>& outMaterials,
+    uint32_t& outFlags,
+    std::vector<KitArchetypeStats>& outKitStats)
+{
+    auto rawJson = readFileBytes(manifestPath);
+    JsonParser parser(reinterpret_cast<const char*>(rawJson.data()), rawJson.size());
+    JsonVal root = parser.parse();
+
+    const JsonVal* entries = root.get("entries");
+    if (!entries || entries->kind != JsonVal::Kind::Arr || entries->arr.empty())
+        throw std::runtime_error("Kit pack manifest missing non-empty 'entries' array");
+
+    std::map<std::pair<uint32_t, uint8_t>, MaterialMesh> byMat;
+    std::map<uint32_t, KitArchetypeStats> byArch;
+    std::map<uint32_t, std::vector<std::array<float, 3>>> archPositions;
+
+    for (const JsonVal& item : entries->arr)
+    {
+        const JsonVal* archVal = item.get("archetypeIdx");
+        const JsonVal* kitSlotVal = item.get("kitSlot");
+        const JsonVal* pathVal = item.get("path");
+        if (!archVal || !kitSlotVal || !pathVal || pathVal->kind != JsonVal::Kind::Str)
+            throw std::runtime_error("Kit pack entry missing 'archetypeIdx', 'kitSlot', or 'path'");
+
+        int64_t archSigned = archVal->asInt(-1);
+        if (archSigned < 0 || archSigned > 255)
+            throw std::runtime_error("Kit pack archetypeIdx out of range: " + std::to_string(archSigned));
+        uint32_t archIdx = static_cast<uint32_t>(archSigned);
+
+        int64_t slotSigned = kitSlotVal->asInt(-1);
+        if (slotSigned < 0 || slotSigned > 31)
+            throw std::runtime_error("Kit pack kitSlot out of range: " + std::to_string(slotSigned));
+        uint8_t kitSlot = static_cast<uint8_t>(slotSigned);
+
+        auto& st = byArch[archIdx];
+        st.archetypeIdx = archIdx;
+        if (const JsonVal* nameVal = item.get("name"); nameVal && nameVal->kind == JsonVal::Kind::Str && !nameVal->str.empty())
+            st.name = nameVal->str;
+        if (const JsonVal* relVal = item.get("relativeGlbPath"); relVal && relVal->kind == JsonVal::Kind::Str && !relVal->str.empty())
+            st.relativeGlbPath = relVal->str;
+
+        auto raw = readFileBytes(pathVal->str);
+        if (raw.size() < 9)
+            throw std::runtime_error("Kit RFOL file too small: " + pathVal->str);
+
+        uint32_t vertCount = readU32LE(raw.data() + 0);
+        uint32_t idxCount = readU32LE(raw.data() + 4);
+        if (vertCount == 0 || idxCount == 0 || (idxCount % 3) != 0)
+            throw std::runtime_error("Invalid Kit RFOL counts in: " + pathVal->str);
+
+        uint64_t vertBytes = static_cast<uint64_t>(vertCount) * sizeof(InputVertex);
+        uint64_t idxBytes = static_cast<uint64_t>(idxCount) * sizeof(uint32_t);
+        if (9ULL + vertBytes + idxBytes != static_cast<uint64_t>(raw.size()))
+            throw std::runtime_error("Kit RFOL payload size mismatch in: " + pathVal->str);
+
+        MaterialMesh& dst = byMat[std::make_pair(archIdx, kitSlot)];
+        dst.materialId = static_cast<uint8_t>(archIdx);
+
+        uint32_t baseVert = static_cast<uint32_t>(dst.vertices.size());
+        dst.vertices.resize(baseVert + vertCount);
+        std::memcpy(dst.vertices.data() + baseVert, raw.data() + 9, static_cast<size_t>(vertBytes));
+
+        auto& posList = archPositions[archIdx];
+        posList.reserve(posList.size() + vertCount);
+        for (uint32_t vi = 0; vi < vertCount; ++vi)
+        {
+            InputVertex& v = dst.vertices[baseVert + vi];
+            v.attr[0] = kitSlot;
+            for (int k = 0; k < 3; ++k)
+            {
+                st.boundsMin[k] = std::min(st.boundsMin[k], v.pos[k]);
+                st.boundsMax[k] = std::max(st.boundsMax[k], v.pos[k]);
+            }
+            posList.push_back({v.pos[0], v.pos[1], v.pos[2]});
+        }
+
+        const uint8_t* ip = raw.data() + 9 + vertBytes;
+        dst.indices.reserve(dst.indices.size() + idxCount);
+        uint32_t validTris = 0;
+        for (uint32_t ii = 0; ii < idxCount; ii += 3)
+        {
+            uint32_t a = readU32LE(ip + 0);
+            uint32_t b = readU32LE(ip + 4);
+            uint32_t c = readU32LE(ip + 8);
+            ip += 12;
+            if (a >= vertCount || b >= vertCount || c >= vertCount)
+                throw std::runtime_error("Kit RFOL index out of range in: " + pathVal->str);
+            if (a == b || b == c || c == a)
+                continue;
+            dst.indices.push_back(baseVert + a);
+            dst.indices.push_back(baseVert + b);
+            dst.indices.push_back(baseVert + c);
+            validTris++;
+        }
+        st.lod0Tris += validTris;
+    }
+
+    for (auto& kv : byMat)
+    {
+        if (!kv.second.indices.empty())
+            outMaterials.push_back(std::move(kv.second));
+    }
+
+    outKitStats.clear();
+    for (auto& kv : byArch)
+    {
+        KitArchetypeStats st = kv.second;
+        if (st.boundsMin[0] <= st.boundsMax[0])
+        {
+            for (int k = 0; k < 3; ++k)
+                st.canonCenter[k] = 0.5f * (st.boundsMin[k] + st.boundsMax[k]);
+            float maxR2 = 0.0f;
+            for (const auto& p : archPositions[st.archetypeIdx])
+            {
+                float dx = p[0] - st.canonCenter[0];
+                float dy = p[1] - st.canonCenter[1];
+                float dz = p[2] - st.canonCenter[2];
+                float r2 = dx * dx + dy * dy + dz * dz;
+                if (r2 > maxR2) maxR2 = r2;
+            }
+            st.canonRadius = std::max(0.25f, std::sqrt(maxR2));
+        }
+        outKitStats.push_back(std::move(st));
+    }
+
+    outFlags |= kClodFlagSourceWindingCcw;
+}
 // ============================================================================
 static void dedupMaterialMesh(MaterialMesh& mat)
 {
@@ -1375,7 +1541,9 @@ static void writeClod(
     bool quiet,
     bool foliagePackMode = false,
     std::vector<FoliageSpeciesStats>* speciesStats = nullptr,
-    const std::string& metaOutPath = "")
+    const std::string& metaOutPath = "",
+    bool kitPackMode = false,
+    std::vector<KitArchetypeStats>* kitStats = nullptr)
 {
     if (materials.empty())
         throw std::runtime_error("Input mesh contains zero triangles");
@@ -1436,6 +1604,13 @@ static void writeClod(
         cfg.simplify_fallback_sloppy = true;
         cfg.simplify_dilate_borders = true;
         cfg.simplify_error_edge_limit = 1.0f;
+        cfg.simplify_preserve_folds = true;
+    }
+    else if (kitPackMode)
+    {
+        cfg.cluster_spatial = true;
+        cfg.simplify_fallback_sloppy = false;
+        cfg.simplify_fallback_permissive = false;
         cfg.simplify_preserve_folds = true;
     }
     else if (vertexStride == 24u)
@@ -1673,6 +1848,10 @@ static void writeClod(
             uint8_t archB = static_cast<uint8_t>(b.entry.materialId / 2u);
             if (archA != archB) return archA < archB;
         }
+        else if (kitPackMode)
+        {
+            if (a.entry.materialId != b.entry.materialId) return a.entry.materialId < b.entry.materialId;
+        }
         if (a.entry.lodLevel != b.entry.lodLevel) return a.entry.lodLevel > b.entry.lodLevel;
         if (a.entry.materialId != b.entry.materialId) return a.entry.materialId < b.entry.materialId;
         bool aInf = std::isinf(a.entry.parentError);
@@ -1901,6 +2080,85 @@ static void writeClod(
             throw std::runtime_error("Write error while writing: " + metaOutPath);
     }
 
+    if (kitPackMode && kitStats && !metaOutPath.empty())
+    {
+        std::map<uint32_t, size_t> archToStatIdx;
+        for (size_t i = 0; i < kitStats->size(); ++i)
+        {
+            auto& st = (*kitStats)[i];
+            st.rootOffset = 0;
+            st.rootCount = 0;
+            st.clusterOffset = 0;
+            st.clusterCount = 0;
+            st.maxRootError = 0.0f;
+            archToStatIdx[st.archetypeIdx] = i;
+        }
+
+        uint32_t rootEnd = hdr.rootClusterCount;
+        for (uint32_t ci = 0; ci < rootEnd; ++ci)
+        {
+            const ClodClusterEntry& ce = orderedClusters[ci];
+            uint32_t arch = static_cast<uint32_t>(ce.materialId);
+            auto it = archToStatIdx.find(arch);
+            if (it == archToStatIdx.end())
+                throw std::runtime_error("Kit root cluster references unknown archetype " + std::to_string(arch));
+            auto& st = (*kitStats)[it->second];
+            if (st.rootCount == 0) st.rootOffset = ci;
+            else if (ci != st.rootOffset + st.rootCount)
+                throw std::runtime_error("Kit root slice is not contiguous for archetype " + std::to_string(arch));
+            st.rootCount++;
+            if (std::isfinite(ce.error) && ce.error > st.maxRootError)
+                st.maxRootError = ce.error;
+        }
+        for (uint32_t ci = rootEnd; ci < hdr.clusterCount; ++ci)
+        {
+            const ClodClusterEntry& ce = orderedClusters[ci];
+            uint32_t arch = static_cast<uint32_t>(ce.materialId);
+            auto it = archToStatIdx.find(arch);
+            if (it == archToStatIdx.end())
+                throw std::runtime_error("Kit non-root cluster references unknown archetype " + std::to_string(arch));
+            auto& st = (*kitStats)[it->second];
+            if (st.clusterCount == 0) st.clusterOffset = ci;
+            else if (ci != st.clusterOffset + st.clusterCount)
+                throw std::runtime_error("Kit non-root slice is not contiguous for archetype " + std::to_string(arch));
+            st.clusterCount++;
+        }
+
+        for (const auto& st : *kitStats)
+        {
+            if (st.rootCount == 0)
+                throw std::runtime_error("Kit archetype has zero root clusters: " + std::to_string(st.archetypeIdx));
+        }
+
+        std::ofstream mout(metaOutPath, std::ios::trunc);
+        if (!mout)
+            throw std::runtime_error("Failed to open meta-out file for writing: " + metaOutPath);
+        mout << std::setprecision(7);
+        mout << "{\n  \"archetypes\": [\n";
+        for (size_t i = 0; i < kitStats->size(); ++i)
+        {
+            const auto& st = (*kitStats)[i];
+            mout << "    {\n"
+                 << "      \"archetypeIdx\": " << st.archetypeIdx << ",\n"
+                 << "      \"name\": \"" << jsonEscape(st.name) << "\",\n"
+                 << "      \"relativeGlbPath\": \"" << jsonEscape(st.relativeGlbPath) << "\",\n"
+                 << "      \"lod0Tris\": " << st.lod0Tris << ",\n"
+                 << "      \"rootOffset\": " << st.rootOffset << ",\n"
+                 << "      \"rootCount\": " << st.rootCount << ",\n"
+                 << "      \"clusterOffset\": " << st.clusterOffset << ",\n"
+                 << "      \"clusterCount\": " << st.clusterCount << ",\n"
+                 << "      \"boundsMin\": [" << st.boundsMin[0] << ", " << st.boundsMin[1] << ", " << st.boundsMin[2] << "],\n"
+                 << "      \"boundsMax\": [" << st.boundsMax[0] << ", " << st.boundsMax[1] << ", " << st.boundsMax[2] << "],\n"
+                 << "      \"canonCenter\": [" << st.canonCenter[0] << ", " << st.canonCenter[1] << ", " << st.canonCenter[2] << "],\n"
+                 << "      \"canonRadius\": " << st.canonRadius << ",\n"
+                 << "      \"maxRootError\": " << st.maxRootError << "\n"
+                 << "    }" << (i + 1 < kitStats->size() ? "," : "") << "\n";
+        }
+        mout << "  ]\n}\n";
+        if (!mout)
+            throw std::runtime_error("Write error while writing: " + metaOutPath);
+    }
+
     if (!quiet)
     {
         std::printf(
@@ -1935,10 +2193,10 @@ static std::unordered_set<uint16_t> parseSkipBids(const std::string& csv)
 static void printUsage()
 {
     std::fprintf(stderr,
-        "Usage: clod_bake (--rclf <file> | --glb <file> | --rcga <file> | --rcga-export <file> | --foliage-pack <manifest.json>) -o <out.clod> [options]\n"
+        "Usage: clod_bake (--rclf <file> | --glb <file> | --rcga <file> | --rcga-export <file> | --foliage-pack <manifest.json> | --kit-pack <manifest.json>) -o <out.clod> [options]\n"
         "Options:\n"
         "  --skip-bids <csv>       Comma-separated RCGA building IDs to omit (RCGA mode only)\n"
-        "  --meta-out <path>       Output foliage species metadata JSON (--foliage-pack mode)\n"
+        "  --meta-out <path>       Output pack metadata JSON (--foliage-pack or --kit-pack mode)\n"
         "  --partition-size <N>    Target cluster partition size (default: 16, range 4..32)\n"
         "  --quiet                 Suppress summary output\n");
 }
@@ -1966,7 +2224,7 @@ int main(int argc, char** argv)
                 return argv[++i];
             };
 
-            if (arg == "--rclf" || arg == "--glb" || arg == "--rcga" || arg == "--rcga-export" || arg == "--foliage-pack")
+            if (arg == "--rclf" || arg == "--glb" || arg == "--rcga" || arg == "--rcga-export" || arg == "--foliage-pack" || arg == "--kit-pack")
             {
                 if (!mode.empty())
                     throw std::runtime_error("Multiple input modes specified");
@@ -2013,10 +2271,12 @@ int main(int argc, char** argv)
 
         std::vector<MaterialMesh> materials;
         std::vector<FoliageSpeciesStats> foliageStats;
+        std::vector<KitArchetypeStats> kitStats;
         uint32_t flags = 0;
         uint32_t formatVersion = kClodVersion;
         uint8_t vertexStride = 16u;
         bool foliagePackMode = false;
+        bool kitPackMode = false;
 
         if (mode == "--rclf")
         {
@@ -2042,9 +2302,15 @@ int main(int argc, char** argv)
             loadFoliagePack(inPath, materials, flags, foliageStats);
             foliagePackMode = true;
         }
+        else if (mode == "--kit-pack")
+        {
+            loadKitPack(inPath, materials, flags, kitStats);
+            kitPackMode = true;
+        }
 
         writeClod(outPath, materials, flags, formatVersion, vertexStride, partitionSize, quiet,
-                  foliagePackMode, foliagePackMode ? &foliageStats : nullptr, metaOutPath);
+                  foliagePackMode, foliagePackMode ? &foliageStats : nullptr, metaOutPath,
+                  kitPackMode, kitPackMode ? &kitStats : nullptr);
         return 0;
     }
     catch (const std::exception& ex)
