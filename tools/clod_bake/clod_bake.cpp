@@ -1920,9 +1920,11 @@ static void writeClod(
             }
             bool hasWallFront = (wallFrontArea > 0.05);
             float wallFrontZ = hasWallFront ? static_cast<float>(wallFrontZSum / wallFrontArea) : 0.0f;
+            float baseWallZ = std::max(wallFrontZ, 0.025f);
 
             // Pass 2: bucket triangles per (kitSlot, cardinalAxis) and merge spatially adjacent 2D boxes
             std::vector<ProxyQuadCand> allCands;
+            std::vector<ProxyQuadCand> frontGlassRects;
             for (const auto& mat : materials)
             {
                 if (mat.materialId != static_cast<uint8_t>(st.archetypeIdx) || mat.indices.empty())
@@ -2021,12 +2023,42 @@ static void writeClod(
                         if ((q.uMax - q.uMin) < 0.03f || (q.vMax - q.vMin) < 0.03f || q.area < 0.015)
                             continue;
                         q.score = static_cast<float>(q.area) * slotImportance(q.kitSlot) * axisImportance(q.axis);
+                        if (q.axis == 0u && q.kitSlot == 11u)
+                            frontGlassRects.push_back(q);
                         allCands.push_back(q);
                     }
                 }
             }
 
-            std::sort(allCands.begin(), allCands.end(), [](const ProxyQuadCand& a, const ProxyQuadCand& b) {
+            // Never emit a solid merged AABB for hollow frame/trim slots (10, 18, 24, 20) if it overlaps a +Z slot 11 glass opening
+            if (!frontGlassRects.empty())
+            {
+                allCands.erase(std::remove_if(allCands.begin(), allCands.end(), [&](const ProxyQuadCand& q) {
+                    if (q.axis != 0u) return false;
+                    if (q.kitSlot != 10u && q.kitSlot != 18u && q.kitSlot != 24u && q.kitSlot != 20u) return false;
+                    for (const auto& g : frontGlassRects)
+                    {
+                        float iu = std::min(q.uMax, g.uMax) - std::max(q.uMin, g.uMin);
+                        float iv = std::min(q.vMax, g.vMax) - std::max(q.vMin, g.vMin);
+                        if (iu > 0.01f && iv > 0.01f)
+                            return true;
+                    }
+                    return false;
+                }), allCands.end());
+            }
+
+            auto candTier = [](const ProxyQuadCand& q) -> int {
+                if (q.axis == 0u && q.kitSlot == 11u) return 0; // +Z window glass
+                if (q.axis == 0u && q.kitSlot == 30u) return 1; // +Z shutters (never drop)
+                if (q.axis == 0u && q.kitSlot == 29u) return 2; // +Z awnings (never drop)
+                if (q.axis == 0u && (q.kitSlot == 31u || q.kitSlot == 8u || q.kitSlot == 0u)) return 3; // +Z base wall
+                if (q.kitSlot == 30u || q.kitSlot == 29u) return 4; // non-+Z shutter/awning faces (e.g. +Y awning top)
+                return 5;
+            };
+
+            std::sort(allCands.begin(), allCands.end(), [&](const ProxyQuadCand& a, const ProxyQuadCand& b) {
+                int ta = candTier(a), tb = candTier(b);
+                if (ta != tb) return ta < tb;
                 if (a.score != b.score) return a.score > b.score;
                 if (a.kitSlot != b.kitSlot) return a.kitSlot < b.kitSlot;
                 if (a.axis != b.axis) return a.axis < b.axis;
@@ -2044,23 +2076,35 @@ static void writeClod(
                 bool isPosAxis = (q.axis == 0u || q.axis == 2u || q.axis == 4u);
                 float w = isPosAxis ? q.wMax : q.wMin;
 
-                // Layer +Z recessed facade features cleanly in front of wall quad to prevent Z-fighting/occlusion
-                if (hasWallFront && q.axis == 0u)
+                // Layer +Z facade features strictly proud of CityRcga (baseWallZ >= +0.025m) with
+                // slot 11 glass strictly in front of base wall & trim so ZERO glass centers are occluded.
+                if (q.axis == 0u && (hasWallFront || !frontGlassRects.empty()))
                 {
                     if (q.kitSlot == 31u || q.kitSlot == 8u || q.kitSlot == 0u)
-                        w = wallFrontZ;
+                        w = baseWallZ;
+                    else if (q.kitSlot == 18u || q.kitSlot == 24u || q.kitSlot == 20u || q.kitSlot == 10u)
+                        w = baseWallZ + 0.012f;
                     else if (q.kitSlot == 11u)
-                        w = std::max(w, wallFrontZ + 0.016f);
-                    else if (q.kitSlot == 18u || q.kitSlot == 24u || q.kitSlot == 20u)
-                        w = std::max(w, wallFrontZ + 0.022f);
-                    else if (q.kitSlot == 10u)
-                        w = std::max(w, wallFrontZ + 0.026f);
+                        w = baseWallZ + 0.020f;
                     else if (q.kitSlot == 30u)
-                        w = std::max(w, wallFrontZ + 0.032f);
+                    {
+                        bool coversGlassCenter = false;
+                        for (const auto& g : frontGlassRects)
+                        {
+                            float gcu = 0.5f * (g.uMin + g.uMax);
+                            float gcv = 0.5f * (g.vMin + g.vMax);
+                            if (q.uMin <= gcu && gcu <= q.uMax && q.vMin <= gcv && gcv <= q.vMax)
+                            {
+                                coversGlassCenter = true;
+                                break;
+                            }
+                        }
+                        w = coversGlassCenter ? (baseWallZ + 0.015f) : (baseWallZ + 0.024f);
+                    }
                     else if (q.kitSlot == 29u)
-                        w = std::max(w, wallFrontZ + 0.040f);
+                        w = std::max(q.wMax, baseWallZ + 0.032f);
                     else
-                        w = std::max(w, wallFrontZ + 0.020f);
+                        w = baseWallZ + 0.014f;
                 }
 
                 uint8_t aoByte = static_cast<uint8_t>(std::clamp(

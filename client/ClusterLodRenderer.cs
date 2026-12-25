@@ -2417,7 +2417,7 @@ public sealed partial class ClusterLodRenderer : Node3D
         _rd.ComputeListDispatch(cl, 1u, 1u, 1u);
         _rd.ComputeListAddBarrier(cl);
 
-        // Stage B Mode 1: indirect dispatch over near bays x archetype cluster chunks
+        // Stage B Mode 1: indirect dispatch (nearCount, 1, 1) — single workgroup per bay loops over archetype chunks
         _rd.ComputeListBindComputePipeline(cl, _kitStageBPipeRid);
         _rd.ComputeListBindUniformSet(cl, uSetB, 0);
         _rd.ComputeListSetPushConstant(cl, _mode1PushBytes, (uint)_mode1PushBytes.Length);

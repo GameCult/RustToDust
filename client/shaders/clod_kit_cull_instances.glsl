@@ -225,7 +225,7 @@ void main() {
             b_near.nearCount = 0u;
 
             b_stageB.dispatchCmd[0] = 0u;
-            b_stageB.dispatchCmd[1] = u_cull.stageBParams.x;
+            b_stageB.dispatchCmd[1] = 1u;
             b_stageB.dispatchCmd[2] = 1u;
         }
         return;
@@ -236,7 +236,7 @@ void main() {
             uint clampedNear = min(b_near.nearCount, u_cull.counts.w);
             b_near.nearCount = clampedNear;
             b_stageB.dispatchCmd[0] = clampedNear;
-            b_stageB.dispatchCmd[1] = u_cull.stageBParams.x;
+            b_stageB.dispatchCmd[1] = 1u;
             b_stageB.dispatchCmd[2] = 1u;
 
             // FarCmd[1] is clamped in Stage B Mode 2 after Stage B overflow fallback writes

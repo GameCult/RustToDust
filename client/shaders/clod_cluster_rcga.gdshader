@@ -363,8 +363,23 @@ void fragment() {
 		}
 
 		vec3 final_wn = custom_normal ? surf_world_normal : wn_geo;
-		if (custom_normal) {
-			NORMAL = normalize((VIEW_MATRIX * vec4(final_wn, 0.0)).xyz);
+		NORMAL = normalize((VIEW_MATRIX * vec4(final_wn, 0.0)).xyz);
+
+		if (u_is_kit_stream && v_pal_id == 11) {
+			// Preserve crisp Fresnel sky reflection on CityKit glazing beyond Medium win_max_dist (65m),
+			// matching polish_final_v2 brickmap reflections on Place de la Planta & Palais du Gouvernement.
+			vec3 vd = normalize(CAMERA_POSITION_WORLD - v_world_pos);
+			float ndv = clamp(dot(final_wn, vd), 0.0, 1.0);
+			float fres = 0.06 + 0.94 * pow(1.0 - ndv, 4.0);
+			vec3 rdir = reflect(-vd, final_wn);
+			float sky_g = smoothstep(-0.15, 0.45, rdir.y);
+			float night_f = clamp(rtd_lighting_env.x, 0.0, 1.0);
+			float overcast_dim = clamp(rtd_lighting_env.y, 0.15, 1.0);
+			vec3 sky_tint = mix(vec3(0.11, 0.145, 0.185), vec3(0.22, 0.285, 0.365), sky_g) * mix(0.55, 1.0, overcast_dim);
+			rough = min(rough, 0.12);
+			spec = max(spec, 0.72);
+			float refl_w = clamp(0.18 + fres * 0.65, 0.18, 0.78);
+			emiss = max(emiss, sky_tint * refl_w * (1.0 - night_f));
 		}
 
 		ALBEDO = albedo;

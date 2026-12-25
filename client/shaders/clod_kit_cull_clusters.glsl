@@ -84,7 +84,9 @@ layout(set = 0, binding = 10, std430) writeonly buffer FarInstBuf {
     vec4 farInst[];
 } b_farInst;
 
-shared uint s_fallbackEmitted;
+shared uint s_bayEmitCount;
+shared uint s_bayBaseSlot;
+shared uvec4 s_bayMeta[128];
 
 float projectErrorPx(vec3 center, float radius, float err, vec3 camPos, float pxPerM, float nearM) {
     if (err <= 0.0) {
@@ -194,7 +196,8 @@ void main() {
     }
 
     if (gl_LocalInvocationID.x == 0u) {
-        s_fallbackEmitted = 0u;
+        s_bayEmitCount = 0u;
+        s_bayBaseSlot = 0xFFFFFFFFu;
     }
     barrier();
 
@@ -212,27 +215,8 @@ void main() {
     uint archIdx = min(inst.meta.x, u_cull.stageBParams.w - 1u);
     GpuKitArchetype arch = b_archetypes.archetypes[archIdx];
 
-    uint localClusterIdx = gl_WorkGroupID.y * 64u + gl_LocalInvocationID.x;
     uint totalArchClusters = arch.slices.y + arch.slices.w;
-    if (localClusterIdx >= totalArchClusters) {
-        return;
-    }
-
-    uint clusterIdx = (localClusterIdx < arch.slices.y)
-        ? (arch.slices.x + localClusterIdx)
-        : (arch.slices.z + (localClusterIdx - arch.slices.y));
-
-    // Skip the merged horizon proxy cluster (emitted only by Stage A for far/shadow/overflow)
-    if (clusterIdx == arch.horizonMeta.x) {
-        return;
-    }
-
-    GpuClodCluster c = b_clusters.clusters[clusterIdx];
-    uint pageId = c.meta.x;
-    uint atlasSlot = (pageId < u_cull.stageBParams.y) ? b_pageResident.slots[pageId] : 0xFFFFFFFFu;
-    if (atlasSlot == 0xFFFFFFFFu) {
-        return;
-    }
+    uint chunkCount = (totalArchClusters + 63u) >> 6u;
 
     vec3 pos = inst.posYaw.xyz;
     float yaw = inst.posYaw.w;
@@ -241,26 +225,72 @@ void main() {
     float cy = cos(yaw);
     float sy = sin(yaw);
 
-    vec3 worldCenter = transformKitPoint(c.sphere.xyz, pos, sc, cy, sy);
-    float worldRadius = c.sphere.w * maxScale;
-    vec3 worldParentCenter = transformKitPoint(c.parentSphere.xyz, pos, sc, cy, sy);
-    float worldParentRadius = c.parentSphere.w * maxScale;
-
     vec3 camPos = u_cull.camPosAndNear.xyz;
     float nearM = max(0.01, u_cull.camPosAndNear.w);
     float pxPerM = u_cull.lodParams.x;
 
-    if (evalResidentDagCutScaled(c, worldCenter, worldRadius, worldParentCenter, worldParentRadius,
-                                 maxScale, camPos, pxPerM, nearM, u_cull.lodParams.y)) {
-        if (sphereInFrustum(worldCenter, worldRadius)) {
-            vec4 col = vec4(float(inst.meta.z), inst.customData.y, inst.customData.z, inst.scaleBldg.w);
-            uint mSlot = atomicAdd(b_mainCmd.mainCmd[1], 1u);
-            if (mSlot < u_cull.counts.y) {
-                writeMainInst(mSlot, pos, sc, cy, sy, col, uvec4(atlasSlot, c.meta.y, c.meta.z, c.meta.w));
-            } else if (atomicExchange(s_fallbackEmitted, 1u) == 0u) {
-                // Stage B near-cluster overflow: fall back cleanly to 1 horizon proxy in FarMmRid
+    // Single workgroup per bay loops over all archetype cluster chunks so overflow fallback is 100% per-bay atomic
+    for (uint chunk = 0u; chunk < chunkCount; ++chunk) {
+        uint localClusterIdx = chunk * 64u + gl_LocalInvocationID.x;
+        if (localClusterIdx < totalArchClusters) {
+            uint clusterIdx = (localClusterIdx < arch.slices.y)
+                ? (arch.slices.x + localClusterIdx)
+                : (arch.slices.z + (localClusterIdx - arch.slices.y));
+
+            // Skip the merged horizon proxy cluster (emitted only by Stage A or atomic per-bay overflow fallback)
+            if (clusterIdx != arch.horizonMeta.x) {
+                GpuClodCluster c = b_clusters.clusters[clusterIdx];
+                uint pageId = c.meta.x;
+                uint atlasSlot = (pageId < u_cull.stageBParams.y) ? b_pageResident.slots[pageId] : 0xFFFFFFFFu;
+                if (atlasSlot != 0xFFFFFFFFu) {
+                    vec3 worldCenter = transformKitPoint(c.sphere.xyz, pos, sc, cy, sy);
+                    float worldRadius = c.sphere.w * maxScale;
+                    vec3 worldParentCenter = transformKitPoint(c.parentSphere.xyz, pos, sc, cy, sy);
+                    float worldParentRadius = c.parentSphere.w * maxScale;
+
+                    if (evalResidentDagCutScaled(c, worldCenter, worldRadius, worldParentCenter, worldParentRadius,
+                                                 maxScale, camPos, pxPerM, nearM, u_cull.lodParams.y)) {
+                        if (sphereInFrustum(worldCenter, worldRadius)) {
+                            uint localSlot = atomicAdd(s_bayEmitCount, 1u);
+                            if (localSlot < 128u) {
+                                s_bayMeta[localSlot] = uvec4(atlasSlot, c.meta.y, c.meta.z, c.meta.w);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    barrier();
+
+    uint emitCount = s_bayEmitCount;
+    if (emitCount == 0u) {
+        return;
+    }
+
+    vec4 col = vec4(float(inst.meta.z), inst.customData.y, inst.customData.z, inst.scaleBldg.w);
+
+    if (gl_LocalInvocationID.x == 0u) {
+        if (emitCount <= 128u) {
+            uint baseSlot = atomicAdd(b_mainCmd.mainCmd[1], emitCount);
+            if (baseSlot + emitCount <= u_cull.counts.y) {
+                s_bayBaseSlot = baseSlot;
+            } else {
+                // Atomic per-bay near-cluster overflow: zero partial near clusters, exactly 1 horizon proxy
                 emitHorizonFarFallback(arch, pos, sc, cy, sy, col);
             }
+        } else {
+            emitHorizonFarFallback(arch, pos, sc, cy, sy, col);
+        }
+    }
+
+    barrier();
+
+    uint baseSlot = s_bayBaseSlot;
+    if (baseSlot != 0xFFFFFFFFu) {
+        for (uint i = gl_LocalInvocationID.x; i < emitCount; i += 64u) {
+            writeMainInst(baseSlot + i, pos, sc, cy, sy, col, s_bayMeta[i]);
         }
     }
 }
