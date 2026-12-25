@@ -7,6 +7,7 @@ using System.IO.Compression;
 using System.Linq;
 using System.Numerics;
 using System.Security.Cryptography;
+using System.Text.Json;
 using RustToDust.Core;
 using Xunit;
 
@@ -1651,6 +1652,155 @@ namespace RustToDust.Tests
                 Assert.True(fgTotal == fgLod0,
                     $"{pose.Name}: fgLod0={fgLod0}/{fgTotal}, resCliffs={resCliffs}/{cliffs.PageCount}, resCity={resCity}/{city.PageCount}, finalMissing={finalMissing.Count}");
             }
+        }
+
+        [Fact]
+        public void CityKitClod_All45ArchetypesDecodeWithValidSlicesKitSlotsEdgeAoAndSubMmQuantization()
+        {
+            string repoRoot = FindRepoRoot();
+            string sionDir = Path.Combine(repoRoot, "assets", "maps", "sion");
+            string clodPath = Path.Combine(sionDir, "city_kit.clod");
+            string metaPath = Path.Combine(sionDir, "city_kit_meta.json");
+            Assert.True(File.Exists(clodPath), $"Expected baked city_kit.clod at '{clodPath}'.");
+            Assert.True(File.Exists(metaPath), $"Expected baked city_kit_meta.json at '{metaPath}'.");
+
+            var asset = ClusterLodAsset.Open(clodPath);
+            Assert.Equal(ClusterLodAsset.Magic, asset.Header.Magic);
+            Assert.Equal(ClusterLodAsset.FormatVersion, asset.Header.Version);
+            Assert.Equal((byte)ClusterLodAsset.Vertex16Stride, asset.Header.VertexStride);
+            Assert.True(asset.Header.SourceWindingCcw);
+            Assert.True(asset.PageCount < 1536, $"Expected city_kit.clod PageCount ({asset.PageCount}) well under 1536 ClusterPageCache slots.");
+            AssertAllClodInvariants(asset);
+
+            Vector3 span = asset.Header.BoundsMax - asset.Header.BoundsMin;
+            Vector3 quantStep = span / 65535f;
+            float maxQuantStepM = MathF.Max(quantStep.X, MathF.Max(quantStep.Y, quantStep.Z));
+            Assert.True(maxQuantStepM < 0.001f, $"Expected sub-mm quantization step, got {maxQuantStepM * 1000f:F4} mm.");
+
+            // Enumerate the 45 unique Brokkr kit GLBs matching SionKitCatalog (core + optional, deduplicating ModernCommercial WallSolid)
+            var expectedRelPaths = new List<string>(45);
+            var seenRelPaths = new HashSet<string>(StringComparer.Ordinal);
+            for (int k = 0; k < SionKitCatalog.KitCount; k++)
+            {
+                var kit = (SionKitId)k;
+                for (int r = 0; r < SionKitCatalog.RoleCount; r++)
+                {
+                    string rel = SionKitCatalog.GetRelativeGlbPath(kit, (SionKitPieceRole)r);
+                    if (seenRelPaths.Add(rel))
+                    {
+                        expectedRelPaths.Add(rel);
+                    }
+                }
+            }
+            for (int i = 0; i < SionKitCatalog.OptionalPieces.Count; i++)
+            {
+                string rel = SionKitCatalog.OptionalPieces[i].RelativeGlbPath;
+                Assert.True(seenRelPaths.Add(rel), $"Duplicate optional kit path '{rel}'.");
+                expectedRelPaths.Add(rel);
+            }
+            Assert.Equal(45, expectedRelPaths.Count);
+
+            var validPaletteIds = new HashSet<byte>();
+            foreach (string semName in new[]
+            {
+                "wall_primary", "shutter_primary", "awning_primary",
+                "stone_trim", "plinth_stone", "concrete_slab", "window_glass",
+                "frame_light", "metal_dark", "metal_galv", "interior_plaster",
+                "hazard_yellow", "rubber_black",
+            })
+            {
+                byte pid = SionKitCatalog.ResolveSemanticMaterialPaletteId(semName);
+                Assert.InRange(pid, (byte)0, (byte)31);
+                validPaletteIds.Add(pid);
+            }
+
+            var pages = new byte[asset.PageCount][];
+            for (int pi = 0; pi < asset.PageCount; pi++)
+            {
+                pages[pi] = asset.ReadPage((ushort)pi);
+            }
+
+            using var metaDoc = JsonDocument.Parse(File.ReadAllText(metaPath));
+            var archetypesEl = metaDoc.RootElement.GetProperty("archetypes");
+            Assert.Equal(45, archetypesEl.GetArrayLength());
+
+            var vertsBuf = new ClodDecodedVertex[64];
+            var trisBuf = new byte[124 * 3];
+            int totalSliceClusters = 0;
+            float worstNearestErrM = 0f;
+
+            for (int archIdx = 0; archIdx < 45; archIdx++)
+            {
+                JsonElement archEl = archetypesEl[archIdx];
+                Assert.Equal(archIdx, archEl.GetProperty("archetypeIdx").GetInt32());
+                string relGlbPath = archEl.GetProperty("relativeGlbPath").GetString() ?? string.Empty;
+                Assert.Equal(expectedRelPaths[archIdx], relGlbPath);
+
+                int lod0TrisMeta = archEl.GetProperty("lod0Tris").GetInt32();
+                int rootOffset = archEl.GetProperty("rootOffset").GetInt32();
+                int rootCount = archEl.GetProperty("rootCount").GetInt32();
+                int clusterOffset = archEl.GetProperty("clusterOffset").GetInt32();
+                int clusterCount = archEl.GetProperty("clusterCount").GetInt32();
+
+                Assert.True(rootCount >= 1, $"Archetype {archIdx} ({relGlbPath}) has rootCount={rootCount}.");
+                Assert.InRange(rootOffset, 0, (int)asset.Header.RootClusterCount - 1);
+                Assert.True(rootOffset + rootCount <= (int)asset.Header.RootClusterCount);
+                if (clusterCount > 0)
+                {
+                    Assert.InRange(clusterOffset, (int)asset.Header.RootClusterCount, asset.ClusterCount - 1);
+                    Assert.True(clusterOffset + clusterCount <= asset.ClusterCount);
+                }
+
+                var lod0Positions = new List<Vector3>(lod0TrisMeta * 2);
+
+                void InspectSlice(int offset, int count, bool expectRoot)
+                {
+                    for (int ci = offset; ci < offset + count; ci++)
+                    {
+                        ref readonly var c = ref asset.GetCluster(ci);
+                        Assert.Equal(expectRoot, c.IsRoot);
+                        Assert.Equal((byte)archIdx, c.MaterialId);
+                        asset.DecodeCluster(pages[c.PageId], in c, vertsBuf, trisBuf);
+                        for (int vi = 0; vi < c.VertexCount; vi++)
+                        {
+                            ref readonly var v = ref vertsBuf[vi];
+                            Assert.Contains(v.Attr0, validPaletteIds);
+                            Assert.InRange(v.Attr1, (byte)63, (byte)255);
+                            if (c.LodLevel == 0)
+                            {
+                                lod0Positions.Add(v.Position);
+                            }
+                        }
+                    }
+                }
+
+                InspectSlice(rootOffset, rootCount, expectRoot: true);
+                InspectSlice(clusterOffset, clusterCount, expectRoot: false);
+                totalSliceClusters += rootCount + clusterCount;
+
+                Assert.NotEmpty(lod0Positions);
+                string fullGlbPath = Path.Combine(repoRoot, relGlbPath.Replace('/', Path.DirectorySeparatorChar));
+                DecodedKitMesh decodedGlb = SionKitGlbDecoder.DecodeFile(fullGlbPath);
+                Assert.False(decodedGlb.IsEmpty, $"SionKitGlbDecoder returned empty mesh for '{fullGlbPath}'.");
+                Assert.Equal(decodedGlb.CwIndices.Length / 3, lod0TrisMeta);
+
+                foreach (Vector3 p in lod0Positions)
+                {
+                    float bestD2 = float.PositiveInfinity;
+                    for (int gi = 0; gi < decodedGlb.Positions.Length; gi++)
+                    {
+                        float d2 = Vector3.DistanceSquared(p, decodedGlb.Positions[gi]);
+                        if (d2 < bestD2) bestD2 = d2;
+                    }
+                    float bestD = MathF.Sqrt(bestD2);
+                    if (bestD > worstNearestErrM) worstNearestErrM = bestD;
+                    Assert.True(bestD < 0.001f,
+                        $"Archetype {archIdx} ({relGlbPath}) LOD0 vertex error {bestD * 1000f:F4} mm >= 1 mm.");
+                }
+            }
+
+            Assert.Equal(asset.ClusterCount, totalSliceClusters);
+            Assert.True(worstNearestErrM < 0.001f);
         }
     }
 }

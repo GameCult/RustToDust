@@ -438,7 +438,9 @@ foreach ($reqSionFile in @(
     "valere_tourbillon_cliffs.clod",
     "city_rcga.clod",
     "foliage_species.clod",
-    "foliage_species_meta.json"
+    "foliage_species_meta.json",
+    "city_kit.clod",
+    "city_kit_meta.json"
 )) {
     $reqSionPath = Join-Path (Join-Path $stagedAssetsDir "maps\sion") $reqSionFile
     if (-not (Test-Path $reqSionPath)) {
