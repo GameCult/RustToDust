@@ -780,8 +780,7 @@ void eval_shopfront_window_pane(
 	out_shop_emiss = (shop_glow + street_refl * shop_fresnel * 0.58 * (1.0 - night_f)) * win_detail_fade;
 }
 
-// Shared Old Town Valais plaster base palette (single authority for both near/mid RCGA+brickmaps
-// and >120m prefiltered horizon brickmaps, eliminating 120m color pop).
+// Shared Old Town Valais plaster base palette (single authority for RCGA shells and Brokkr kit CLOD).
 vec3 eval_oldtown_plaster_base(int pal_id, int bldg_slot) {
 	float h_pick = hash21(vec2(float(bldg_slot) * 1.73 + 0.31, float(pal_id) * 3.11 + 0.79));
 	float h_var = hash21(vec2(float(bldg_slot) * 3.91 + 2.3, float(pal_id) * 1.47 + 0.61));
@@ -1028,7 +1027,7 @@ void eval_sion_building_fragment(
 			albedo *= mix(1.0, slat_shade, slat_fade);
 		}
 	} else if (is_wall && facade_style == 1 && (pal_id >= 2 && pal_id <= 6)) {
-		// SwissCrepis (Clavau hillside / Suburban): unified Valais plaster palette matching >120m brickmap horizon
+		// SwissCrepis (Clavau hillside / Suburban): unified Valais plaster palette matching Brokkr kit CLOD
 		vec3 target_plaster = eval_oldtown_plaster_base(pal_id, bldg_slot);
 		albedo = target_plaster * pbr_crepis_detail * mix(0.88, 1.11, macro_weather);
 		rough = clamp(rough + (macro_weather - 0.5) * 0.18, 0.58, 0.96);
@@ -1311,14 +1310,13 @@ void eval_sion_building_fragment(
 			}
 		} else if (pal_id == 11) {
 			// Geometric recessed window glass & uncapped curtain-wall ribbons (PAL_WINDOW_DARK_GLASS)
-			bool is_brickmap_ray = (max_uv_grad_m > 0.0);
 			float win_detail_fade = 1.0 - smoothstep(win_max_dist * 0.82, win_max_dist, cam_dist);
 			float frame_mask = 0.0;
 			float reveal_ao = 1.0;
 			float wx = (has_win == 1 && is_wall)
 				? fract(uv.x)
-				: (is_brickmap_ray ? clamp((uv.x - 0.20) / 0.60, 0.0, 1.0) : clamp(uv.x, 0.0, 1.0));
-			float wy = is_brickmap_ray ? clamp((uv.y - 0.22) / 0.58, 0.0, 1.0) : clamp(uv.y, 0.0, 1.0);
+				: clamp(uv.x, 0.0, 1.0);
+			float wy = clamp(uv.y, 0.0, 1.0);
 			if (is_wall && win_detail_fade > 0.01) {
 				float ex = min(wx, 1.0 - wx);
 				float ey = min(wy, 1.0 - wy);
@@ -1332,7 +1330,7 @@ void eval_sion_building_fragment(
 
 			float pane_idx = (has_win == 1 && is_wall)
 				? floor(uv.x)
-				: (is_brickmap_ray ? floor(wall_u / 2.20) : floor(wall_u * 0.65));
+				: floor(wall_u * 0.65);
 			float w_seed = hash21(vec2(pane_idx, floor(wp.y / 3.00)) + vec2(float(bldg_slot) * 3.1, float(zone_idx) * 1.7));
 			bool blast_broken = strat_active && dmg > 0.12;
 			float blast_hole = blast_broken ? smoothstep(0.25, 0.65, dmg * 1.15 + (spall_n - 0.5) * 0.35) : 0.0;
@@ -1530,7 +1528,7 @@ void eval_sion_building_fragment(
 			custom_normal = true;
 		}
 	} else {
-		// Distant (> win_max_dist): facades are real 3D Brokkr brickmaps; shells only need roofs/glass/damage.
+		// Distant (> win_max_dist): facades are Brokkr kit CLOD; shells only need roofs/glass/damage.
 		vec3 far_glass = mix(vec3(0.011, 0.014, 0.018) * mix(0.55, 1.0, overcast_dim), vec3(0.003, 0.004, 0.006), night_f);
 		if (!is_flat_roof && base_wn.y >= 0.35 && (pal_id == 15 || pal_id == 16)) {
 			float ridge_shade = mix(0.88, 1.08, clamp(base_wn.y, 0.35, 1.0));
@@ -1618,7 +1616,7 @@ void eval_sion_building_fragment(
 	out_terrain_y = terrain_y;
 }
 
-// Shared kit & brickmap semantic slot detailing: modulates shutters (30), casements (18),
+// Shared kit semantic slot detailing: modulates shutters (30), casements (18),
 // awnings (29), and civic stone surrounds (10/0) with BuildingPbrLibrary detail + cavity AO.
 void apply_kit_slot_surface(
 	vec3 wp,

@@ -431,7 +431,7 @@ if (Test-Path $propsSrcDir) {
     $pCount = Copy-FilteredTree -SourceDir $propsSrcDir -DestDir (Join-Path $stagedAssetsDir "props") -IncludeExtensions @(".glb", ".json")
 }
 $mCount = Copy-FilteredTree -SourceDir (Join-Path $AssetsSrcDir "maps\sion") -DestDir (Join-Path $stagedAssetsDir "maps\sion") -IncludeExtensions @(".json", ".u16z", ".png", ".bin", ".glb", ".rcga", ".rclf", ".rstr", ".rdtk", ".rdpr", ".clod")
-$kCount = Copy-FilteredTree -SourceDir (Join-Path $AssetsSrcDir "kits") -DestDir (Join-Path $stagedAssetsDir "kits") -IncludeExtensions @(".glb", ".rbrk", ".json")
+$kCount = Copy-FilteredTree -SourceDir (Join-Path $AssetsSrcDir "kits") -DestDir (Join-Path $stagedAssetsDir "kits") -IncludeExtensions @(".glb", ".json")
 foreach ($reqSionFile in @(
     "valere_tourbillon_cliffs.rclf",
     "valere_tourbillon_cliff_mask.png",

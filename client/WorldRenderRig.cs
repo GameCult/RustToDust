@@ -197,7 +197,7 @@ public sealed class WorldRenderRig
             if (ClusterLod is not null)
             {
                 string kitClodPath = Path.Combine(state.SionMap.DirectoryPath, "city_kit.clod");
-                WorldCity.CityKitOwnedByClod = ClusterLod.TryMountCityKitStream(kitClodPath, state.SionMap.CityCatalog, WorldCity, Atmosphere);
+                ClusterLod.TryMountCityKitStream(kitClodPath, state.SionMap.CityCatalog, WorldCity, Atmosphere);
             }
             if (flushTilesSync)
             {
@@ -301,7 +301,7 @@ public sealed class WorldRenderRig
             if (ClusterLod is not null)
             {
                 string kitClodPath = Path.Combine(state.SionMap.DirectoryPath, "city_kit.clod");
-                WorldCity.CityKitOwnedByClod = ClusterLod.TryMountCityKitStream(kitClodPath, state.SionMap.CityCatalog, WorldCity, Atmosphere);
+                ClusterLod.TryMountCityKitStream(kitClodPath, state.SionMap.CityCatalog, WorldCity, Atmosphere);
             }
             if (flushTilesSync)
             {
@@ -346,10 +346,6 @@ public sealed class WorldRenderRig
             ClusterLod?.SetActive(false);
             Terrain?.SetHeroCliffActive(false);
             GroundCover?.SetTreesOwnedByClod(false);
-            if (WorldCity is not null)
-            {
-                WorldCity.CityKitOwnedByClod = false;
-            }
             return;
         }
 
@@ -365,7 +361,6 @@ public sealed class WorldRenderRig
 
             string kitClodPath = Path.Combine(sionMap.DirectoryPath, "city_kit.clod");
             kitActive = ClusterLod.TryMountCityKitStream(kitClodPath, sionMap.CityCatalog, WorldCity, Atmosphere);
-            WorldCity.CityKitOwnedByClod = kitActive;
             if (kitActive)
             {
                 WorldCity.SyncCityKitDestruction(cityDestruction, terrainField);

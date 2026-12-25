@@ -1337,7 +1337,7 @@ def main() -> int:
     out_dir.mkdir(parents=True, exist_ok=True)
 
     total_bytes = 0
-    print("=== Building Sion Kit 5: modern_commercial (6 LOD0, Brickmap DDA replaces *_lod1.glb) ===")
+    print("=== Building Sion Kit 5: modern_commercial (6 LOD0, city_kit.clod replaces *_lod1.glb) ===")
     for name, lod0_fn, _ in BUILDERS:
         reset_scene()
         mats = ensure_materials()

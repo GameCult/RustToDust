@@ -3310,7 +3310,7 @@ public partial class Smoke : Node
               _main.WorldCity.BuildingTileCount == expectedCgaTiles,
             $"Expected Sion CGA building tiles in [234..256] matching metadata ({expectedCgaTiles}), got {_main.WorldCity.BuildingTileCount}");
         Check(_main.WorldCity.ActiveLod1TileCount > 0, $"Expected > 0 RCGA building tiles near Sion spawn, got {_main.WorldCity.ActiveLod1TileCount}");
-        Check(_main.WorldCity.ActiveKitTileCount > 0, $"Expected > 0 Brokkr brickmap kit tiles in Sion valley, got {_main.WorldCity.ActiveKitTileCount}");
+        Check(_main.WorldCity.ActiveKitTileCount > 0, $"Expected > 0 CityKit CLOD kit tiles in Sion valley, got {_main.WorldCity.ActiveKitTileCount}");
         Check(_main.Foliage.Visible && _main.Foliage.IsBuilt, "Expected FoliageRenderer visible and built on Sion");
         Check(_main.Foliage.VerifyToppleMeshesHaveVertexColor(out string foliageColorErr),
             $"Expected all 21 Sion tree archetypes ToppleMesh (Intact_LOD1) to preserve COLOR flex gradient: {foliageColorErr}");
@@ -3743,24 +3743,15 @@ public partial class Smoke : Node
             return;
         }
 
-        // 1. Verify .rbrk v2 horizon prefiltered brickmaps are loaded and obsolete city_lod2_*.glb are gone
+        // 1. Verify CityKit CLOD stream is active and obsolete city_lod2_*.glb are gone
         string tilesDir = System.IO.Path.Combine(sionState.SionMap.DirectoryPath, "tiles");
         int legacyLod2Count = System.IO.Directory.Exists(tilesDir)
             ? System.IO.Directory.GetFiles(tilesDir, "city_lod2_*.glb").Length
             : 0;
         Check(legacyLod2Count == 0, $"cut-vg1: expected 0 legacy city_lod2_*.glb files, found {legacyLod2Count}");
-        var kitAssets = _main.WorldCity.KitAssets;
-        Check(kitAssets is not null && kitAssets.Brickmaps.Any(b => b is not null),
-            "cut-vg1: expected SionKitAssets to load .rbrk v2 brickmaps");
-        if (kitAssets is not null)
-        {
-            var sampleBm = kitAssets.Brickmaps.First(b => b is not null)!;
-            Check(sampleBm.CoarseVoxTex is not null &&
-                  sampleBm.CoarsePrefiltNrmTex is not null &&
-                  sampleBm.CoarsePrefiltWeightsTex is not null &&
-                  sampleBm.CoarsePrefiltFixedTex is not null,
-                "cut-vg1: expected .rbrk v2 coarse_vox + 3 prefiltered 3D textures on SionKitBrickmapAsset");
-        }
+        bool clodCityKitActive = _main.RenderRig?.ClusterLod?.IsStreamActive(ClusterStreamId.CityKit) ?? false;
+        Check(clodCityKitActive,
+            $"cut-vg1: expected active .clod CityKit stream on Sion, got clodCityKitActive={clodCityKitActive}");
 
         // 2. Verify budgeted async streaming (SynchronousStreaming = false) + FlushPendingTilesSync
         var asyncCity = new WorldCityRenderer
@@ -3797,8 +3788,6 @@ public partial class Smoke : Node
 
             int asyncCityUploads = asyncCity.StagedUploadCount;
             int asyncStreetUploads = asyncStreets.StagedUploadCount;
-            Check(asyncCityUploads >= 6,
-                $"Cut 24a-1: expected async WorldCity to stage & upload >= 6 tiles over 24 frames, got {asyncCityUploads}");
             Check(asyncStreetUploads >= 4,
                 $"Cut 24a-1: expected async StreetRenderer to stage & upload >= 4 tiles over 24 frames, got {asyncStreetUploads}");
 
@@ -3915,22 +3904,18 @@ public partial class Smoke : Node
 
             int rebuildsBefore = liveCity.TileRebuilds;
             int maxDestructPerFrame = 0;
-            int maxArtPerFrame = 0;
             for (int f = 0; f < 30 && (liveCity.TileRebuilds - rebuildsBefore) < 4; f++)
             {
                 liveCity.Sync(sionState, budgetCam);
                 Check(liveCity.LastFrameDestructionRebuilds <= WorldCityRenderer.MaxDestructionRebuildsPerFrame,
                     $"Cut 24a-2: live WorldCity rebuilt {liveCity.LastFrameDestructionRebuilds} destruction tiles > cap {WorldCityRenderer.MaxDestructionRebuildsPerFrame} on frame {f}");
-                Check(liveCity.LastFrameKitRebuilds <= WorldCityRenderer.MaxDamagedKitRebuildsPerFrame,
-                    $"Cut 24a-2: live WorldCity rebuilt {liveCity.LastFrameKitRebuilds} kit tiles > cap {WorldCityRenderer.MaxDamagedKitRebuildsPerFrame} on frame {f}");
                 if (liveCity.LastFrameDestructionRebuilds > maxDestructPerFrame) maxDestructPerFrame = liveCity.LastFrameDestructionRebuilds;
-                if (liveCity.LastFrameKitRebuilds > maxArtPerFrame) maxArtPerFrame = liveCity.LastFrameKitRebuilds;
                 await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
             }
             int totalRebuilt = liveCity.TileRebuilds - rebuildsBefore;
             Check(totalRebuilt == 4, $"Cut 24a-2: expected all 4 dirty barrage tiles to converge asynchronously with <=1 rebuild/frame, got {totalRebuilt}");
 
-            // 3. Verify an AllCollapsed close tile NEVER starves articulation rebuilds on a farther damaged tile
+            // 3. Verify an AllCollapsed close tile NEVER starves PatchMesh rebuilds on a farther damaged tile
             sionCity.RepairAll();
             Vector3 starveCam = new(0f, 60f, 0f);
             liveCity.FlushPendingTilesSync(sionState, starveCam);
@@ -3943,7 +3928,7 @@ public partial class Smoke : Node
             var idsB = sionCity.Catalog.GetBuildingIdsForTile(tileBTx, tileBTz);
             Check(idsA.Count > 0 && idsB.Count > 0, "Cut 24a-2: expected populated adjacent tiles (7,7) and (8,7) for starvation check");
 
-            // Place camera slightly inside tile (7,7) so tile A is strictly closer than tile B, both within 140m articulation range
+            // Place camera slightly inside tile (7,7) so tile A is strictly closer than tile B, both within 140m range
             starveCam = new Vector3(-20f, 60f, -20f);
             // Collapse EVERY building in tile A -> tile A becomes AllCollapsed = true
             for (int i = 0; i < idsA.Count; i++)
@@ -3957,23 +3942,23 @@ public partial class Smoke : Node
             ushort partialBid = (ushort)idsB[0];
             sionCity.ApplyFractureState(partialBid, 1UL, 1UL);
 
-            int starveArtRebuilds = 0;
-            for (int f = 0; f < 60 && starveArtRebuilds == 0; f++)
+            int starvePatchRebuilds = 0;
+            for (int f = 0; f < 60 && starvePatchRebuilds == 0; f++)
             {
                 liveCity.Sync(sionState, starveCam);
-                Check(liveCity.LastFrameKitRebuilds <= WorldCityRenderer.MaxDamagedKitRebuildsPerFrame,
-                    $"Cut 24a-2: live WorldCity rebuilt {liveCity.LastFrameKitRebuilds} kit tiles > cap {WorldCityRenderer.MaxDamagedKitRebuildsPerFrame} on starve frame {f}");
-                starveArtRebuilds += liveCity.LastFrameKitRebuilds;
-                if (starveArtRebuilds == 0)
+                Check(liveCity.LastFrameDestructionRebuilds <= WorldCityRenderer.MaxDestructionRebuildsPerFrame,
+                    $"Cut 24a-2: live WorldCity rebuilt {liveCity.LastFrameDestructionRebuilds} destruction tiles > cap {WorldCityRenderer.MaxDestructionRebuildsPerFrame} on starve frame {f}");
+                starvePatchRebuilds += liveCity.LastFrameDestructionRebuilds;
+                if (starvePatchRebuilds == 0)
                 {
                     System.Threading.Thread.Sleep(5);
                     await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
                 }
             }
-            Check(starveArtRebuilds >= 1,
-                $"Cut 24a-2: AllCollapsed close tile (7,7) starved articulation rebuild on farther damaged tile (8,7) (artRebuilds={starveArtRebuilds})");
+            Check(starvePatchRebuilds >= 1,
+                $"Cut 24a-2: AllCollapsed close tile (7,7) starved PatchMesh rebuild on farther damaged tile (8,7) (patchRebuilds={starvePatchRebuilds})");
 
-            GD.Print($"SMOKE INFO: Cut 24a-2 verified (shelterInit={updatesAfterInit}, shelterAfterFar={updatesAfterInit}, shelterAfterNear={testPrecip.ShelterMaskUpdates}, barrageRebuilt={totalRebuilt}/4, maxDestructPerFrame={maxDestructPerFrame}, maxArtPerFrame={maxArtPerFrame}, starveArtRebuilds={starveArtRebuilds})");
+            GD.Print($"SMOKE INFO: Cut 24a-2 verified (shelterInit={updatesAfterInit}, shelterAfterFar={updatesAfterInit}, shelterAfterNear={testPrecip.ShelterMaskUpdates}, barrageRebuilt={totalRebuilt}/4, maxDestructPerFrame={maxDestructPerFrame}, starvePatchRebuilds={starvePatchRebuilds})");
         }
         finally
         {
@@ -9914,7 +9899,6 @@ public partial class Smoke : Node
             Check(_main.Terrain.BakedTileCount == 256, $"Cut65: expected 256 Sion terrain tiles on menu, got {_main.Terrain.BakedTileCount}");
 
             int invBaseline = _main.Terrain.InvalidateAllCount;
-            int kitResetBaseline = _main.WorldCity.KitResetCount;
             int cityRebuildsBaseline = _main.WorldCity.TileRebuilds;
             long skyRebuildBaseline = _main.Atmosphere.SkyVisibility.RebuildGridCount;
             long skyForceSyncBaseline = _main.Atmosphere.SkyVisibility.ForceSyncCount;
@@ -9952,8 +9936,6 @@ public partial class Smoke : Node
             // Assert ZERO redundant invalidations/rebuilds/ForceSyncs across Sion -> Solo Lobby -> InMatch -> Main Menu!
             Check(_main.Terrain.InvalidateAllCount == invBaseline,
                 $"Cut65: expected 0 TerrainRenderer.InvalidateAll() calls across Sion->Sion transitions (before={invBaseline}, after={_main.Terrain.InvalidateAllCount})");
-            Check(_main.WorldCity.KitResetCount == kitResetBaseline,
-                $"Cut65: expected 0 WorldCityRenderer pristine kit resets across Sion->Sion transitions (before={kitResetBaseline}, after={_main.WorldCity.KitResetCount})");
             Check(_main.WorldCity.TileRebuilds == cityRebuildsBaseline,
                 $"Cut65: expected 0 WorldCityRenderer TileRebuilds across pristine Sion->Sion transitions (before={cityRebuildsBaseline}, after={_main.WorldCity.TileRebuilds})");
             Check(_main.Atmosphere.SkyVisibility.RebuildGridCount == skyRebuildBaseline,
@@ -9964,7 +9946,6 @@ public partial class Smoke : Node
                 $"Cut65: expected 256 terrain tiles preserved after Match->Menu, got {_main.Terrain.BakedTileCount}");
 
             int invDeltaSion = _main.Terrain.InvalidateAllCount - invBaseline;
-            int kitResetDeltaSion = _main.WorldCity.KitResetCount - kitResetBaseline;
             long skyRebuildDeltaSion = _main.Atmosphere.SkyVisibility.RebuildGridCount - skyRebuildBaseline;
             long skyForceSyncDeltaSion = _main.Atmosphere.SkyVisibility.ForceSyncCount - skyForceSyncBaseline;
 
@@ -9990,7 +9971,7 @@ public partial class Smoke : Node
             Check(_main.Atmosphere.SkyVisibility.RebuildGridCount > desertSkyRebuilds,
                 "Cut65: expected Desert->Sion Menu return to rebuild SkyVisibility for Sion");
 
-            GD.Print($"SMOKE INFO: Cut65 verified (menuToLobbyMs={menuToLobbyMs:F1}, lobbyToMatchMs={lobbyToMatchMs:F1}, matchToMenuMs={matchToMenuMs:F1}, sionInvDelta={invDeltaSion}, sionKitResetDelta={kitResetDeltaSion}, sionSkyRebuildDelta={skyRebuildDeltaSion}, sionSkyForceSyncDelta={skyForceSyncDeltaSion})");
+            GD.Print($"SMOKE INFO: Cut65 verified (menuToLobbyMs={menuToLobbyMs:F1}, lobbyToMatchMs={lobbyToMatchMs:F1}, matchToMenuMs={matchToMenuMs:F1}, sionInvDelta={invDeltaSion}, sionSkyRebuildDelta={skyRebuildDeltaSion}, sionSkyForceSyncDelta={skyForceSyncDeltaSion})");
         }
         finally
         {
