@@ -273,8 +273,20 @@ void main() {
 
     if (gl_LocalInvocationID.x == 0u) {
         if (emitCount <= 128u) {
-            uint baseSlot = atomicAdd(b_mainCmd.mainCmd[1], emitCount);
-            if (baseSlot + emitCount <= u_cull.counts.y) {
+            uint baseSlot = 0xFFFFFFFFu;
+            uint cur = atomicAdd(b_mainCmd.mainCmd[1], 0u);
+            for (uint attempt = 0u; attempt < 8192u; ++attempt) {
+                if (cur + emitCount > u_cull.counts.y) {
+                    break;
+                }
+                uint prev = atomicCompSwap(b_mainCmd.mainCmd[1], cur, cur + emitCount);
+                if (prev == cur) {
+                    baseSlot = cur;
+                    break;
+                }
+                cur = prev;
+            }
+            if (baseSlot != 0xFFFFFFFFu) {
                 s_bayBaseSlot = baseSlot;
             } else {
                 // Atomic per-bay near-cluster overflow: zero partial near clusters, exactly 1 horizon proxy

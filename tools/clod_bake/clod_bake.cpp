@@ -2069,6 +2069,13 @@ static void writeClod(
             std::vector<InputVertex> proxyVerts;
             std::vector<uint8_t> proxyTris;
 
+            struct PlacedFrontQuad
+            {
+                float uMin, uMax, vMin, vMax, w;
+                uint8_t slot;
+            };
+            std::vector<PlacedFrontQuad> placedFrontQuads;
+
             auto emitAxisQuad = [&](const ProxyQuadCand& q) {
                 if (proxyVerts.size() + 4u > 64u || proxyTris.size() + 6u > 96u)
                     return;
@@ -2077,34 +2084,100 @@ static void writeClod(
                 float w = isPosAxis ? q.wMax : q.wMin;
 
                 // Layer +Z facade features strictly proud of CityRcga (baseWallZ >= +0.025m) with
-                // slot 11 glass strictly in front of base wall & trim so ZERO glass centers are occluded.
-                if (q.axis == 0u && (hasWallFront || !frontGlassRects.empty()))
+                // distinct monotonic per-slot Z layers and zero coplanar XY overlaps, keeping slot 11
+                // glass strictly in front of walls, trims, and any glass-overlapping shutters.
+                if (q.axis == 0u)
                 {
-                    if (q.kitSlot == 31u || q.kitSlot == 8u || q.kitSlot == 0u)
-                        w = baseWallZ;
-                    else if (q.kitSlot == 18u || q.kitSlot == 24u || q.kitSlot == 20u || q.kitSlot == 10u)
-                        w = baseWallZ + 0.012f;
-                    else if (q.kitSlot == 11u)
-                        w = baseWallZ + 0.020f;
-                    else if (q.kitSlot == 30u)
+                    bool mustStayBehindGlass = false;
+                    if (hasWallFront || !frontGlassRects.empty())
                     {
-                        bool coversGlassCenter = false;
-                        for (const auto& g : frontGlassRects)
+                        switch (q.kitSlot)
                         {
-                            float gcu = 0.5f * (g.uMin + g.uMax);
-                            float gcv = 0.5f * (g.vMin + g.vMax);
-                            if (q.uMin <= gcu && gcu <= q.uMax && q.vMin <= gcv && gcv <= q.vMax)
+                            case 0u:  w = baseWallZ + 0.000f; mustStayBehindGlass = true; break;
+                            case 31u: w = baseWallZ + 0.004f; mustStayBehindGlass = true; break;
+                            case 8u:  w = baseWallZ + 0.008f; mustStayBehindGlass = true; break;
+                            case 18u: w = baseWallZ + 0.012f; mustStayBehindGlass = true; break;
+                            case 24u: w = baseWallZ + 0.016f; mustStayBehindGlass = true; break;
+                            case 20u: w = baseWallZ + 0.020f; mustStayBehindGlass = true; break;
+                            case 10u: w = baseWallZ + 0.024f; mustStayBehindGlass = true; break;
+                            case 11u: w = baseWallZ + 0.030f; break;
+                            case 30u:
                             {
-                                coversGlassCenter = true;
+                                bool overlapsGlass = false;
+                                for (const auto& g : frontGlassRects)
+                                {
+                                    float iu = std::min(q.uMax, g.uMax) - std::max(q.uMin, g.uMin);
+                                    float iv = std::min(q.vMax, g.vMax) - std::max(q.vMin, g.vMin);
+                                    if (iu > 0.01f && iv > 0.01f)
+                                    {
+                                        overlapsGlass = true;
+                                        break;
+                                    }
+                                }
+                                w = overlapsGlass ? (baseWallZ + 0.026f) : (baseWallZ + 0.035f);
+                                mustStayBehindGlass = overlapsGlass;
+                                break;
+                            }
+                            case 29u: w = std::max(q.wMax, baseWallZ + 0.041f); break;
+                            default:  w = baseWallZ + 0.022f; mustStayBehindGlass = true; break;
+                        }
+                    }
+
+                    float glassCeiling = FLT_MAX;
+                    if (mustStayBehindGlass)
+                    {
+                        for (const auto& p : placedFrontQuads)
+                        {
+                            if (p.slot != 11u) continue;
+                            float iu = std::min(q.uMax, p.uMax) - std::max(q.uMin, p.uMin);
+                            float iv = std::min(q.vMax, p.vMax) - std::max(q.vMin, p.vMin);
+                            if (iu > 0.005f && iv > 0.005f)
+                                glassCeiling = std::min(glassCeiling, p.w - 0.0025f);
+                        }
+                    }
+
+                    auto collidesInZ = [&](float candW) -> bool {
+                        if (mustStayBehindGlass && candW > glassCeiling)
+                            return true;
+                        for (const auto& p : placedFrontQuads)
+                        {
+                            float iu = std::min(q.uMax, p.uMax) - std::max(q.uMin, p.uMin);
+                            float iv = std::min(q.vMax, p.vMax) - std::max(q.vMin, p.vMin);
+                            if (iu > 0.005f && iv > 0.005f && std::fabs(candW - p.w) < 0.0020f)
+                                return true;
+                        }
+                        return false;
+                    };
+
+                    if (collidesInZ(w))
+                    {
+                        bool placed = false;
+                        float baseW = w;
+                        for (int step = 1; step <= 32; ++step)
+                        {
+                            float up = baseW + 0.0020f * static_cast<float>(step);
+                            if (!collidesInZ(up))
+                            {
+                                w = up;
+                                placed = true;
                                 break;
                             }
                         }
-                        w = coversGlassCenter ? (baseWallZ + 0.015f) : (baseWallZ + 0.024f);
+                        if (!placed)
+                        {
+                            for (int step = 1; step <= 32; ++step)
+                            {
+                                float dn = baseW - 0.0020f * static_cast<float>(step);
+                                if (dn >= baseWallZ && !collidesInZ(dn))
+                                {
+                                    w = dn;
+                                    placed = true;
+                                    break;
+                                }
+                            }
+                        }
                     }
-                    else if (q.kitSlot == 29u)
-                        w = std::max(q.wMax, baseWallZ + 0.032f);
-                    else
-                        w = baseWallZ + 0.014f;
+                    placedFrontQuads.push_back({q.uMin, q.uMax, q.vMin, q.vMax, w, q.kitSlot});
                 }
 
                 uint8_t aoByte = static_cast<uint8_t>(std::clamp(

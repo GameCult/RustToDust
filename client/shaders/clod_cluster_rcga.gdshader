@@ -368,18 +368,23 @@ void fragment() {
 		if (u_is_kit_stream && v_pal_id == 11) {
 			// Preserve crisp Fresnel sky reflection on CityKit glazing beyond Medium win_max_dist (65m),
 			// matching polish_final_v2 brickmap reflections on Place de la Planta & Palais du Gouvernement.
-			vec3 vd = normalize(CAMERA_POSITION_WORLD - v_world_pos);
-			float ndv = clamp(dot(final_wn, vd), 0.0, 1.0);
-			float fres = 0.06 + 0.94 * pow(1.0 - ndv, 4.0);
-			vec3 rdir = reflect(-vd, final_wn);
-			float sky_g = smoothstep(-0.15, 0.45, rdir.y);
-			float night_f = clamp(rtd_lighting_env.x, 0.0, 1.0);
-			float overcast_dim = clamp(rtd_lighting_env.y, 0.15, 1.0);
-			vec3 sky_tint = mix(vec3(0.11, 0.145, 0.185), vec3(0.22, 0.285, 0.365), sky_g) * mix(0.55, 1.0, overcast_dim);
-			rough = min(rough, 0.12);
-			spec = max(spec, 0.72);
-			float refl_w = clamp(0.18 + fres * 0.65, 0.18, 0.78);
-			emiss = max(emiss, sky_tint * refl_w * (1.0 - night_f));
+			vec3 to_cam = CAMERA_POSITION_WORLD - v_world_pos;
+			float cam_dist = length(to_cam);
+			float far_glass_w = smoothstep(55.0, 75.0, cam_dist) * clamp(1.0 - v_dmg, 0.0, 1.0);
+			if (far_glass_w > 0.001) {
+				vec3 vd = to_cam / max(cam_dist, 1e-4);
+				float ndv = clamp(dot(final_wn, vd), 0.0, 1.0);
+				float fres = 0.06 + 0.94 * pow(1.0 - ndv, 4.0);
+				vec3 rdir = reflect(-vd, final_wn);
+				float sky_g = smoothstep(-0.15, 0.45, rdir.y);
+				float night_f = clamp(rtd_lighting_env.x, 0.0, 1.0);
+				float overcast_dim = clamp(rtd_lighting_env.y, 0.15, 1.0);
+				vec3 sky_tint = mix(vec3(0.11, 0.145, 0.185), vec3(0.22, 0.285, 0.365), sky_g) * mix(0.55, 1.0, overcast_dim);
+				rough = mix(rough, min(rough, 0.12), far_glass_w);
+				spec = mix(spec, max(spec, 0.72), far_glass_w);
+				float refl_w = clamp(0.18 + fres * 0.65, 0.18, 0.78);
+				emiss = max(emiss, sky_tint * refl_w * (1.0 - night_f) * far_glass_w);
+			}
 		}
 
 		ALBEDO = albedo;
