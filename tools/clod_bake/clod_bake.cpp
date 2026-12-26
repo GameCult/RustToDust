@@ -43,6 +43,7 @@ namespace
 constexpr uint32_t kClodMagic = 0x444F4C43u; // "CLOD"
 constexpr uint32_t kClodVersion = 1u;
 constexpr uint32_t kClodVersion2 = 2u;
+constexpr uint32_t kClodVersion3 = 3u;
 constexpr uint32_t kClodFlagZlibPages = 1u << 0;
 constexpr uint32_t kClodFlagSourceWindingCcw = 1u << 2;
 
@@ -127,6 +128,15 @@ struct ClodVertex24
     uint16_t reserved;
 };
 static_assert(sizeof(ClodVertex24) == 24, "ClodVertex24 must be 24 bytes");
+
+struct ClodTileBounds
+{
+    float boundsMin[3];
+    float pad0;
+    float boundsMax[3];
+    float pad1;
+};
+static_assert(sizeof(ClodTileBounds) == 32, "ClodTileBounds must be 32 bytes");
 #pragma pack(pop)
 
 struct InputVertex
@@ -140,6 +150,14 @@ struct InputVertex
     uint16_t reserved = 0;
 };
 static_assert(sizeof(InputVertex) == 44, "InputVertex must be 44 bytes with no implicit padding");
+
+struct InputVertexV2
+{
+    InputVertex base;
+    uint8_t tileIdx = 0;
+    uint8_t pad[3] = {};
+};
+static_assert(sizeof(InputVertexV2) == 48, "InputVertexV2 must be 48 bytes");
 
 struct MaterialMesh
 {
@@ -580,6 +598,105 @@ static void loadRcgaExport(const std::string& path, std::vector<MaterialMesh>& o
     if (!mat.indices.empty())
         outMaterials.push_back(std::move(mat));
     // Preserve CW winding from BuildRcgaTile (kClodFlagSourceWindingCcw = 0)
+    outFlags &= ~kClodFlagSourceWindingCcw;
+}
+
+// ============================================================================
+// Loader 2c: .rcgaexp v2 (Pre-staged city-wide RCGA + 3D facade kit export "RCE2")
+// ============================================================================
+static void loadRcgaExportV2(const std::string& path, std::vector<MaterialMesh>& outMaterials, uint32_t& outFlags)
+{
+    auto raw = readFileBytes(path);
+    if (raw.size() < 20)
+        throw std::runtime_error("RCGAEXP v2 file too small");
+    if (std::memcmp(raw.data(), "RCE2", 4) != 0)
+        throw std::runtime_error("Invalid RCGAEXP v2 magic (expected RCE2)");
+
+    uint32_t vertCount = readU32LE(raw.data() + 4);
+    uint32_t idxCount = readU32LE(raw.data() + 8);
+    (void)readU32LE(raw.data() + 12); // maxBuildingId
+    uint32_t tileCount = readU32LE(raw.data() + 16);
+
+    if (vertCount == 0 || idxCount == 0 || (idxCount % 3) != 0)
+        throw std::runtime_error("Invalid RCGAEXP v2 counts");
+    if (tileCount == 0 || tileCount > 256u)
+        throw std::runtime_error("Invalid RCGAEXP v2 tileCount: " + std::to_string(tileCount));
+
+    uint64_t vertBytes = static_cast<uint64_t>(vertCount) * sizeof(InputVertexV2);
+    uint64_t idxBytes = static_cast<uint64_t>(idxCount) * 4ULL;
+    if (20ULL + vertBytes + idxBytes != static_cast<uint64_t>(raw.size()))
+        throw std::runtime_error("RCGAEXP v2 payload size mismatch");
+
+    std::vector<InputVertex> allVerts(vertCount);
+    std::vector<uint8_t> vertTile(vertCount, 0);
+    const uint8_t* vp = raw.data() + 20;
+    for (uint32_t i = 0; i < vertCount; ++i)
+    {
+        InputVertex& v = allVerts[i];
+        v.pos[0] = readF32LE(vp + 0);
+        v.pos[1] = readF32LE(vp + 4);
+        v.pos[2] = readF32LE(vp + 8);
+        v.normal[0] = readF32LE(vp + 12);
+        v.normal[1] = readF32LE(vp + 16);
+        v.normal[2] = readF32LE(vp + 20);
+        v.uv[0] = readF32LE(vp + 24);
+        v.uv[1] = readF32LE(vp + 28);
+        v.attr[0] = vp[32]; // zoneIndex
+        v.attr[1] = vp[33]; // palRaw
+        v.attr[2] = vp[34]; // edgeWearAo
+        v.attr[3] = vp[35]; // localSlot
+        v.buildingId = readU32LE(vp + 36);
+        v.packedRoofRgb555 = readU16LE(vp + 40);
+        v.reserved = readU16LE(vp + 42);
+        uint8_t tid = vp[44];
+        if (tid >= tileCount)
+            throw std::runtime_error("RCGAEXP v2 vertex tileIdx out of range: " + std::to_string(tid));
+        vertTile[i] = tid;
+        vp += sizeof(InputVertexV2);
+    }
+
+    std::vector<MaterialMesh> buckets(tileCount);
+    for (uint32_t t = 0; t < tileCount; ++t)
+        buckets[t].materialId = static_cast<uint8_t>(t);
+
+    std::vector<uint32_t> localRemap(vertCount, UINT32_MAX);
+    const uint8_t* ip = raw.data() + 20 + vertBytes;
+    for (uint32_t i = 0; i < idxCount; i += 3)
+    {
+        uint32_t a = readU32LE(ip + 0);
+        uint32_t b = readU32LE(ip + 4);
+        uint32_t c = readU32LE(ip + 8);
+        ip += 12;
+        if (a >= vertCount || b >= vertCount || c >= vertCount)
+            throw std::runtime_error("RCGAEXP v2 index out of range");
+        if (a == b || b == c || c == a)
+            continue;
+        uint8_t tid = vertTile[a];
+        if (vertTile[b] != tid || vertTile[c] != tid)
+            throw std::runtime_error("RCGAEXP v2 triangle spans multiple tiles");
+
+        MaterialMesh& bucket = buckets[tid];
+        auto mapV = [&](uint32_t gi) -> uint32_t {
+            uint32_t li = localRemap[gi];
+            if (li == UINT32_MAX)
+            {
+                li = static_cast<uint32_t>(bucket.vertices.size());
+                localRemap[gi] = li;
+                bucket.vertices.push_back(allVerts[gi]);
+            }
+            return li;
+        };
+        bucket.indices.push_back(mapV(a));
+        bucket.indices.push_back(mapV(b));
+        bucket.indices.push_back(mapV(c));
+    }
+
+    for (uint32_t t = 0; t < tileCount; ++t)
+    {
+        if (!buckets[t].indices.empty())
+            outMaterials.push_back(std::move(buckets[t]));
+    }
+    // Preserve CW winding from BuildRcgaTile and SionKitGlbDecoder (kClodFlagSourceWindingCcw = 0)
     outFlags &= ~kClodFlagSourceWindingCcw;
 }
 
@@ -1555,9 +1672,11 @@ static void writeClod(
     if (vertexStride != 16u && vertexStride != 24u)
         throw std::runtime_error("Unsupported vertexStride: " + std::to_string(vertexStride));
 
-    // 1. Deduplicate vertices per material and compute global AABB
+    // 1. Deduplicate vertices per material and compute global AABB (and per-tile union AABBs for v3)
     float boundsMin[3] = {FLT_MAX, FLT_MAX, FLT_MAX};
     float boundsMax[3] = {-FLT_MAX, -FLT_MAX, -FLT_MAX};
+    std::array<ClodTileBounds, 256> tileBounds{};
+    std::array<bool, 256> tileHasBounds{};
     size_t totalInputVerts = 0;
     size_t totalInputTris = 0;
 
@@ -1566,12 +1685,39 @@ static void writeClod(
         dedupMaterialMesh(mat);
         totalInputVerts += mat.vertices.size();
         totalInputTris += mat.indices.size() / 3;
+        float tMin[3] = {FLT_MAX, FLT_MAX, FLT_MAX};
+        float tMax[3] = {-FLT_MAX, -FLT_MAX, -FLT_MAX};
         for (const auto& v : mat.vertices)
         {
             for (int k = 0; k < 3; ++k)
             {
                 boundsMin[k] = std::min(boundsMin[k], v.pos[k]);
                 boundsMax[k] = std::max(boundsMax[k], v.pos[k]);
+                tMin[k] = std::min(tMin[k], v.pos[k]);
+                tMax[k] = std::max(tMax[k], v.pos[k]);
+            }
+        }
+        if (formatVersion == kClodVersion3 && !mat.vertices.empty())
+        {
+            ClodTileBounds& tb = tileBounds[mat.materialId];
+            if (!tileHasBounds[mat.materialId])
+            {
+                for (int k = 0; k < 3; ++k)
+                {
+                    tb.boundsMin[k] = tMin[k];
+                    tb.boundsMax[k] = tMax[k];
+                }
+                tb.pad0 = 0.0f;
+                tb.pad1 = 0.0f;
+                tileHasBounds[mat.materialId] = true;
+            }
+            else
+            {
+                for (int k = 0; k < 3; ++k)
+                {
+                    tb.boundsMin[k] = std::min(tb.boundsMin[k], tMin[k]);
+                    tb.boundsMax[k] = std::max(tb.boundsMax[k], tMax[k]);
+                }
             }
         }
     }
@@ -1620,6 +1766,8 @@ static void writeClod(
     }
     else if (vertexStride == 24u)
     {
+        if (formatVersion == kClodVersion3)
+            cfg.cluster_spatial = true;
         cfg.simplify_fallback_sloppy = false;
         cfg.simplify_fallback_permissive = false;
     }
@@ -1639,7 +1787,13 @@ static void writeClod(
 
         clodConfig matCfg = cfg;
         float attrWeights[3] = {0.5f, 0.5f, 0.5f};
-        if (kitPackMode && !mat.vertices.empty())
+        if (formatVersion == kClodVersion3)
+        {
+            attrWeights[0] = 2.0f;
+            attrWeights[1] = 2.0f;
+            attrWeights[2] = 2.0f;
+        }
+        else if (kitPackMode && !mat.vertices.empty())
         {
             uint8_t kitSlot = mat.vertices[0].attr[0];
             // Hard-surface kit meshes need strong normal weighting so LOD1+ simplification
@@ -1659,7 +1813,7 @@ static void writeClod(
         }
 
         // In 24B mode, lock any vertex whose 3D position is shared across different (buildingId, zoneIndex)
-        // so simplification never collapses across building or zone boundaries.
+        // (and in v3, across isKit or kitSlot==11 glass vs non-glass) so simplification never collapses across seams.
         std::vector<unsigned char> vertexLocks;
         if (vertexStride == 24u)
         {
@@ -1673,8 +1827,18 @@ static void writeClod(
                 unsigned int r = posRemap[i];
                 if (r != i)
                 {
-                    if (mat.vertices[i].buildingId != mat.vertices[r].buildingId ||
-                        mat.vertices[i].attr[0] != mat.vertices[r].attr[0])
+                    bool cross =
+                        (mat.vertices[i].buildingId != mat.vertices[r].buildingId) ||
+                        (mat.vertices[i].attr[0] != mat.vertices[r].attr[0]);
+                    if (!cross && formatVersion == kClodVersion3)
+                    {
+                        uint16_t isKitI = static_cast<uint16_t>(mat.vertices[i].reserved & 0x8000u);
+                        uint16_t isKitR = static_cast<uint16_t>(mat.vertices[r].reserved & 0x8000u);
+                        bool isGlassI = (isKitI != 0u) && ((mat.vertices[i].attr[1] & 31u) == 11u);
+                        bool isGlassR = (isKitR != 0u) && ((mat.vertices[r].attr[1] & 31u) == 11u);
+                        cross = (isKitI != isKitR) || (isGlassI != isGlassR);
+                    }
+                    if (cross)
                     {
                         posCrossZone[r] = 1;
                     }
@@ -1682,10 +1846,13 @@ static void writeClod(
             }
 
             vertexLocks.assign(mat.vertices.size(), 0);
+            const unsigned char seamFlag = (formatVersion == kClodVersion3)
+                ? static_cast<unsigned char>(meshopt_SimplifyVertex_Protect)
+                : static_cast<unsigned char>(meshopt_SimplifyVertex_Lock);
             for (size_t i = 0; i < mat.vertices.size(); ++i)
             {
                 if (posCrossZone[posRemap[i]])
-                    vertexLocks[i] = meshopt_SimplifyVertex_Lock;
+                    vertexLocks[i] = seamFlag;
             }
         }
 
@@ -1770,14 +1937,16 @@ static void writeClod(
 
                 if (vertexStride == 24u)
                 {
+                    const float* qMin = (formatVersion == kClodVersion3) ? tileBounds[mat.materialId].boundsMin : boundsMin;
+                    const float* qMax = (formatVersion == kClodVersion3) ? tileBounds[mat.materialId].boundsMax : boundsMax;
                     bc.verts24.resize(uniqueVerts);
                     for (size_t vi = 0; vi < uniqueVerts; ++vi)
                     {
                         const InputVertex& iv = mat.vertices[localVerts[vi]];
                         ClodVertex24& ov = bc.verts24[vi];
-                        ov.posQ[0] = quantizeAxisU16(iv.pos[0], boundsMin[0], boundsMax[0]);
-                        ov.posQ[1] = quantizeAxisU16(iv.pos[1], boundsMin[1], boundsMax[1]);
-                        ov.posQ[2] = quantizeAxisU16(iv.pos[2], boundsMin[2], boundsMax[2]);
+                        ov.posQ[0] = quantizeAxisU16(iv.pos[0], qMin[0], qMax[0]);
+                        ov.posQ[1] = quantizeAxisU16(iv.pos[1], qMin[1], qMax[1]);
+                        ov.posQ[2] = quantizeAxisU16(iv.pos[2], qMin[2], qMax[2]);
                         encodeOctNormal(iv.normal, ov.octN);
                         ov.uvH[0] = meshopt_quantizeHalf(iv.uv[0]);
                         ov.uvH[1] = meshopt_quantizeHalf(iv.uv[1]);
@@ -1787,7 +1956,7 @@ static void writeClod(
                         ov.localSlot = iv.attr[3];
                         ov.buildingId = iv.buildingId;
                         ov.packedRoofRgb555 = iv.packedRoofRgb555;
-                        ov.reserved = 0;
+                        ov.reserved = (formatVersion == kClodVersion3) ? iv.reserved : static_cast<uint16_t>(0u);
                     }
                 }
                 else
@@ -2339,6 +2508,20 @@ static void writeClod(
     // Hard post-bake assertion for 24B mode: zero attribute bleed across any triangle in any cluster/LOD
     if (vertexStride == 24u)
     {
+        auto checkOctNormalFiniteUnit = [](const int8_t octN[2]) -> bool {
+            float ox = std::clamp(static_cast<float>(octN[0]) / 127.0f, -1.0f, 1.0f);
+            float oy = std::clamp(static_cast<float>(octN[1]) / 127.0f, -1.0f, 1.0f);
+            float nz = 1.0f - std::fabs(ox) - std::fabs(oy);
+            if (nz < 0.0f)
+            {
+                float oldOx = ox;
+                ox = (1.0f - std::fabs(oy)) * (oldOx >= 0.0f ? 1.0f : -1.0f);
+                oy = (1.0f - std::fabs(oldOx)) * (oy >= 0.0f ? 1.0f : -1.0f);
+            }
+            float len = std::sqrt(ox * ox + oy * oy + nz * nz);
+            return std::isfinite(len) && len > 1e-4f;
+        };
+
         for (size_t ci = 0; ci < allClusters.size(); ++ci)
         {
             const BuiltCluster& bc = allClusters[ci];
@@ -2360,6 +2543,37 @@ static void writeClod(
                         " LOD " + std::to_string(bc.entry.lodLevel) +
                         ": bids=(" + std::to_string(va.buildingId) + "," + std::to_string(vb.buildingId) + "," + std::to_string(vc.buildingId) +
                         ") zones=(" + std::to_string(va.zoneIndex) + "," + std::to_string(vb.zoneIndex) + "," + std::to_string(vc.zoneIndex) + ")");
+                }
+                if (formatVersion == kClodVersion3)
+                {
+                    uint16_t kitA = static_cast<uint16_t>(va.reserved & 0x8000u);
+                    uint16_t kitB = static_cast<uint16_t>(vb.reserved & 0x8000u);
+                    uint16_t kitC = static_cast<uint16_t>(vc.reserved & 0x8000u);
+                    if (kitA != kitB || kitA != kitC)
+                    {
+                        throw std::runtime_error(
+                            "Post-bake v3 isKit bleed assertion failed at cluster " + std::to_string(ci) +
+                            " LOD " + std::to_string(bc.entry.lodLevel));
+                    }
+                    bool glassA = (kitA != 0u) && ((va.palRaw & 31u) == 11u);
+                    bool glassB = (kitB != 0u) && ((vb.palRaw & 31u) == 11u);
+                    bool glassC = (kitC != 0u) && ((vc.palRaw & 31u) == 11u);
+                    if (glassA != glassB || glassA != glassC)
+                    {
+                        throw std::runtime_error(
+                            "Post-bake v3 glass slot bleed assertion failed at cluster " + std::to_string(ci) +
+                            " LOD " + std::to_string(bc.entry.lodLevel));
+                    }
+                    if (glassA)
+                    {
+                        if (!checkOctNormalFiniteUnit(va.octN) ||
+                            !checkOctNormalFiniteUnit(vb.octN) ||
+                            !checkOctNormalFiniteUnit(vc.octN))
+                        {
+                            throw std::runtime_error(
+                                "Post-bake v3 non-finite glass normal at cluster " + std::to_string(ci));
+                        }
+                    }
                 }
             }
         }
@@ -2504,9 +2718,13 @@ static void writeClod(
     packBucket(nonRootIdx, false);
 
     // 5. Assign sequential file offsets
+    uint64_t tileBoundsBytes = (formatVersion == kClodVersion3)
+        ? (static_cast<uint64_t>(tileBounds.size()) * sizeof(ClodTileBounds))
+        : 0ULL;
     uint64_t dataOffset = sizeof(ClodHeader)
         + static_cast<uint64_t>(pages.size()) * sizeof(ClodPageEntry)
-        + static_cast<uint64_t>(orderedClusters.size()) * sizeof(ClodClusterEntry);
+        + static_cast<uint64_t>(orderedClusters.size()) * sizeof(ClodClusterEntry)
+        + tileBoundsBytes;
 
     uint32_t headerFlags = baseFlags;
     uint64_t totalPinnedBytes = 0;
@@ -2537,7 +2755,9 @@ static void writeClod(
     hdr.rootClusterCount = static_cast<uint32_t>(rootIdx.size());
     hdr.maxLodLevel = maxLodLevel;
     hdr.vertexStride = (formatVersion == kClodVersion) ? 0u : vertexStride;
-    hdr.materialCount = static_cast<uint16_t>(materials.size());
+    hdr.materialCount = (formatVersion == kClodVersion3)
+        ? static_cast<uint16_t>(tileBounds.size())
+        : static_cast<uint16_t>(materials.size());
 
     // 6. Write binary file
     std::ofstream out(outPath, std::ios::binary | std::ios::trunc);
@@ -2549,6 +2769,11 @@ static void writeClod(
         out.write(reinterpret_cast<const char*>(&pg.entry), sizeof(pg.entry));
     out.write(reinterpret_cast<const char*>(orderedClusters.data()),
               static_cast<std::streamsize>(orderedClusters.size() * sizeof(ClodClusterEntry)));
+    if (formatVersion == kClodVersion3)
+    {
+        out.write(reinterpret_cast<const char*>(tileBounds.data()),
+                  static_cast<std::streamsize>(tileBounds.size() * sizeof(ClodTileBounds)));
+    }
     for (const auto& pg : pages)
         out.write(reinterpret_cast<const char*>(pg.diskBytes.data()),
                   static_cast<std::streamsize>(pg.diskBytes.size()));
@@ -2747,7 +2972,7 @@ static std::unordered_set<uint16_t> parseSkipBids(const std::string& csv)
 static void printUsage()
 {
     std::fprintf(stderr,
-        "Usage: clod_bake (--rclf <file> | --glb <file> | --rcga <file> | --rcga-export <file> | --foliage-pack <manifest.json> | --kit-pack <manifest.json>) -o <out.clod> [options]\n"
+        "Usage: clod_bake (--rclf <file> | --glb <file> | --rcga <file> | --rcga-export <file> | --rcga-export-v3 <file> | --foliage-pack <manifest.json> | --kit-pack <manifest.json>) -o <out.clod> [options]\n"
         "Options:\n"
         "  --skip-bids <csv>       Comma-separated RCGA building IDs to omit (RCGA mode only)\n"
         "  --meta-out <path>       Output pack metadata JSON (--foliage-pack or --kit-pack mode)\n"
@@ -2778,7 +3003,7 @@ int main(int argc, char** argv)
                 return argv[++i];
             };
 
-            if (arg == "--rclf" || arg == "--glb" || arg == "--rcga" || arg == "--rcga-export" || arg == "--foliage-pack" || arg == "--kit-pack")
+            if (arg == "--rclf" || arg == "--glb" || arg == "--rcga" || arg == "--rcga-export" || arg == "--rcga-export-v3" || arg == "--foliage-pack" || arg == "--kit-pack")
             {
                 if (!mode.empty())
                     throw std::runtime_error("Multiple input modes specified");
@@ -2849,6 +3074,12 @@ int main(int argc, char** argv)
         {
             loadRcgaExport(inPath, materials, flags);
             formatVersion = kClodVersion2;
+            vertexStride = 24u;
+        }
+        else if (mode == "--rcga-export-v3")
+        {
+            loadRcgaExportV2(inPath, materials, flags);
+            formatVersion = kClodVersion3;
             vertexStride = 24u;
         }
         else if (mode == "--foliage-pack")
