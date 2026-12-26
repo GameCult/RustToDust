@@ -9,13 +9,21 @@ using System.Numerics;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Xml.Linq;
+using RustToDust.ArenaBench;
 using RustToDust.Core;
 using Xunit;
+using Xunit.Abstractions;
 
 namespace RustToDust.Tests
 {
     public sealed class ClusterLodAssetTests
     {
+        private readonly ITestOutputHelper _output;
+
+        public ClusterLodAssetTests(ITestOutputHelper output)
+        {
+            _output = output;
+        }
         private static string FindRepoRoot()
         {
             string dir = AppContext.BaseDirectory;
@@ -1978,6 +1986,524 @@ namespace RustToDust.Tests
                 }
             }
             Assert.Empty(offenders);
+        }
+
+        private static byte[] BuildSyntheticClodV3(
+            ushort materialCount = 4,
+            byte vertexStride = ClusterLodAsset.Vertex24Stride,
+            byte cluster0TileIdx = 1,
+            byte cluster1TileIdx = 3,
+            bool badTablesOffset = false,
+            bool nonFiniteTileBounds = false,
+            bool invertedTileBounds = false)
+        {
+            var tileBounds = new ClodTileBounds[Math.Max(1, (int)materialCount)];
+            for (int i = 0; i < tileBounds.Length; i++)
+            {
+                tileBounds[i] = new ClodTileBounds(new Vector3(i * 192f, 0f, 0f), new Vector3(i * 192f + 192f, 64f, 192f));
+            }
+            if (nonFiniteTileBounds && tileBounds.Length > 0)
+            {
+                tileBounds[0] = new ClodTileBounds(new Vector3(float.NaN, 0f, 0f), new Vector3(10f, 10f, 10f));
+            }
+            if (invertedTileBounds && tileBounds.Length > 0)
+            {
+                tileBounds[0] = new ClodTileBounds(new Vector3(50f, 0f, 0f), new Vector3(10f, 10f, 10f));
+            }
+
+            static byte[] PackVert24(
+                Vector3 pos, Vector3 nrm, Vector2 uv,
+                Vector3 bMin, Vector3 bMax,
+                byte zoneIndex, byte palRaw, byte edgeWearAo, byte localSlot,
+                uint buildingId, ushort packedRoofRgb555, ushort reserved)
+            {
+                byte[] b = new byte[24];
+                Vector3 span = Vector3.Max(bMax - bMin, new Vector3(1e-4f));
+                ushort qx = (ushort)Math.Clamp(MathF.Round((pos.X - bMin.X) / span.X * 65535f), 0f, 65535f);
+                ushort qy = (ushort)Math.Clamp(MathF.Round((pos.Y - bMin.Y) / span.Y * 65535f), 0f, 65535f);
+                ushort qz = (ushort)Math.Clamp(MathF.Round((pos.Z - bMin.Z) / span.Z * 65535f), 0f, 65535f);
+                BinaryPrimitives.WriteUInt16LittleEndian(b.AsSpan(0, 2), qx);
+                BinaryPrimitives.WriteUInt16LittleEndian(b.AsSpan(2, 2), qy);
+                BinaryPrimitives.WriteUInt16LittleEndian(b.AsSpan(4, 2), qz);
+
+                Vector3 nn = Vector3.Normalize(nrm);
+                float l1 = MathF.Abs(nn.X) + MathF.Abs(nn.Y) + MathF.Abs(nn.Z);
+                float ox = nn.X / l1;
+                float oy = nn.Y / l1;
+                if (nn.Z < 0f)
+                {
+                    float oldOx = ox;
+                    ox = (1f - MathF.Abs(oy)) * (oldOx >= 0f ? 1f : -1f);
+                    oy = (1f - MathF.Abs(oldOx)) * (oy >= 0f ? 1f : -1f);
+                }
+                b[6] = unchecked((byte)(sbyte)Math.Clamp((int)MathF.Round(ox * 127f), -127, 127));
+                b[7] = unchecked((byte)(sbyte)Math.Clamp((int)MathF.Round(oy * 127f), -127, 127));
+
+                BinaryPrimitives.WriteUInt16LittleEndian(b.AsSpan(8, 2), BitConverter.HalfToUInt16Bits((Half)uv.X));
+                BinaryPrimitives.WriteUInt16LittleEndian(b.AsSpan(10, 2), BitConverter.HalfToUInt16Bits((Half)uv.Y));
+                b[12] = zoneIndex;
+                b[13] = palRaw;
+                b[14] = edgeWearAo;
+                b[15] = localSlot;
+                BinaryPrimitives.WriteUInt32LittleEndian(b.AsSpan(16, 4), buildingId);
+                BinaryPrimitives.WriteUInt16LittleEndian(b.AsSpan(20, 2), packedRoofRgb555);
+                BinaryPrimitives.WriteUInt16LittleEndian(b.AsSpan(22, 2), reserved);
+                return b;
+            }
+
+            var tb0 = tileBounds[Math.Min(cluster0TileIdx, (byte)(tileBounds.Length - 1))];
+            var tb1 = tileBounds[Math.Min(cluster1TileIdx, (byte)(tileBounds.Length - 1))];
+
+            ClodKitVertexAttrs.Pack(
+                isKit: true,
+                kitSlot: ClodKitVertexAttrs.WindowGlassSlot,
+                isCivic: true,
+                facadeStyle: ConstructiveFacadeStyle.VissigenConcrete,
+                wallPal: 19,
+                shutterPal: 23,
+                awningChoice: 5,
+                out byte kitPalRaw,
+                out ushort kitReserved);
+
+            var p0Raw = new List<byte>();
+            // Cluster 0 (RCGA, isKit=0, tile 1)
+            p0Raw.AddRange(PackVert24(new Vector3(200f, 4f, 10f), Vector3.UnitZ, new Vector2(0f, 0f), tb0.BoundsMin, tb0.BoundsMax, 2, 15, 200, 1, 42u, 0x5678, 0));
+            p0Raw.AddRange(PackVert24(new Vector3(210f, 4f, 10f), Vector3.UnitZ, new Vector2(1f, 0f), tb0.BoundsMin, tb0.BoundsMax, 2, 15, 200, 1, 42u, 0x5678, 0));
+            p0Raw.AddRange(PackVert24(new Vector3(205f, 14f, 10f), Vector3.UnitZ, new Vector2(0.5f, 1f), tb0.BoundsMin, tb0.BoundsMax, 2, 15, 200, 1, 42u, 0x5678, 0));
+            p0Raw.AddRange(new byte[] { 0, 2, 1 });
+            while ((p0Raw.Count & 15) != 0) p0Raw.Add(0);
+
+            ushort c1Off = (ushort)p0Raw.Count;
+            // Cluster 1 (Kit glass, isKit=1, tile 3)
+            p0Raw.AddRange(PackVert24(new Vector3(600f, 10f, 50f), Vector3.UnitZ, new Vector2(0f, 0f), tb1.BoundsMin, tb1.BoundsMax, 3, kitPalRaw, 220, 4, 777u, 0, kitReserved));
+            p0Raw.AddRange(PackVert24(new Vector3(602f, 10f, 50f), Vector3.UnitZ, new Vector2(1f, 0f), tb1.BoundsMin, tb1.BoundsMax, 3, kitPalRaw, 220, 4, 777u, 0, kitReserved));
+            p0Raw.AddRange(PackVert24(new Vector3(601f, 12f, 50f), Vector3.UnitZ, new Vector2(0.5f, 1f), tb1.BoundsMin, tb1.BoundsMax, 3, kitPalRaw, 220, 4, 777u, 0, kitReserved));
+            p0Raw.AddRange(new byte[] { 0, 2, 1 });
+            while ((p0Raw.Count & 15) != 0) p0Raw.Add(0);
+
+            byte[] p0Arr = p0Raw.ToArray();
+            uint p0Crc = ClusterLodAsset.ComputeCrc32(p0Arr);
+
+            int tileTableBytes = materialCount * ClusterLodAsset.TileBoundsEntryBytes;
+            ulong dataOff = (ulong)(ClusterLodAsset.HeaderBytes + ClusterLodAsset.PageEntryBytes + 2 * ClusterLodAsset.ClusterEntryBytes + (badTablesOffset ? 0 : tileTableBytes));
+
+            using var ms = new MemoryStream();
+            using var bw = new BinaryWriter(ms);
+
+            // Header (64B)
+            bw.Write(ClusterLodAsset.Magic);
+            bw.Write(ClusterLodAsset.FormatVersion3);
+            bw.Write(0u); // uncompressed, CW
+            bw.Write(2u); // ClusterCount
+            bw.Write(1u); // PageCount
+            bw.Write(1u); // PinnedPageCount
+            bw.Write(65536u);
+            bw.Write((ushort)64);
+            bw.Write((ushort)124);
+            bw.Write(0f); bw.Write(0f); bw.Write(0f);
+            bw.Write(768f); bw.Write(64f); bw.Write(192f);
+            bw.Write(2u); // RootClusterCount
+            bw.Write((byte)0);
+            bw.Write(vertexStride);
+            bw.Write(materialCount);
+
+            // PageTable (1 * 32B)
+            bw.Write(dataOff);
+            bw.Write((uint)p0Arr.Length);
+            bw.Write((uint)p0Arr.Length);
+            bw.Write(0u);
+            bw.Write((ushort)2);
+            bw.Write(ClusterLodAsset.PageFlagPinnedRoot);
+            bw.Write(p0Crc);
+            bw.Write(0u);
+
+            // ClusterTable (2 * 48B)
+            bw.Write(205f); bw.Write(9f); bw.Write(10f); bw.Write(10f);
+            bw.Write(0f);
+            bw.Write(float.PositiveInfinity);
+            bw.Write(205f); bw.Write(9f); bw.Write(10f); bw.Write(10f);
+            bw.Write((ushort)0);
+            bw.Write((ushort)0);
+            bw.Write((byte)3);
+            bw.Write((byte)1);
+            bw.Write((byte)0);
+            bw.Write(cluster0TileIdx);
+
+            bw.Write(601f); bw.Write(11f); bw.Write(50f); bw.Write(2f);
+            bw.Write(0f);
+            bw.Write(float.PositiveInfinity);
+            bw.Write(601f); bw.Write(11f); bw.Write(50f); bw.Write(2f);
+            bw.Write((ushort)0);
+            bw.Write(c1Off);
+            bw.Write((byte)3);
+            bw.Write((byte)1);
+            bw.Write((byte)0);
+            bw.Write(cluster1TileIdx);
+
+            // TileBounds table (materialCount * 32B)
+            for (int i = 0; i < materialCount; i++)
+            {
+                var tb = tileBounds[Math.Min(i, tileBounds.Length - 1)];
+                bw.Write(tb.BoundsMin.X); bw.Write(tb.BoundsMin.Y); bw.Write(tb.BoundsMin.Z); bw.Write(0f);
+                bw.Write(tb.BoundsMax.X); bw.Write(tb.BoundsMax.Y); bw.Write(tb.BoundsMax.Z); bw.Write(0f);
+            }
+
+            bw.Write(p0Arr);
+            return ms.ToArray();
+        }
+
+        [Fact]
+        public void ClodKitVertexAttrs_RoundTripsAll22Bits()
+        {
+            byte[] slots = { 0, 1, 10, 11, 29, 30, 31 };
+            ConstructiveFacadeStyle[] styles =
+            {
+                ConstructiveFacadeStyle.HeritageOldTown,
+                ConstructiveFacadeStyle.SwissCrepis,
+                ConstructiveFacadeStyle.VissigenConcrete,
+                ConstructiveFacadeStyle.IndustrialSteel,
+            };
+            byte[] wallPals = { 0, 1, 15, 31 };
+            byte[] shutterPals = { 0, 1, 14, 28, 31 };
+            byte[] awnings = { 0, 1, 3, 7 };
+
+            // Non-kit: reserved must be 0 regardless of wall/shutter/awning inputs
+            foreach (byte slot in slots)
+            {
+                foreach (var style in styles)
+                {
+                    foreach (bool civic in new[] { false, true })
+                    {
+                        ClodKitVertexAttrs.Pack(false, slot, civic, style, 31, 31, 7, out byte palRaw, out ushort reserved);
+                        Assert.Equal((ushort)0, reserved);
+                        Assert.False(ClodKitVertexAttrs.IsKit(reserved));
+                        Assert.False(ClodKitVertexAttrs.IsKitWindowGlass(palRaw, reserved));
+
+                        ClodKitVertexAttrs.Unpack(palRaw, reserved, out bool isKit, out byte uSlot, out bool uCivic, out var uStyle, out byte uWall, out byte uShutter, out byte uAwning);
+                        Assert.False(isKit);
+                        Assert.Equal(slot, uSlot);
+                        Assert.Equal(civic, uCivic);
+                        Assert.Equal(style, uStyle);
+                        Assert.Equal((byte)0, uWall);
+                        Assert.Equal((byte)0, uShutter);
+                        Assert.Equal((byte)0, uAwning);
+                    }
+                }
+            }
+
+            // Kit: all 22 bits round-trip losslessly
+            foreach (byte slot in slots)
+            {
+                foreach (var style in styles)
+                {
+                    foreach (bool civic in new[] { false, true })
+                    {
+                        foreach (byte wallPal in wallPals)
+                        {
+                            foreach (byte shutterPal in shutterPals)
+                            {
+                                foreach (byte awning in awnings)
+                                {
+                                    ClodKitVertexAttrs.Pack(true, slot, civic, style, wallPal, shutterPal, awning, out byte palRaw, out ushort reserved);
+                                    Assert.True(ClodKitVertexAttrs.IsKit(reserved));
+                                    Assert.Equal(slot == ClodKitVertexAttrs.WindowGlassSlot, ClodKitVertexAttrs.IsKitWindowGlass(palRaw, reserved));
+
+                                    ClodKitVertexAttrs.Unpack(palRaw, reserved, out bool isKit, out byte uSlot, out bool uCivic, out var uStyle, out byte uWall, out byte uShutter, out byte uAwning);
+                                    Assert.True(isKit);
+                                    Assert.Equal(slot, uSlot);
+                                    Assert.Equal(civic, uCivic);
+                                    Assert.Equal(style, uStyle);
+                                    Assert.Equal(wallPal, uWall);
+                                    Assert.Equal(shutterPal, uShutter);
+                                    Assert.Equal(awning, uAwning);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        [Fact]
+        public void ClodV3_SyntheticTileBoundsDecodeAndBleedRejection()
+        {
+            byte[] valid = BuildSyntheticClodV3();
+            using (var ms = new MemoryStream(valid, writable: false))
+            {
+                var asset = ClusterLodAsset.Open(ms, "synthetic_v3.clod");
+                Assert.Equal(ClusterLodAsset.FormatVersion3, asset.Header.Version);
+                Assert.Equal((byte)ClusterLodAsset.Vertex24Stride, asset.Header.VertexStride);
+                Assert.Equal(4, asset.TileBounds.Length);
+                Assert.Equal(2, asset.ClusterCount);
+
+                byte[] page0 = asset.ReadPage(0);
+                var verts = new ClodDecodedVertex24[3];
+                var tris = new byte[3];
+
+                ref readonly var c0 = ref asset.GetCluster(0);
+                Assert.Equal((byte)1, c0.MaterialId);
+                asset.DecodeCluster24(page0, in c0, verts, tris);
+                Assert.InRange(verts[0].Position.X, 199.99f, 200.01f);
+                Assert.InRange(verts[0].Position.Y, 3.99f, 4.01f);
+                Assert.InRange(verts[0].Position.Z, 9.99f, 10.01f);
+                Assert.Equal((ushort)0, verts[0].Reserved);
+                Assert.False(ClodKitVertexAttrs.IsKit(verts[0].Reserved));
+                Assert.Equal(42u, verts[0].BuildingId);
+
+                ref readonly var c1 = ref asset.GetCluster(1);
+                Assert.Equal((byte)3, c1.MaterialId);
+                asset.DecodeCluster24(page0, in c1, verts, tris);
+                Assert.InRange(verts[0].Position.X, 599.99f, 600.01f);
+                Assert.InRange(verts[0].Position.Y, 9.99f, 10.01f);
+                Assert.InRange(verts[0].Position.Z, 49.99f, 50.01f);
+                Assert.Equal(777u, verts[0].BuildingId);
+                Assert.Equal((ushort)0, verts[0].PackedRoofRgb555);
+
+                ClodKitVertexAttrs.Unpack(verts[0].PalRaw, verts[0].Reserved, out bool isKit, out byte slot, out bool civic, out var style, out byte wallPal, out byte shutterPal, out byte awning);
+                Assert.True(isKit);
+                Assert.Equal(ClodKitVertexAttrs.WindowGlassSlot, slot);
+                Assert.True(civic);
+                Assert.Equal(ConstructiveFacadeStyle.VissigenConcrete, style);
+                Assert.Equal((byte)19, wallPal);
+                Assert.Equal((byte)23, shutterPal);
+                Assert.Equal((byte)5, awning);
+            }
+
+            // Reject invalid materialCount (0 and >256), bad stride, out-of-range cluster tileIdx, bad tablesEnd, non-finite/inverted TileBounds
+            Assert.Throws<InvalidDataException>(() => ClusterLodAsset.Open(new MemoryStream(BuildSyntheticClodV3(materialCount: 0)), "v3_zero_tiles.clod"));
+            Assert.Throws<InvalidDataException>(() => ClusterLodAsset.Open(new MemoryStream(BuildSyntheticClodV3(materialCount: 257)), "v3_257_tiles.clod"));
+            Assert.Throws<InvalidDataException>(() => ClusterLodAsset.Open(new MemoryStream(BuildSyntheticClodV3(vertexStride: 16)), "v3_stride16.clod"));
+            Assert.Throws<InvalidDataException>(() => ClusterLodAsset.Open(new MemoryStream(BuildSyntheticClodV3(cluster1TileIdx: 4)), "v3_bad_tile_idx.clod"));
+            Assert.Throws<InvalidDataException>(() => ClusterLodAsset.Open(new MemoryStream(BuildSyntheticClodV3(badTablesOffset: true)), "v3_bad_tables_end.clod"));
+            Assert.Throws<InvalidDataException>(() => ClusterLodAsset.Open(new MemoryStream(BuildSyntheticClodV3(nonFiniteTileBounds: true)), "v3_nan_bounds.clod"));
+            Assert.Throws<InvalidDataException>(() => ClusterLodAsset.Open(new MemoryStream(BuildSyntheticClodV3(invertedTileBounds: true)), "v3_inv_bounds.clod"));
+        }
+
+        [Fact]
+        public void ClodV1V2_BackwardCompatUnchanged()
+        {
+            string repoRoot = FindRepoRoot();
+            string sionDir = Path.Combine(repoRoot, "assets", "maps", "sion");
+
+            string[] v1Files =
+            {
+                "valere_tourbillon_cliffs.clod",
+                "foliage_species.clod",
+                "city_kit.clod",
+            };
+            foreach (string file in v1Files)
+            {
+                string full = Path.Combine(sionDir, file);
+                Assert.True(File.Exists(full), $"Expected v1 asset '{full}'.");
+                var asset = ClusterLodAsset.Open(full);
+                Assert.Equal(ClusterLodAsset.FormatVersion, asset.Header.Version);
+                Assert.Equal((byte)ClusterLodAsset.Vertex16Stride, asset.Header.VertexStride);
+                Assert.True(asset.TileBounds.IsEmpty);
+
+                ref readonly var c0 = ref asset.GetCluster(0);
+                byte[] page = asset.ReadPage(c0.PageId);
+                var verts = new ClodDecodedVertex[64];
+                var tris = new byte[124 * 3];
+                asset.DecodeCluster(page, in c0, verts, tris);
+                Assert.True(c0.VertexCount > 0 && c0.TriangleCount > 0);
+            }
+
+            string rcgaV2Path = Path.Combine(sionDir, "city_rcga.clod");
+            Assert.True(File.Exists(rcgaV2Path), $"Expected committed v2 asset '{rcgaV2Path}'.");
+            var rcga = ClusterLodAsset.Open(rcgaV2Path);
+            Assert.Equal(ClusterLodAsset.FormatVersion2, rcga.Header.Version);
+            Assert.Equal((byte)ClusterLodAsset.Vertex24Stride, rcga.Header.VertexStride);
+            Assert.True(rcga.TileBounds.IsEmpty);
+            ref readonly var rc0 = ref rcga.GetCluster(0);
+            byte[] rPage = rcga.ReadPage(rc0.PageId);
+            var rVerts = new ClodDecodedVertex24[64];
+            var rTris = new byte[124 * 3];
+            rcga.DecodeCluster24(rPage, in rc0, rVerts, rTris);
+            Assert.Equal((ushort)0, rVerts[0].Reserved);
+        }
+
+        [Fact]
+        public void LiveSionRcgaV3_TempBakeAudit()
+        {
+            string repoRoot = FindRepoRoot();
+            string? clodBakeExe = TryFindClodBakeExe(repoRoot);
+            if (clodBakeExe is null)
+            {
+                _output.WriteLine("LiveSionRcgaV3_TempBakeAudit skipped: clod_bake.exe not found.");
+                return;
+            }
+
+            string sionDir = Path.Combine(repoRoot, "assets", "maps", "sion");
+            string tempDir = Path.Combine(Path.GetTempPath(), "rtd_clod_v3_audit_" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(tempDir);
+
+            try
+            {
+                string rce2Path = Path.Combine(tempDir, "city_rcga_v3.rcgaexp");
+                string clodV3Path = Path.Combine(tempDir, "city_rcga_v3.clod");
+
+                var swExport = Stopwatch.StartNew();
+                ExportRcgaClodInputCommand.ExportV3(sionDir, rce2Path, repoRoot);
+                swExport.Stop();
+                Assert.True(File.Exists(rce2Path));
+
+                var swBake = Stopwatch.StartNew();
+                var psi = new ProcessStartInfo
+                {
+                    FileName = clodBakeExe,
+                    Arguments = $"--rcga-export-v3 \"{rce2Path}\" -o \"{clodV3Path}\"",
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                };
+                using (var proc = Process.Start(psi)!)
+                {
+                    string stdout = proc.StandardOutput.ReadToEnd();
+                    string stderr = proc.StandardError.ReadToEnd();
+                    proc.WaitForExit();
+                    swBake.Stop();
+                    Assert.True(proc.ExitCode == 0, $"clod_bake --rcga-export-v3 failed (exit {proc.ExitCode}):\nSTDOUT:\n{stdout}\nSTDERR:\n{stderr}");
+                }
+
+                var fi = new FileInfo(clodV3Path);
+                Assert.True(fi.Exists && fi.Length > 0);
+                double diskMiB = fi.Length / (1024.0 * 1024.0);
+
+                var asset = ClusterLodAsset.Open(clodV3Path);
+                Assert.Equal(ClusterLodAsset.Magic, asset.Header.Magic);
+                Assert.Equal(ClusterLodAsset.FormatVersion3, asset.Header.Version);
+                Assert.Equal((byte)ClusterLodAsset.Vertex24Stride, asset.Header.VertexStride);
+                Assert.False(asset.Header.SourceWindingCcw);
+                Assert.Equal(256, asset.TileBounds.Length);
+                Assert.InRange(asset.PageCount, 1, 65535);
+                Assert.InRange(asset.PinnedPageCount, 1, 120);
+
+                // Per-tile quantization step audit across non-empty tiles
+                var nonEmptyQuantSteps = new List<float>(256);
+                for (int t = 0; t < asset.TileBounds.Length; t++)
+                {
+                    var tb = asset.TileBounds[t];
+                    Vector3 span = tb.BoundsMax - tb.BoundsMin;
+                    float maxSpan = MathF.Max(span.X, MathF.Max(span.Y, span.Z));
+                    if (maxSpan > 1e-4f)
+                    {
+                        nonEmptyQuantSteps.Add(maxSpan / 65535f);
+                    }
+                }
+                Assert.True(nonEmptyQuantSteps.Count > 100, $"Expected >100 non-empty tiles (got {nonEmptyQuantSteps.Count}).");
+                nonEmptyQuantSteps.Sort();
+                float maxQuantStepM = nonEmptyQuantSteps[^1];
+                float medianQuantStepM = nonEmptyQuantSteps[nonEmptyQuantSteps.Count / 2];
+
+                Assert.True(maxQuantStepM <= 0.0045f, $"Max tile quantization step {maxQuantStepM * 1000f:F3} mm exceeds 4.5 mm.");
+                Assert.True(medianQuantStepM <= 0.0033f, $"Median tile quantization step {medianQuantStepM * 1000f:F3} mm exceeds 3.3 mm.");
+
+                // Decompress & CRC-32 verify all pages
+                var pages = new byte[asset.PageCount][];
+                for (int pi = 0; pi < asset.PageCount; pi++)
+                {
+                    pages[pi] = asset.ReadPage((ushort)pi);
+                }
+
+                // Full cluster & triangle audit: zero bleed, zero replaced landmarks, 0% glass normal flip, +Z glass-to-wall gap >= 12 mm
+                var replacedBids = SionKitCatalog.GetReplacedLandmarkBids();
+                var vertsBuf = new ClodDecodedVertex24[64];
+                var trisBuf = new byte[124 * 3];
+
+                long totalTris = 0;
+                long kitTris = 0;
+                long glassTris = 0;
+                long glassFlipped = 0;
+
+                for (int ci = 0; ci < asset.ClusterCount; ci++)
+                {
+                    ref readonly var c = ref asset.GetCluster(ci);
+                    Assert.True(c.MaterialId < asset.TileBounds.Length);
+                    asset.DecodeCluster24(pages[c.PageId], in c, vertsBuf, trisBuf);
+
+                    for (int ti = 0; ti < c.TriangleCount; ti++)
+                    {
+                        ref readonly var va = ref vertsBuf[trisBuf[ti * 3 + 0]];
+                        ref readonly var vb = ref vertsBuf[trisBuf[ti * 3 + 1]];
+                        ref readonly var vc = ref vertsBuf[trisBuf[ti * 3 + 2]];
+
+                        Assert.Equal(va.BuildingId, vb.BuildingId);
+                        Assert.Equal(va.BuildingId, vc.BuildingId);
+                        Assert.Equal(va.ZoneIndex, vb.ZoneIndex);
+                        Assert.Equal(va.ZoneIndex, vc.ZoneIndex);
+
+                        bool kitA = ClodKitVertexAttrs.IsKit(va.Reserved);
+                        bool kitB = ClodKitVertexAttrs.IsKit(vb.Reserved);
+                        bool kitC = ClodKitVertexAttrs.IsKit(vc.Reserved);
+                        Assert.Equal(kitA, kitB);
+                        Assert.Equal(kitA, kitC);
+
+                        Assert.False(replacedBids.Contains((int)va.BuildingId),
+                            $"Found replaced landmark BuildingId {va.BuildingId} in v3 cluster {ci} LOD {c.LodLevel}.");
+
+                        totalTris++;
+                        if (kitA)
+                        {
+                            kitTris++;
+                            bool glassA = ClodKitVertexAttrs.IsKitWindowGlass(va.PalRaw, va.Reserved);
+                            bool glassB = ClodKitVertexAttrs.IsKitWindowGlass(vb.PalRaw, vb.Reserved);
+                            bool glassC = ClodKitVertexAttrs.IsKitWindowGlass(vc.PalRaw, vc.Reserved);
+                            Assert.Equal(glassA, glassB);
+                            Assert.Equal(glassA, glassC);
+
+                            if (glassA)
+                            {
+                                glassTris++;
+                                // CW winding: outward face normal is Cross(vc - va, vb - va)
+                                Vector3 faceN = Vector3.Cross(vc.Position - va.Position, vb.Position - va.Position);
+                                float faceLen = faceN.Length();
+                                Vector3 avgN = va.Normal + vb.Normal + vc.Normal;
+                                if (faceLen > 1e-6f && Vector3.Dot(faceN, avgN) <= 0f)
+                                {
+                                    glassFlipped++;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Assert.True(kitTris > 100_000, $"Expected >100k kit facade tris in v3 (got {kitTris}).");
+                Assert.True(glassTris > 10_000, $"Expected >10k kit glass tris in v3 (got {glassTris}).");
+                double glassFlipPct = glassTris > 0 ? (100.0 * glassFlipped / glassTris) : 0.0;
+                Assert.Equal(0L, glassFlipped);
+
+                // Audit all simplified kit archetypes for <= 12 tris/bay and >= 12 mm monotonic +Z separation
+                // (including post-quantization clearance against worst-case tile maxQuantStepM).
+                ExportRcgaClodInputCommand.AuditSimplifiedKitArchetypes(
+                    sionDir,
+                    repoRoot,
+                    out int auditedArchetypes,
+                    out int maxTrisPerBay,
+                    out float minGlassWallGapM,
+                    out float minAnyFrontLayerGapM);
+                Assert.True(auditedArchetypes >= 40, $"Expected >= 40 kit archetypes (got {auditedArchetypes}).");
+                Assert.InRange(maxTrisPerBay, 1, 12);
+                Assert.True(minAnyFrontLayerGapM >= 0.012f,
+                    $"Minimum overlapping +Z front layer gap {minAnyFrontLayerGapM * 1000f:F2} mm < 12.0 mm.");
+                Assert.True(minGlassWallGapM >= 0.012f,
+                    $"Minimum archetype glass-to-wall +Z gap {minGlassWallGapM * 1000f:F2} mm < 12.0 mm.");
+                Assert.True(minGlassWallGapM - maxQuantStepM >= 0.012f,
+                    $"Post-quantization glass-to-wall +Z clearance {(minGlassWallGapM - maxQuantStepM) * 1000f:F2} mm < 12.0 mm.");
+
+                _output.WriteLine(
+                    $"LiveSionRcgaV3_TempBakeAudit OK:\n" +
+                    $"  diskMiB={diskMiB:F2} MiB ({fi.Length:N0} B)\n" +
+                    $"  pages={asset.PageCount}, pinnedPages={asset.PinnedPageCount}, clusters={asset.ClusterCount:N0}, roots={asset.Header.RootClusterCount:N0}, maxLod={asset.Header.MaxLodLevel}\n" +
+                    $"  nonEmptyTiles={nonEmptyQuantSteps.Count}/256, maxQuantStepMm={maxQuantStepM * 1000f:F3} mm, medianQuantStepMm={medianQuantStepM * 1000f:F3} mm\n" +
+                    $"  totalTris={totalTris:N0}, kitTris={kitTris:N0}, glassTris={glassTris:N0}, glassFlipPct={glassFlipPct:F3}% ({glassFlipped}/{glassTris})\n" +
+                    $"  archetypes={auditedArchetypes}, maxTrisPerBay={maxTrisPerBay}, minGlassWallGapMm={minGlassWallGapM * 1000f:F2} mm, minAnyFrontLayerGapMm={minAnyFrontLayerGapM * 1000f:F2} mm\n" +
+                    $"  exportSec={swExport.Elapsed.TotalSeconds:F2}s, bakeSec={swBake.Elapsed.TotalSeconds:F2}s");
+            }
+            finally
+            {
+                try { Directory.Delete(tempDir, recursive: true); } catch { /* best-effort cleanup */ }
+            }
         }
     }
 }
