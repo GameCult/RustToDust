@@ -316,9 +316,16 @@ namespace RustToDust.Core
             return false;
         }
 
-        public static bool IsBuildingKitEligible(in CgaBuildingMeta bm, out SionKitId kitId)
+        public static bool IsBuildingKitEligible(in CgaBuildingMeta bm, out SionKitId kitId) =>
+            IsBuildingKitEligible(in bm, out kitId, replacedBids: null);
+
+        public static bool IsBuildingKitEligible(
+            in CgaBuildingMeta bm,
+            out SionKitId kitId,
+            IReadOnlySet<int>? replacedBids)
         {
-            if (SionKitCatalog.GetReplacedLandmarkBids().Contains(bm.BuildingId))
+            var activeReplaced = replacedBids ?? SionKitCatalog.GetReplacedLandmarkBids();
+            if (activeReplaced.Contains(bm.BuildingId))
             {
                 kitId = default;
                 return false;
@@ -352,9 +359,16 @@ namespace RustToDust.Core
             (seg.UMax - seg.UMin) >= MinKitSegmentSpanUM &&
             (seg.YTop - seg.YBot) >= MinKitSegmentSpanYM;
 
-        public static bool IsZoneKitCovered(SionCityCatalog catalog, in CgaBuildingMeta bm, int zoneIndex)
+        public static bool IsZoneKitCovered(SionCityCatalog catalog, in CgaBuildingMeta bm, int zoneIndex) =>
+            IsZoneKitCovered(catalog, in bm, zoneIndex, replacedBids: null);
+
+        public static bool IsZoneKitCovered(
+            SionCityCatalog catalog,
+            in CgaBuildingMeta bm,
+            int zoneIndex,
+            IReadOnlySet<int>? replacedBids)
         {
-            if (!IsBuildingKitEligible(in bm, out _))
+            if (!IsBuildingKitEligible(in bm, out _, replacedBids))
             {
                 return false;
             }
@@ -377,14 +391,20 @@ namespace RustToDust.Core
             return false;
         }
 
-        public static ulong GetKitCoveredZoneMask(SionCityCatalog catalog, ushort buildingId)
+        public static ulong GetKitCoveredZoneMask(SionCityCatalog catalog, ushort buildingId) =>
+            GetKitCoveredZoneMask(catalog, buildingId, replacedBids: null);
+
+        public static ulong GetKitCoveredZoneMask(
+            SionCityCatalog catalog,
+            ushort buildingId,
+            IReadOnlySet<int>? replacedBids)
         {
             if (buildingId >= catalog.Buildings.Count)
             {
                 return 0UL;
             }
             var bm = catalog.Buildings[buildingId];
-            if (!IsBuildingKitEligible(in bm, out _))
+            if (!IsBuildingKitEligible(in bm, out _, replacedBids))
             {
                 return 0UL;
             }
@@ -393,7 +413,7 @@ namespace RustToDust.Core
             ulong mask = 0UL;
             for (int z = 0; z < count; z++)
             {
-                if (IsZoneKitCovered(catalog, in bm, z))
+                if (IsZoneKitCovered(catalog, in bm, z, replacedBids))
                 {
                     mask |= 1UL << z;
                 }
@@ -401,7 +421,14 @@ namespace RustToDust.Core
             return mask;
         }
 
-        public static StagedRcgaTile BuildRcgaTile(SionCityCatalog catalog, int tx, int tz)
+        public static StagedRcgaTile BuildRcgaTile(SionCityCatalog catalog, int tx, int tz) =>
+            BuildRcgaTile(catalog, tx, tz, replacedBids: null);
+
+        public static StagedRcgaTile BuildRcgaTile(
+            SionCityCatalog catalog,
+            int tx,
+            int tz,
+            IReadOnlySet<int>? replacedBids)
         {
             ArgumentNullException.ThrowIfNull(catalog);
             if (!catalog.TryGetTileGeometry(tx, tz, out var tile) || tile is null)
@@ -450,7 +477,7 @@ namespace RustToDust.Core
 
             // Mask out kit-covered WallBay zones in-place (degenerate 0,0,0 triangles) while preserving
             // exact BldgIdxOffsets / RenderIndexCount layout for WorldCityRenderer index-region updates.
-            MaskKitCoveredZonesInPlace(catalog, tile, unpacked, baseIndices);
+            MaskKitCoveredZonesInPlace(catalog, tile, unpacked, baseIndices, replacedBids);
 
             return new StagedRcgaTile(
                 tx, tz,
@@ -515,7 +542,8 @@ namespace RustToDust.Core
                     ref wallIndex,
                     emitSlot: null,
                     emitOptional: null,
-                    coveredSegments: covered);
+                    coveredSegments: covered,
+                    replacedBids: activeReplaced);
             }
 
             return covered;
@@ -1090,7 +1118,8 @@ namespace RustToDust.Core
             ref NearbyWallIndex? wallIndex,
             KitSlotInstanceEmitter? emitSlot,
             KitOptionalInstanceEmitter? emitOptional,
-            HashSet<ulong>? coveredSegments = null)
+            HashSet<ulong>? coveredSegments = null,
+            IReadOnlySet<int>? replacedBids = null)
         {
             bool emitInstances = emitSlot is not null && emitOptional is not null;
 
@@ -1109,7 +1138,7 @@ namespace RustToDust.Core
                 ushort buildingId = bh.BuildingId;
                 var bm = catalog.Buildings[buildingId];
 
-                if (!IsBuildingKitEligible(in bm, out var kitId))
+                if (!IsBuildingKitEligible(in bm, out var kitId, replacedBids))
                 {
                     return;
                 }
@@ -1180,7 +1209,7 @@ namespace RustToDust.Core
                 uint bldgHash = HashU32(((uint)buildingId * 0x9E3779B9u) ^ ((uint)bm.MicroZone * 0x85EBCA6Bu));
                 uint bldgArch = bldgHash % 6u;
                 List<WallBaySegment>? topStoryWallSegs = null;
-                ulong kitCoveredMask = GetKitCoveredZoneMask(catalog, buildingId);
+                ulong kitCoveredMask = GetKitCoveredZoneMask(catalog, buildingId, replacedBids);
                 HashSet<int>? occludedSegKeys = FindOccludedInnerSegments(
                     catalog, buildingId, topo, zoneCount, eligibleZoneMask, occlusionCollapsedMask,
                     buildingHasAnyGroundEntryFlag, minExteriorWallY, out var partialOccludedSpans);
@@ -2680,7 +2709,12 @@ namespace RustToDust.Core
         /// Builds the complete deterministic flat bay array across all 256 Sion tiles in parallel
         /// (terrain = null, destruction = null) for upload to <c>ClusterStreamId.CityKit</c>.
         /// </summary>
-        public static CityKitBatch BuildCityKitBatch(SionCityCatalog catalog)
+        public static CityKitBatch BuildCityKitBatch(SionCityCatalog catalog) =>
+            BuildCityKitBatch(catalog, replacedBids: null);
+
+        public static CityKitBatch BuildCityKitBatch(
+            SionCityCatalog catalog,
+            IReadOnlySet<int>? replacedBids)
         {
             ArgumentNullException.ThrowIfNull(catalog);
 
@@ -2766,7 +2800,8 @@ namespace RustToDust.Core
                         ref wallIndex,
                         EmitSlot,
                         EmitOptional,
-                        coveredSegments: null);
+                        coveredSegments: null,
+                        replacedBids: replacedBids);
                     int count = bays.Count - start;
                     if (count > 0)
                     {

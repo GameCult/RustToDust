@@ -14,7 +14,7 @@ namespace RustToDust.ArenaBench
         public const int VertexStrideBytes = 44;
         public const int VertexStrideBytesV2 = 48;
         public const int MaxSimplifiedBayQuads = 6; // <= 12 tris/bay
-        public const float MinFrontLayerGapM = 0.016f; // >= 16 mm monotonic +Z separation (>= 12 mm even after <= 4.21 mm quantization)
+        public const float MinFrontLayerGapM = 0.020f; // >= 20 mm monotonic +Z separation (>= 14.5 mm >= 12 mm even after <= 5.49 mm diagonal quantization)
 
         private readonly record struct ExportVertex(
             Vector3 Pos,
@@ -165,6 +165,9 @@ namespace RustToDust.ArenaBench
         public static void Export(string mapDir, string outPath)
         {
             var catalog = SionCityCatalog.Load(mapDir);
+            IReadOnlySet<int>? replacedBids = TryResolveReplacedLandmarkBids(mapDir, null, out var resolved)
+                ? resolved
+                : null;
 
             var outVerts = new List<ExportVertex>(1 << 20);
             var outIndices = new List<uint>(1 << 21);
@@ -176,7 +179,7 @@ namespace RustToDust.ArenaBench
             {
                 for (int tx = 0; tx < 16; tx++)
                 {
-                    var staged = SionTileMeshStaging.BuildRcgaTile(catalog, tx, tz);
+                    var staged = SionTileMeshStaging.BuildRcgaTile(catalog, tx, tz, replacedBids);
                     if (staged.IsEmpty)
                     {
                         continue;
@@ -345,9 +348,9 @@ namespace RustToDust.ArenaBench
         public static void ExportV3(string mapDir, string outPath, string? kitsRoot = null)
         {
             string resolvedKitsRoot = ResolveKitsRoot(mapDir, kitsRoot);
+            var replacedBids = ResolveReplacedLandmarkBids(mapDir, resolvedKitsRoot);
             var catalog = SionCityCatalog.Load(mapDir);
             var bldgs = catalog.Buildings;
-            var replacedBids = SionKitCatalog.GetReplacedLandmarkBids();
 
             var outVerts = new List<ExportVertex>(1 << 22);
             var outIndices = new List<uint>(1 << 23);
@@ -360,7 +363,7 @@ namespace RustToDust.ArenaBench
             {
                 for (int tx = 0; tx < 16; tx++)
                 {
-                    var staged = SionTileMeshStaging.BuildRcgaTile(catalog, tx, tz);
+                    var staged = SionTileMeshStaging.BuildRcgaTile(catalog, tx, tz, replacedBids);
                     if (staged.IsEmpty)
                     {
                         continue;
@@ -477,7 +480,7 @@ namespace RustToDust.ArenaBench
             int rcgaTriCount = outIndices.Count / 3;
 
             // 2. Append simplified <= 12-tri/bay 3D facade shells from SionTileMeshStaging.BuildCityKitBatch
-            var kitBatch = SionTileMeshStaging.BuildCityKitBatch(catalog);
+            var kitBatch = SionTileMeshStaging.BuildCityKitBatch(catalog, replacedBids);
             var proxyCache = new Dictionary<(string RelPath, bool IsFlatWall), SimplifiedKitMesh>(64);
             int placedBays = 0;
             int missingGlbs = 0;
@@ -693,6 +696,74 @@ namespace RustToDust.ArenaBench
             return Path.GetFullPath(Path.Combine(mapDir, "..", "..", ".."));
         }
 
+        public static IReadOnlySet<int> ResolveReplacedLandmarkBids(string mapDir, string? kitsRoot = null)
+        {
+            string resolvedKitsRoot = ResolveKitsRoot(mapDir, kitsRoot);
+            if (!TryFindSionKitsDir(resolvedKitsRoot, out string sionKitsDir))
+            {
+                throw new DirectoryNotFoundException(
+                    $"export-rcga-clod-input: could not locate Sion 'landmarks' directory under kitsRoot '{resolvedKitsRoot}' (mapDir='{mapDir}').");
+            }
+
+            string landmarksRoot = Path.Combine(sionKitsDir, "landmarks");
+            string[] landmarkDirs = Directory.GetDirectories(landmarksRoot);
+            Array.Sort(landmarkDirs, StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < landmarkDirs.Length; i++)
+            {
+                string manifestPath = Path.Combine(landmarkDirs[i], "placements.json");
+                if (!File.Exists(manifestPath))
+                {
+                    throw new FileNotFoundException(
+                        $"export-rcga-clod-input: expected landmark placements manifest '{manifestPath}' was not found.",
+                        manifestPath);
+                }
+            }
+
+            var replacedBids = SionKitCatalog.DiscoverReplacedLandmarkBids(sionKitsDir);
+            if (landmarkDirs.Length > 0 && replacedBids.Count == 0)
+            {
+                throw new InvalidDataException(
+                    $"export-rcga-clod-input: landmark manifests under '{landmarksRoot}' yielded zero replaced building IDs.");
+            }
+            return replacedBids;
+        }
+
+        private static bool TryResolveReplacedLandmarkBids(
+            string mapDir,
+            string? kitsRoot,
+            out IReadOnlySet<int> replacedBids)
+        {
+            string resolvedKitsRoot = ResolveKitsRoot(mapDir, kitsRoot);
+            if (!TryFindSionKitsDir(resolvedKitsRoot, out string sionKitsDir))
+            {
+                replacedBids = new HashSet<int>();
+                return false;
+            }
+            replacedBids = SionKitCatalog.DiscoverReplacedLandmarkBids(sionKitsDir);
+            return true;
+        }
+
+        private static bool TryFindSionKitsDir(string resolvedKitsRoot, out string sionKitsDir)
+        {
+            string[] candidates =
+            {
+                Path.Combine(resolvedKitsRoot, "assets", "kits", "sion"),
+                Path.Combine(resolvedKitsRoot, "kits", "sion"),
+                Path.Combine(resolvedKitsRoot, "sion"),
+                resolvedKitsRoot,
+            };
+            for (int i = 0; i < candidates.Length; i++)
+            {
+                if (Directory.Exists(Path.Combine(candidates[i], "landmarks")))
+                {
+                    sionKitsDir = candidates[i];
+                    return true;
+                }
+            }
+            sionKitsDir = string.Empty;
+            return false;
+        }
+
         private static string ResolveKitGlbPath(string kitsRoot, string relativeGlbPath)
         {
             string normalized = relativeGlbPath.Replace('/', Path.DirectorySeparatorChar);
@@ -748,20 +819,18 @@ namespace RustToDust.ArenaBench
         private static float AxisImportance(byte axis) => axis switch
         {
             0 => 2.5f, // +Z front facade
-            4 => 1.2f, // +Y top / roof / cornice
+            5 => 1.25f, // -Y protruding soffit (only survives cull on non-flat or protruding bays)
+            4 => 1.15f, // +Y top / roof / cornice
             2 or 3 => 1.0f, // +X / -X sides
-            5 => 0.8f, // -Y soffit
-            _ => 0.5f, // -Z back
+            _ => 0.7f, // -Z back
         };
 
         private static int CandTier(in ProxyQuadCand q)
         {
-            if (q.Axis == 0 && q.KitSlot == 11) return 0; // +Z window glass
-            if (q.Axis == 0 && q.KitSlot == 30) return 1; // +Z shutters
-            if (q.Axis == 0 && q.KitSlot == 29) return 2; // +Z awnings
-            if (q.Axis == 0 && (q.KitSlot == 31 || q.KitSlot == 8 || q.KitSlot == 0)) return 3; // +Z base wall
-            if (q.KitSlot == 30 || q.KitSlot == 29) return 4; // non-+Z shutter/awning faces
-            return 5;
+            if (q.Axis == 0 && q.KitSlot == 11 && q.Area >= 0.08) return 0; // +Z window glass
+            if (q.KitSlot == 11 && q.Area >= 0.08) return 1; // non-+Z primary window glass (e.g. HVAC skylight)
+            if (q.Axis == 0 && (q.KitSlot == 31 || q.KitSlot == 8 || q.KitSlot == 0) && q.Area >= 5.0) return 2; // +Z primary wall
+            return 3;
         }
 
         private static SimplifiedKitMesh BuildSimplifiedKitProxy(DecodedKitMesh decoded, bool isFlatWall)
@@ -909,27 +978,35 @@ namespace RustToDust.ArenaBench
                     for (int i = 0; i < list.Count; i++)
                     {
                         var q = list[i];
-                        // Drop invisible -Z back faces (facing inside the building wall).
-                        if (q.Axis == 1)
+                        bool isGlass = q.KitSlot == 11;
+                        // Cull -Z back faces ONLY on flat wall-mounted archetypes (facing inside the building wall);
+                        // freestanding props (chimney, dormer, hvac, loading_canopy, chamfer_loggia, pilasters, cornices) keep -Z.
+                        if (isFlatWall && q.Axis == 1)
                         {
                             continue;
                         }
-                        // On flat wall bays, +X/-X side strips are buried against adjacent bays and -Y soffits are hidden;
-                        // keep +Z front facade features and prominent +Y awning/balcony tops.
-                        if (isFlatWall && q.Axis is 2 or 3 or 5)
+                        // On flat wall bays, cull flush +X/-X/-Y bay-edge strips buried against adjacent bays,
+                        // while keeping visible protruding side/soffit returns (balconies, arcade_colonnade, office_entry).
+                        if (isFlatWall && !isGlass && q.Axis is 2 or 3 or 5)
+                        {
+                            float zMin = q.Axis is 2 or 3 ? q.UMin : q.VMin;
+                            float zMax = q.Axis is 2 or 3 ? q.UMax : q.VMax;
+                            bool protrudes = (zMax - wallFrontZ) >= 0.22f && (zMax - zMin) >= 0.22f;
+                            if (!protrudes)
+                            {
+                                continue;
+                            }
+                        }
+                        if (!isGlass && q.Axis > 0 && q.Area < 0.08)
                         {
                             continue;
                         }
-                        if (q.Axis > 0 && q.Area < 0.08)
-                        {
-                            continue;
-                        }
-                        if ((q.UMax - q.UMin) < 0.03f || (q.VMax - q.VMin) < 0.03f || q.Area < 0.015)
+                        if (!isGlass && ((q.UMax - q.UMin) < 0.03f || (q.VMax - q.VMin) < 0.03f || q.Area < 0.015))
                         {
                             continue;
                         }
                         q.Score = (float)q.Area * SlotImportance(q.KitSlot) * AxisImportance(q.Axis);
-                        if (q.Axis == 0 && q.KitSlot == 11)
+                        if (q.Axis == 0 && isGlass)
                         {
                             frontGlassRects.Add(q);
                         }
@@ -984,8 +1061,8 @@ namespace RustToDust.ArenaBench
                 float w = isPosAxis ? q.WMax : q.WMin;
 
                 // Layer +Z facade features strictly proud of CityRcga (baseWallZ >= +0.025m) with
-                // >= 14 mm (>= 12 mm) monotonic per-slot Z layers so worst-case 4.21 mm per-tile X/Z quantization
-                // (+/- 2.1 mm) cannot cause glass/wall Z-fighting.
+                // >= 20 mm monotonic per-slot Z layers so worst-case diagonal per-tile X/Z quantization
+                // (~5.49 mm on tile 189) preserves >= 14.5 mm >= 12 mm clearance without Z-fighting.
                 if (q.Axis == 0)
                 {
                     bool mustStayBehindGlass = false;
@@ -993,13 +1070,13 @@ namespace RustToDust.ArenaBench
                     {
                         switch (q.KitSlot)
                         {
-                            case 0: w = baseWallZ + 0.000f; mustStayBehindGlass = true; break;
-                            case 31: w = baseWallZ + 0.016f; mustStayBehindGlass = true; break;
-                            case 8: w = baseWallZ + 0.032f; mustStayBehindGlass = true; break;
+                            case 0: w = baseWallZ + 0.0f * MinFrontLayerGapM; mustStayBehindGlass = true; break;
+                            case 31: w = baseWallZ + 1.0f * MinFrontLayerGapM; mustStayBehindGlass = true; break;
+                            case 8: w = baseWallZ + 2.0f * MinFrontLayerGapM; mustStayBehindGlass = true; break;
                             case 18:
                             case 24:
                             case 20:
-                            case 10: w = baseWallZ + 0.048f; mustStayBehindGlass = true; break;
+                            case 10: w = baseWallZ + 3.0f * MinFrontLayerGapM; mustStayBehindGlass = true; break;
                             case 30:
                             {
                                 bool overlapsGlass = false;
@@ -1014,13 +1091,15 @@ namespace RustToDust.ArenaBench
                                         break;
                                     }
                                 }
-                                w = overlapsGlass ? (baseWallZ + 0.064f) : (baseWallZ + 0.096f);
+                                w = overlapsGlass
+                                    ? (baseWallZ + 4.0f * MinFrontLayerGapM)
+                                    : (baseWallZ + 6.0f * MinFrontLayerGapM);
                                 mustStayBehindGlass = overlapsGlass;
                                 break;
                             }
-                            case 11: w = baseWallZ + 0.080f; break;
-                            case 29: w = MathF.Max(q.WMax, baseWallZ + 0.112f); break;
-                            default: w = baseWallZ + 0.048f; mustStayBehindGlass = true; break;
+                            case 11: w = baseWallZ + 5.0f * MinFrontLayerGapM; break;
+                            case 29: w = MathF.Max(q.WMax, baseWallZ + 7.0f * MinFrontLayerGapM); break;
+                            default: w = baseWallZ + 3.0f * MinFrontLayerGapM; mustStayBehindGlass = true; break;
                         }
                     }
 
@@ -1171,8 +1250,9 @@ namespace RustToDust.ArenaBench
             out float minAnyFrontLayerGapM)
         {
             string resolvedKitsRoot = ResolveKitsRoot(mapDir, kitsRoot);
+            var replacedBids = ResolveReplacedLandmarkBids(mapDir, resolvedKitsRoot);
             var catalog = SionCityCatalog.Load(mapDir);
-            var kitBatch = SionTileMeshStaging.BuildCityKitBatch(catalog);
+            var kitBatch = SionTileMeshStaging.BuildCityKitBatch(catalog, replacedBids);
             var seen = new HashSet<(string RelPath, bool IsFlatWall)>();
 
             archetypeCount = 0;
@@ -1248,6 +1328,33 @@ namespace RustToDust.ArenaBench
                         }
                     }
                 }
+            }
+        }
+
+        public static void InspectSimplifiedKitProxy(
+            string glbPath,
+            bool isFlatWall,
+            out int triCount,
+            out double negZArea,
+            out double glassArea,
+            out double sideAndSoffitArea)
+        {
+            var decoded = SionKitGlbDecoder.DecodeFile(glbPath);
+            var proxy = BuildSimplifiedKitProxy(decoded, isFlatWall);
+            triCount = proxy.CwIndices.Length / 3;
+            negZArea = 0.0;
+            glassArea = 0.0;
+            sideAndSoffitArea = 0.0;
+
+            for (int ii = 0; ii + 2 < proxy.CwIndices.Length; ii += 3)
+            {
+                var va = proxy.Vertices[proxy.CwIndices[ii + 0]];
+                var vb = proxy.Vertices[proxy.CwIndices[ii + 1]];
+                var vc = proxy.Vertices[proxy.CwIndices[ii + 2]];
+                double area = 0.5 * Vector3.Cross(vc.Pos - va.Pos, vb.Pos - va.Pos).Length();
+                if (va.Normal.Z < -0.9f) negZArea += area;
+                if (va.KitSlot == 11) glassArea += area;
+                if (MathF.Abs(va.Normal.X) > 0.9f || va.Normal.Y < -0.9f) sideAndSoffitArea += area;
             }
         }
     }
