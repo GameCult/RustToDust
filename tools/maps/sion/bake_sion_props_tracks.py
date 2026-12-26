@@ -427,13 +427,22 @@ def main() -> None:
     cw_tree = STRtree([g for g, _hw, _sw in road_carriageway_geoms]) if road_carriageway_geoms else None
     max_cw_hw = max((hw_v for _g, hw_v, _sw in road_carriageway_geoms), default=6.5)
 
-    def _clear_of_carriageway(pt: Point, extra_pad: float = 0.35) -> bool:
+    def _clear_of_carriageway(geom, extra_pad: float = 0.35) -> bool:
         if cw_tree is None:
             return True
         return not any(
-            road_carriageway_geoms[int(ri)][0].distance(pt) < road_carriageway_geoms[int(ri)][1] + extra_pad
-            for ri in cw_tree.query(pt.buffer(max_cw_hw + extra_pad + 0.5))
+            road_carriageway_geoms[int(ri)][0].distance(geom) < road_carriageway_geoms[int(ri)][1] + extra_pad
+            for ri in cw_tree.query(geom.buffer(max_cw_hw + extra_pad + 0.5))
         )
+
+    def _shelter_footprint_poly(bx: float, bz: float, yaw: float) -> Polygon:
+        # Rotated PostAutoShelter bounding footprint from WorldPropRenderer.BuildShelterMesh():
+        # plinth lx in [-1.69, 1.69], lz in [-0.68, 0.64]; canopy header lz <= +0.85; totem lx <= +2.00.
+        cy, sy = math.cos(yaw), math.sin(yaw)
+        return Polygon([
+            (bx + lx * cy + lz * sy, bz - lx * sy + lz * cy)
+            for lx, lz in ((-1.70, -0.70), (2.00, -0.70), (2.00, 0.85), (-1.70, 0.85))
+        ])
 
     def _snap_bus_stop_to_sidewalk(bx: float, bz: float) -> tuple[float, float, float] | None:
         pt_orig = Point(bx, bz)
@@ -441,9 +450,10 @@ def main() -> None:
             return None if _in_water(bx, bz) else (bx, bz, 0.0)
         cand_idxs = [int(ri) for ri in cw_tree.query(pt_orig.buffer(25.0))]
         if not cand_idxs:
-            if _in_water(bx, bz) or not _clear_of_carriageway(pt_orig, extra_pad=0.35):
+            if _in_water(bx, bz):
                 return None
-            return bx, bz, 0.0
+            sh_poly0 = _shelter_footprint_poly(bx, bz, 0.0)
+            return (bx, bz, 0.0) if _clear_of_carriageway(sh_poly0, extra_pad=0.15) else None
         best_ri = min(cand_idxs, key=lambda ri: road_carriageway_geoms[ri][0].distance(pt_orig))
         seg, hw, sw = road_carriageway_geoms[best_ri]
         s_proj = float(seg.project(pt_orig))
@@ -454,7 +464,7 @@ def main() -> None:
         dl = max(1e-6, math.hypot(dx, dz))
         nx0, nz0 = -dz / dl, dx / dl
         pref_side = 1.0 if ((bx - float(p_proj.x)) * nx0 + (bz - float(p_proj.y)) * nz0) >= 0.0 else -1.0
-        off_base = hw + max(0.8, 0.5 * sw)
+        off_base = hw + max(1.05, 0.5 * sw)
 
         for ds in (0.0, 3.0, -3.0, 6.0, -6.0, 9.0, -9.0):
             s_cur = max(0.5, min(max(0.5, seg.length - 0.5), s_proj + ds))
@@ -465,7 +475,7 @@ def main() -> None:
             cdl = max(1e-6, math.hypot(cdx, cdz))
             nx_c, nz_c = -cdz / cdl, cdx / cdl
             for side in (pref_side, -pref_side):
-                for pad_extra in (0.0, 0.45, 0.90, 1.50):
+                for pad_extra in (0.0, 0.35, 0.75, 1.25, 1.85):
                     off = off_base + pad_extra
                     sx = float(pc.x) + side * nx_c * off
                     sz = float(pc.y) + side * nz_c * off
@@ -473,12 +483,13 @@ def main() -> None:
                         continue
                     if _in_water(sx, sz):
                         continue
+                    yaw = math.atan2(-side * nx_c, -side * nz_c)
+                    sh_poly = _shelter_footprint_poly(sx, sz, yaw)
                     pt_c = Point(sx, sz)
                     if any(raw_bldg_boxes[int(bi)].distance(pt_c) < 0.65 for bi in raw_bldg_tree.query(pt_c.buffer(0.75))):
                         continue
-                    if not _clear_of_carriageway(pt_c, extra_pad=0.55):
+                    if not _clear_of_carriageway(sh_poly, extra_pad=0.15):
                         continue
-                    yaw = math.atan2(-side * nx_c, -side * nz_c)
                     return sx, sz, yaw
         return None
 
@@ -488,7 +499,7 @@ def main() -> None:
         if snapped is None:
             continue
         sx, sz, syaw = snapped
-        if not _clear_of_carriageway(Point(sx, sz), extra_pad=0.35):
+        if not _clear_of_carriageway(_shelter_footprint_poly(sx, sz, syaw), extra_pad=0.15):
             raise RuntimeError(f"PostAutoShelter at ({sx:.2f}, {sz:.2f}) overlaps carriageway!")
         add_prop(PROP_POSTAUTO_SHELTER, sx, _prop_y(sx, sz), sz, syaw, 1.0)
         shelters_emitted += 1
@@ -548,11 +559,12 @@ def main() -> None:
         fx, fy, fz = _find_open_spot(cx, cz)
         add_prop(fkind, fx, fy, fz, fyaw, scale=fscale)
 
-    # Hard invariant: 0 PROP_POSTAUTO_SHELTER overlapping any carriageway polygon
+    # Hard invariant: 0 rotated PROP_POSTAUTO_SHELTER footprints overlapping any carriageway polygon
     shelter_cw_overlaps = [
         (px, pz)
-        for kind, _tx, _tz, _vf, px, _py, pz, _yaw, _sc in props
-        if kind == PROP_POSTAUTO_SHELTER and not _clear_of_carriageway(Point(px, pz), extra_pad=0.35)
+        for kind, _tx, _tz, _vf, px, _py, pz, pyaw, _sc in props
+        if kind == PROP_POSTAUTO_SHELTER
+        and not _clear_of_carriageway(_shelter_footprint_poly(px, pz, pyaw), extra_pad=0.15)
     ]
     if shelter_cw_overlaps:
         raise RuntimeError(
