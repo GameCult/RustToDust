@@ -10,6 +10,12 @@ render_mode cull_back, depth_draw_opaque;
 uniform usampler2D u_page_atlas : filter_nearest, repeat_disable;
 uniform vec3 u_bounds_min = vec3(0.0);
 uniform vec3 u_bounds_size = vec3(1.0);
+uniform sampler2D u_tile_bounds_tex : filter_nearest, repeat_disable;
+uniform bool u_has_tile_bounds = false;
+uniform sampler2D u_bldg_bounds_tex : filter_nearest, repeat_disable;
+uniform bool u_has_bldg_bounds = false;
+uniform float u_kit_fade_start_m = 75.0;
+uniform float u_kit_fade_end_m = 105.0;
 uniform bool u_is_kit_stream = false;
 uniform bool u_is_shadow_pass = false;
 
@@ -52,6 +58,8 @@ varying flat int v_facade_style;
 varying flat int v_bldg_slot;
 varying flat int v_kit_slot;
 varying flat int v_is_civic;
+varying flat int v_is_kit;
+varying flat int v_bldg_id;
 varying float v_edge_ao;
 varying flat vec3 v_roof_ortho_lin;
 varying flat int v_has_roof_ortho;
@@ -94,10 +102,10 @@ uint fetch_local_index(uint page_slot, uint idx_base_texel, uint byte_idx, uint 
 	return min(idx, vert_count - 1u);
 }
 
-vec3 fetch_vertex_pos(uint page_slot, uint base_texel, uint local_vert, uint texels_per_vert) {
+vec3 fetch_vertex_pos(uint page_slot, uint base_texel, uint local_vert, uint texels_per_vert, vec3 b_min, vec3 b_size) {
 	int tx = int(base_texel + local_vert * texels_per_vert);
 	uvec4 raw0 = texelFetch(u_page_atlas, ivec2(tx, int(page_slot)), 0);
-	return u_bounds_min + vec3(float(raw0.x), float(raw0.y), float(raw0.z)) * (1.0 / 65535.0) * u_bounds_size;
+	return b_min + vec3(float(raw0.x), float(raw0.y), float(raw0.z)) * (1.0 / 65535.0) * b_size;
 }
 
 void vertex() {
@@ -110,12 +118,21 @@ void vertex() {
 	bool ccw_winding = (clod_flags & 4u) != 0u;
 	uint texels_per_vert = u_is_kit_stream ? 2u : 3u;
 
+	uint tile_idx = packed_w & 0xFFu;
+	vec3 b_min = u_bounds_min;
+	vec3 b_size = u_bounds_size;
+	if (u_has_tile_bounds && !u_is_kit_stream) {
+		int tb_x = int(tile_idx) * 2;
+		b_min = texelFetch(u_tile_bounds_tex, ivec2(tb_x, 0), 0).rgb;
+		b_size = texelFetch(u_tile_bounds_tex, ivec2(tb_x + 1, 0), 0).rgb;
+	}
+
 	uint vid = uint(VERTEX_ID);
 	uint tri_idx = vid / 3u;
 	uint corner = vid - tri_idx * 3u;
 
 	if (tri_idx >= tri_count) {
-		vec3 p0 = fetch_vertex_pos(page_slot, base_texel, 0u, texels_per_vert);
+		vec3 p0 = fetch_vertex_pos(page_slot, base_texel, 0u, texels_per_vert, b_min, b_size);
 		VERTEX = p0;
 		NORMAL = vec3(0.0, 1.0, 0.0);
 		UV = vec2(0.0);
@@ -131,6 +148,8 @@ void vertex() {
 		v_bldg_slot = 0;
 		v_kit_slot = 0;
 		v_is_civic = 0;
+		v_is_kit = 0;
+		v_bldg_id = 0;
 		v_edge_ao = 1.0;
 		v_roof_ortho_lin = vec3(0.0);
 		v_has_roof_ortho = 0;
@@ -147,7 +166,7 @@ void vertex() {
 		// Fast shadow-pass vertex path for CityKit: Stage A already culled collapsed/hidden bays,
 		// so directional shadow cascades only need quantized position (skip raw1, normal, UV, damage tex).
 		if (u_is_shadow_pass && u_is_kit_stream) {
-			vec3 spos = u_bounds_min + vec3(float(raw0.x), float(raw0.y), float(raw0.z)) * (1.0 / 65535.0) * u_bounds_size;
+			vec3 spos = b_min + vec3(float(raw0.x), float(raw0.y), float(raw0.z)) * (1.0 / 65535.0) * b_size;
 			VERTEX = spos;
 			NORMAL = vec3(0.0, 1.0, 0.0);
 			UV = vec2(0.0);
@@ -163,6 +182,8 @@ void vertex() {
 			v_bldg_slot = 0;
 			v_kit_slot = 0;
 			v_is_civic = 0;
+			v_is_kit = 1;
+			v_bldg_id = 0;
 			v_edge_ao = 1.0;
 			v_roof_ortho_lin = vec3(0.0);
 			v_has_roof_ortho = 0;
@@ -177,6 +198,7 @@ void vertex() {
 		int local_slot;
 		int kit_slot;
 		int is_civic;
+		int is_kit;
 		float edge_ao;
 		vec3 roof_ortho_lin = vec3(0.0);
 		int has_roof_ortho = 0;
@@ -203,27 +225,50 @@ void vertex() {
 			has_win = 0;
 			is_civic = (inst_wall_raw >> 5) & 1;
 			facade_style = (inst_wall_raw >> 6) & 3;
+			is_kit = 1;
 		} else {
 			uvec4 raw2 = texelFetch(u_page_atlas, ivec2(tx + 2, int(page_slot)), 0);
 			zone_idx = clamp(int(raw1.z & 0xFFu), 0, 63);
 			int pal_raw = int((raw1.z >> 8u) & 0xFFu);
-			pal_id = clamp(pal_raw & 31, 0, 28);
 			bldg_id_int = int(raw2.x | (raw2.y << 16u));
-			has_win = (pal_raw >> 5) & 1;
-			facade_style = (pal_raw >> 6) & 3;
 			edge_ao = float(raw1.w & 0xFFu) * (1.0 / 255.0);
 			local_slot = int((raw1.w >> 8u) & 0xFFu);
-			kit_slot = 0;
-			is_civic = 0;
 
-			uint roof555 = raw2.z;
-			has_roof_ortho = ((roof555 & 0x8000u) != 0u) ? 1 : 0;
-			vec3 roof_srgb = vec3(
-				float((roof555 >> 10u) & 31u),
-				float((roof555 >> 5u) & 31u),
-				float(roof555 & 31u)
-			) * (1.0 / 31.0);
-			roof_ortho_lin = roof_srgb * (roof_srgb * (roof_srgb * 0.305306011 + 0.682171111) + 0.012522878);
+			is_kit = int((raw2.w >> 15u) & 1u);
+			if (is_kit != 0) {
+				kit_slot = pal_raw & 31;
+				is_civic = (pal_raw >> 5) & 1;
+				facade_style = (pal_raw >> 6) & 3;
+				int wall_pal = int(raw2.w & 31u);
+				int shutter_pal = int((raw2.w >> 5u) & 31u);
+				int awning_choice = int((raw2.w >> 10u) & 7u);
+				if (kit_slot == 31) {
+					pal_id = clamp(wall_pal, 0, 28);
+				} else if (kit_slot == 30) {
+					pal_id = clamp(shutter_pal, 0, 28);
+				} else if (kit_slot == 29) {
+					pal_id = resolve_awning_palette(awning_choice);
+				} else {
+					pal_id = clamp(kit_slot, 0, 28);
+				}
+				has_win = 0;
+				has_roof_ortho = 0;
+			} else {
+				pal_id = clamp(pal_raw & 31, 0, 28);
+				has_win = (pal_raw >> 5) & 1;
+				facade_style = (pal_raw >> 6) & 3;
+				kit_slot = 0;
+				is_civic = 0;
+
+				uint roof555 = raw2.z;
+				has_roof_ortho = ((roof555 & 0x8000u) != 0u) ? 1 : 0;
+				vec3 roof_srgb = vec3(
+					float((roof555 >> 10u) & 31u),
+					float((roof555 >> 5u) & 31u),
+					float(roof555 & 31u)
+				) * (1.0 / 31.0);
+				roof_ortho_lin = roof_srgb * (roof_srgb * (roof_srgb * 0.305306011 + 0.682171111) + 0.012522878);
+			}
 		}
 
 		vec2 dmg_rg = vec2(0.0);
@@ -239,7 +284,7 @@ void vertex() {
 		bool zone_hidden = u_is_kit_stream ? ((g_byte & 64u) != 0u) : ((g_byte & 128u) != 0u);
 
 		if (zone_hidden) {
-			vec3 p0 = fetch_vertex_pos(page_slot, base_texel, 0u, texels_per_vert);
+			vec3 p0 = fetch_vertex_pos(page_slot, base_texel, 0u, texels_per_vert, b_min, b_size);
 			VERTEX = p0;
 			NORMAL = vec3(0.0, 1.0, 0.0);
 			UV = vec2(0.0);
@@ -255,11 +300,13 @@ void vertex() {
 			v_bldg_slot = 0;
 			v_kit_slot = 0;
 			v_is_civic = 0;
+			v_is_kit = 0;
+			v_bldg_id = 0;
 			v_edge_ao = 1.0;
 			v_roof_ortho_lin = vec3(0.0);
 			v_has_roof_ortho = 0;
 		} else {
-			vec3 pos = u_bounds_min + vec3(float(raw0.x), float(raw0.y), float(raw0.z)) * (1.0 / 65535.0) * u_bounds_size;
+			vec3 pos = b_min + vec3(float(raw0.x), float(raw0.y), float(raw0.z)) * (1.0 / 65535.0) * b_size;
 
 			int oct_x = int(raw0.w & 0xFFu);
 			if (oct_x >= 128) oct_x -= 256;
@@ -292,6 +339,8 @@ void vertex() {
 			v_bldg_slot = local_slot;
 			v_kit_slot = kit_slot;
 			v_is_civic = is_civic;
+			v_is_kit = is_kit;
+			v_bldg_id = bldg_id_int;
 			v_edge_ao = edge_ao;
 			v_roof_ortho_lin = roof_ortho_lin;
 			v_has_roof_ortho = has_roof_ortho;
@@ -302,6 +351,32 @@ void vertex() {
 
 void fragment() {
 	if (!u_is_shadow_pass) {
+		if (u_is_kit_stream || v_is_kit == 1) {
+			float bldg_dist = length(CAMERA_POSITION_WORLD - v_world_pos);
+			if (u_has_bldg_bounds && v_bldg_id >= 0) {
+				ivec2 bb_size = textureSize(u_bldg_bounds_tex, 0);
+				int bx = v_bldg_id & 255;
+				int by = v_bldg_id >> 8;
+				if (by < bb_size.y && bx < bb_size.x) {
+					vec4 bb = texelFetch(u_bldg_bounds_tex, ivec2(bx, by), 0);
+					if (bb.w > 0.0) {
+						bldg_dist = max(0.0, distance(CAMERA_POSITION_WORLD, bb.xyz) - bb.w);
+					}
+				}
+			}
+			float fade = clamp((bldg_dist - u_kit_fade_start_m) / max(u_kit_fade_end_m - u_kit_fade_start_m, 1e-4), 0.0, 1.0);
+			float ign = fract(52.9829189 * fract(dot(FRAGCOORD.xy, vec2(0.06711056, 0.00583715))));
+			if (u_is_kit_stream) {
+				if (bldg_dist >= u_kit_fade_end_m || (bldg_dist > u_kit_fade_start_m && ign < fade)) {
+					discard;
+				}
+			} else {
+				if (bldg_dist <= u_kit_fade_start_m || (bldg_dist < u_kit_fade_end_m && ign >= fade)) {
+					discard;
+				}
+			}
+		}
+
 		vec3 albedo;
 		float metal;
 		float rough;
@@ -341,7 +416,7 @@ void fragment() {
 			terrain_y
 		);
 
-		if (u_is_kit_stream) {
+		if (v_is_kit == 1) {
 			apply_kit_slot_surface(
 				v_world_pos,
 				wn_geo,
@@ -365,7 +440,7 @@ void fragment() {
 		vec3 final_wn = custom_normal ? surf_world_normal : wn_geo;
 		NORMAL = normalize((VIEW_MATRIX * vec4(final_wn, 0.0)).xyz);
 
-		if (u_is_kit_stream && v_pal_id == 11) {
+		if (v_is_kit == 1 && v_pal_id == 11) {
 			// Preserve crisp Fresnel sky reflection on CityKit glazing beyond Medium win_max_dist (65m),
 			// matching polish_final_v2 brickmap reflections on Place de la Planta & Palais du Gouvernement.
 			vec3 to_cam = CAMERA_POSITION_WORLD - v_world_pos;

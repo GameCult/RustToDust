@@ -132,6 +132,7 @@ public partial class WorldCityRenderer : Node3D
     internal Vector3 LastCamPos => _lastCamPos;
     internal SionKitAssets? KitAssets => _kitAssets;
     public ImageTexture? GlobalDamageTex => _globalDamageTex;
+    internal SionCityCatalog? BoundCatalog => _boundCatalog;
     public int MaterialContextVersion { get; private set; }
 
     public bool SynchronousStreaming { get; set; }
@@ -1542,8 +1543,6 @@ public partial class WorldCityRenderer : Node3D
                                 bool hasGeoWinOpenings = z < bldgZones.Length && bldgZones[z].HasWindowOpenings;
                                 bool allowProcWinZone = z < bldgZones.Length &&
                                     catalog.SupportsZoneProceduralWindows(bh.BuildingId, (byte)z, in bldgZones[z]);
-                                bool zoneKitCovered = (kitCoveredMask & (1UL << z)) != 0UL;
-
                                 EmitIntactSegmentPatchQuads(
                                     catalog,
                                     snap,
@@ -1552,7 +1551,6 @@ public partial class WorldCityRenderer : Node3D
                                     (byte)z,
                                     zoneData,
                                     segHasDecomp,
-                                    zoneKitCovered,
                                     zoneColor,
                                     baseWallPal,
                                     zoneMat,
@@ -1683,7 +1681,6 @@ public partial class WorldCityRenderer : Node3D
         byte zoneIndex,
         SionCityCatalog.FortressWallZoneData zoneData,
         ReadOnlySpan<bool> segHasDecomp,
-        bool zoneKitCovered,
         Color zoneColor,
         int baseWallPal,
         CgaMaterialClass zoneMat,
@@ -1704,13 +1701,6 @@ public partial class WorldCityRenderer : Node3D
 
         for (int si = 0; si < segments.Length; si++)
         {
-            // Since u_city_damage_tex hides the entire (buildingId, zoneIndex) in clod_cluster_rcga,
-            // emit intact non-decomposed sibling segments as well (unless the zone is covered by Brokkr kit).
-            if (!segHasDecomp[si] && zoneKitCovered)
-            {
-                continue;
-            }
-
             ref readonly var seg = ref segments[si];
             var prof = catalog.ConstructiveProfiles[zoneData.ProfileIndices[si]];
             bool hasWinOvr = topo.TryGetWinOverride(zoneIndex, (byte)si, out _);

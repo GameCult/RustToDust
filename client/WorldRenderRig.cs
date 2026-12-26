@@ -357,7 +357,7 @@ public sealed class WorldRenderRig
         if (WorldCity is not null)
         {
             string rcgaClodPath = Path.Combine(sionMap.DirectoryPath, "city_rcga.clod");
-            rcgaActive = ClusterLod.TryMountRcgaStream(rcgaClodPath, WorldCity, Atmosphere);
+            rcgaActive = ClusterLod.TryMountRcgaStream(rcgaClodPath, WorldCity, Atmosphere, sionMap.CityCatalog);
 
             string kitClodPath = Path.Combine(sionMap.DirectoryPath, "city_kit.clod");
             kitActive = ClusterLod.TryMountCityKitStream(kitClodPath, sionMap.CityCatalog, WorldCity, Atmosphere);
