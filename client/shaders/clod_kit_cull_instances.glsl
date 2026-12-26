@@ -200,13 +200,16 @@ void main() {
     uint zoneIdx = inst.meta.z & 63u;
     uint bldgId = inst.meta.y;
 
-    // Check u_city_damage_tex bit 6 (0x40 = collapsedOnly) so decomposed zones keep intact siblings visible
+    // Check u_city_damage_tex bit 6 (0x40 = collapsedOnly) so decomposed zones keep intact siblings visible,
+    // and bit 7 (0x80 = hidden/decomposed) so decomposed zones stay alive beyond 102m where CityRcga hides 0x80.
+    bool zoneDecomposed = false;
     if (u_cull.shadowAndDmg.y != 0u && zoneIdx < u_cull.shadowAndDmg.z && bldgId < u_cull.shadowAndDmg.w) {
         vec2 dmgRg = texelFetch(u_city_damage_tex, ivec2(int(zoneIdx), int(bldgId)), 0).rg;
         uint gByte = uint(round(dmgRg.g * 255.0));
         if ((gByte & 64u) != 0u) {
             return;
         }
+        zoneDecomposed = (gByte & 128u) != 0u;
     }
 
     uint archIdx = min(inst.meta.x, u_cull.stageBParams.w - 1u);
@@ -226,7 +229,8 @@ void main() {
     float nearM = max(0.01, u_cull.camPosAndNear.w);
     float dist = max(distance(camPos, worldCenter) - worldRadius, nearM);
 
-    // 1. Whole-building crossfade-end cull (matches clod_cluster_rcga.gdshader u_kit_fade_end_m)
+    // 1. Whole-building crossfade-end cull (matches clod_cluster_kit.gdshader u_kit_fade_end_m)
+    // Decomposed zones keep intact sibling bays active at all distances because CityRcga hides 0x80.
     float bldgDist = dist;
     if (u_cull.bldgBoundsParams.x != 0u && bldgId < u_cull.bldgBoundsParams.w) {
         vec4 bb = texelFetch(u_bldg_bounds_tex, ivec2(int(bldgId & 255u), int(bldgId >> 8u)), 0);
@@ -234,7 +238,7 @@ void main() {
             bldgDist = max(0.0, distance(camPos, bb.xyz) - bb.w);
         }
     }
-    if (bldgDist >= u_cull.lodParams.z) {
+    if (!zoneDecomposed && bldgDist >= u_cull.lodParams.z) {
         return;
     }
 

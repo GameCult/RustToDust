@@ -1543,6 +1543,7 @@ public partial class WorldCityRenderer : Node3D
                                 bool hasGeoWinOpenings = z < bldgZones.Length && bldgZones[z].HasWindowOpenings;
                                 bool allowProcWinZone = z < bldgZones.Length &&
                                     catalog.SupportsZoneProceduralWindows(bh.BuildingId, (byte)z, in bldgZones[z]);
+                                bool zoneKitCovered = (kitCoveredMask & (1UL << z)) != 0UL;
                                 EmitIntactSegmentPatchQuads(
                                     catalog,
                                     snap,
@@ -1551,6 +1552,7 @@ public partial class WorldCityRenderer : Node3D
                                     (byte)z,
                                     zoneData,
                                     segHasDecomp,
+                                    zoneKitCovered,
                                     zoneColor,
                                     baseWallPal,
                                     zoneMat,
@@ -1681,6 +1683,7 @@ public partial class WorldCityRenderer : Node3D
         byte zoneIndex,
         SionCityCatalog.FortressWallZoneData zoneData,
         ReadOnlySpan<bool> segHasDecomp,
+        bool zoneKitCovered,
         Color zoneColor,
         int baseWallPal,
         CgaMaterialClass zoneMat,
@@ -1702,6 +1705,7 @@ public partial class WorldCityRenderer : Node3D
         for (int si = 0; si < segments.Length; si++)
         {
             ref readonly var seg = ref segments[si];
+            bool segKitCovered = zoneKitCovered && SionTileMeshStaging.IsKitWindowedSegment(in seg);
             var prof = catalog.ConstructiveProfiles[zoneData.ProfileIndices[si]];
             bool hasWinOvr = topo.TryGetWinOverride(zoneIndex, (byte)si, out _);
             float segVisYBot = catalog.GetSegmentVisYBot(in seg);
@@ -1879,6 +1883,12 @@ public partial class WorldCityRenderer : Node3D
                             }
 
                             bool isOuter = MathF.Abs(a.Y) < 1e-4f && MathF.Abs(b.Y) < 1e-4f;
+                            if (isOuter && segKitCovered)
+                            {
+                                // CityKit owns all intact sibling outer bays of decomposed kit-covered segments
+                                // at all distances (0x80 hides CityRcga; 0x40 keeps CityKit alive) -> 0 Z-fighting.
+                                continue;
+                            }
                             bool isInner = MathF.Abs(a.Y - negThick) < 1e-4f && MathF.Abs(b.Y - negThick) < 1e-4f;
                             if (isOuter && emitProcWinOuter)
                             {

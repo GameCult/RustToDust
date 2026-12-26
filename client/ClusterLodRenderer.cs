@@ -27,6 +27,7 @@ public sealed partial class ClusterLodRenderer : Node3D
     public const string CullPhase1ShaderPath = "res://shaders/clod_cull_phase1.glsl";
     public const string CliffMaterialShaderPath = "res://shaders/clod_cluster_cliff.gdshader";
     public const string RcgaMaterialShaderPath = "res://shaders/clod_cluster_rcga.gdshader";
+    public const string KitMaterialShaderPath = "res://shaders/clod_cluster_kit.gdshader";
     public const string FoliageCullInstancesShaderPath = "res://shaders/clod_foliage_cull_instances.glsl";
     public const string FoliageCullClustersShaderPath = "res://shaders/clod_foliage_cull_clusters.glsl";
     public const string FoliageMaterialShaderPath = "res://shaders/clod_cluster_foliage.gdshader";
@@ -51,8 +52,8 @@ public sealed partial class ClusterLodRenderer : Node3D
 
     public const int CityKitNearMaxMainInstances = 131_072;
     public const int CityKitMaxNearBays = 16_384;
-    public const float CityKitFadeStartM = 75f;
-    public const float CityKitFadeEndM = 105f;
+    public const float CityKitFadeStartM = 88f;
+    public const float CityKitFadeEndM = 102f;
 
     public const int RigidSectionsMaxCapacity = RigidSectionTransformTracker.DefaultMaxCapacity;
     public const int RigidSectionsMaxMainInstances = 65_536;
@@ -496,7 +497,7 @@ public sealed partial class ClusterLodRenderer : Node3D
             RcgaMaxMainVisibleClusters,
             RcgaMaxShadowVisibleClusters,
             RcgaMaxCandidateOccludedClusters,
-            enableHiZCulling: false);
+            enableHiZCulling: true);
         _streams[(int)ClusterStreamId.Foliage] = new ClusterStream(
             ClusterStreamId.Foliage,
             FoliageMaterialShaderPath,
@@ -509,7 +510,7 @@ public sealed partial class ClusterLodRenderer : Node3D
             isInstanced: true);
         _streams[(int)ClusterStreamId.CityKit] = new ClusterStream(
             ClusterStreamId.CityKit,
-            RcgaMaterialShaderPath,
+            KitMaterialShaderPath,
             CityKitNearMaxMainInstances,
             maxShadowInstances: 0,
             maxCandidateOccluded: 64,
@@ -756,6 +757,17 @@ public sealed partial class ClusterLodRenderer : Node3D
         mat.SetShaderParameter("u_kit_fade_end_m", CityKitFadeEndM);
     }
 
+    private static bool ShouldSkipCityStreamByEnv(string streamTag)
+    {
+        string? skip = System.Environment.GetEnvironmentVariable("RTD_CLOD_SKIP");
+        if (string.IsNullOrWhiteSpace(skip))
+        {
+            return false;
+        }
+        return skip.Contains("city", StringComparison.OrdinalIgnoreCase)
+            || skip.Contains(streamTag, StringComparison.OrdinalIgnoreCase);
+    }
+
     public bool TryMountRcgaStream(
         string clodPath,
         WorldCityRenderer worldCity,
@@ -763,7 +775,7 @@ public sealed partial class ClusterLodRenderer : Node3D
         SionCityCatalog? catalog = null)
     {
         ClusterStream stream = _streams[(int)ClusterStreamId.CityRcga];
-        if (_isHeadless || _rdFailed || RenderingServer.GetRenderingDevice() is null)
+        if (_isHeadless || _rdFailed || RenderingServer.GetRenderingDevice() is null || ShouldSkipCityStreamByEnv("rcga"))
         {
             SetStreamActive(ClusterStreamId.CityRcga, false);
             return false;
@@ -801,14 +813,12 @@ public sealed partial class ClusterLodRenderer : Node3D
         if (stream.Material is not null)
         {
             worldCity.ApplyRcgaClodMaterialParams(stream.Material);
-            stream.Material.SetShaderParameter("u_is_kit_stream", false);
             stream.Material.SetShaderParameter("u_is_shadow_pass", false);
             ApplyBuildingBoundsParams(stream.Material);
         }
         if (stream.ShadowMaterial is not null)
         {
             worldCity.ApplyRcgaClodMaterialParams(stream.ShadowMaterial);
-            stream.ShadowMaterial.SetShaderParameter("u_is_kit_stream", false);
             stream.ShadowMaterial.SetShaderParameter("u_is_shadow_pass", true);
             ApplyBuildingBoundsParams(stream.ShadowMaterial);
         }
@@ -959,7 +969,7 @@ public sealed partial class ClusterLodRenderer : Node3D
         AtmosphereSystem atmosphere)
     {
         ClusterStream stream = _streams[(int)ClusterStreamId.CityKit];
-        if (_isHeadless || _rdFailed || RenderingServer.GetRenderingDevice() is null)
+        if (_isHeadless || _rdFailed || RenderingServer.GetRenderingDevice() is null || ShouldSkipCityStreamByEnv("kit"))
         {
             SetStreamActive(ClusterStreamId.CityKit, false);
             return false;
@@ -1053,15 +1063,12 @@ public sealed partial class ClusterLodRenderer : Node3D
         if (stream.Material is not null)
         {
             worldCity.ApplyRcgaClodMaterialParams(stream.Material);
-            stream.Material.SetShaderParameter("u_is_kit_stream", true);
-            stream.Material.SetShaderParameter("u_is_shadow_pass", false);
             ApplyBuildingBoundsParams(stream.Material);
         }
         if (stream.ShadowMaterial is not null)
         {
             worldCity.ApplyRcgaClodMaterialParams(stream.ShadowMaterial);
-            stream.ShadowMaterial.SetShaderParameter("u_is_kit_stream", true);
-            stream.ShadowMaterial.SetShaderParameter("u_is_shadow_pass", true);
+            ApplyBuildingBoundsParams(stream.ShadowMaterial);
         }
         worldCity.BindCityKitDestructionSync(SyncCityKitDestructionTile);
 
@@ -1798,11 +1805,9 @@ public sealed partial class ClusterLodRenderer : Node3D
         stream.Material.SetShaderParameter("u_page_atlas", _pageAtlasTex2dRd!);
         if (stream.Id == ClusterStreamId.CityRcga)
         {
-            stream.Material.SetShaderParameter("u_is_kit_stream", false);
             stream.Material.SetShaderParameter("u_is_shadow_pass", false);
             stream.ShadowMaterial = new ShaderMaterial { Shader = shader };
             stream.ShadowMaterial.SetShaderParameter("u_page_atlas", _pageAtlasTex2dRd!);
-            stream.ShadowMaterial.SetShaderParameter("u_is_kit_stream", false);
             stream.ShadowMaterial.SetShaderParameter("u_is_shadow_pass", true);
         }
         else if (stream.Id == ClusterStreamId.Foliage)
@@ -1813,14 +1818,10 @@ public sealed partial class ClusterLodRenderer : Node3D
         }
         else if (stream.Id == ClusterStreamId.CityKit)
         {
-            stream.Material.SetShaderParameter("u_is_kit_stream", true);
-            stream.Material.SetShaderParameter("u_is_shadow_pass", false);
             if (stream.MaxShadowInstances > 0)
             {
                 stream.ShadowMaterial = new ShaderMaterial { Shader = shader };
                 stream.ShadowMaterial.SetShaderParameter("u_page_atlas", _pageAtlasTex2dRd!);
-                stream.ShadowMaterial.SetShaderParameter("u_is_kit_stream", true);
-                stream.ShadowMaterial.SetShaderParameter("u_is_shadow_pass", true);
             }
         }
         else if (stream.Id == ClusterStreamId.RigidSections)
@@ -2491,7 +2492,7 @@ public sealed partial class ClusterLodRenderer : Node3D
 
         if (_hiZEffect is not null)
         {
-            if (stream.EnableHiZCulling)
+            if (stream.Id == ClusterStreamId.ValereCliffs && stream.EnableHiZCulling)
             {
                 Rid descRd = stream.ClusterDescSsboRd;
                 Rid candRd = stream.CandidateOccludedSsboRd;
@@ -3105,6 +3106,13 @@ public sealed partial class ClusterLodRenderer : Node3D
             prevCamPos = candCamPos;
         }
 
+        float mainErrPx = stream.Id == ClusterStreamId.CityRcga
+            ? p.MainErrorBudgetPx * 2.0f
+            : p.MainErrorBudgetPx;
+        float shadowErrPx = stream.Id == ClusterStreamId.CityRcga
+            ? MathF.Max(p.ShadowErrorBudgetPx * 1.5f, 6.0f)
+            : p.ShadowErrorBudgetPx;
+
         var ubo = new CullPhase1Ubo
         {
             PrevVp0 = prevVp.X,
@@ -3118,7 +3126,7 @@ public sealed partial class ClusterLodRenderer : Node3D
             Frustum4 = p.Frustum4,
             Frustum5 = p.Frustum5,
             CamPosAndNear = new Vector4(p.CamPos.X, p.CamPos.Y, p.CamPos.Z, p.NearM),
-            LodParams = new Vector4(p.PxPerMeterAtUnitDist, p.MainErrorBudgetPx, p.ShadowErrorBudgetPx, p.ShadowMaxDistM),
+            LodParams = new Vector4(p.PxPerMeterAtUnitDist, mainErrPx, shadowErrPx, p.ShadowMaxDistM),
             ClusterCount = (uint)stream.UploadedClusterCount,
             MaxMainInstances = (uint)stream.MaxMainInstances,
             MaxShadowInstances = (uint)stream.MaxShadowInstances,

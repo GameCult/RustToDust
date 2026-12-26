@@ -123,7 +123,7 @@ void fragment() {
 		? (chunk_rest_offset + assembly_inv_rot * (CAMERA_POSITION_WORLD - assembly_live_pos))
 		: CAMERA_POSITION_WORLD;
 
-	eval_sion_building_fragment(
+	eval_sion_building_fragment_core(
 		wp_eval,
 		wn_eval,
 		v_uv,
@@ -140,6 +140,9 @@ void fragment() {
 		0.0,
 		vec3(0.0),
 		0,
+		v_kit_slot,
+		v_is_civic,
+		true,
 		albedo,
 		metal,
 		rough,
@@ -149,25 +152,6 @@ void fragment() {
 		custom_normal,
 		emiss,
 		terrain_y
-	);
-
-	apply_kit_slot_surface(
-		wp_eval,
-		wn_eval,
-		cam_eval,
-		v_kit_slot,
-		v_pal_id,
-		v_facade_style,
-		v_is_civic,
-		v_edge_ao,
-		0.0,
-		albedo,
-		metal,
-		rough,
-		spec,
-		surf_ao,
-		surf_world_normal,
-		custom_normal
 	);
 
 	vec3 final_wn = custom_normal
