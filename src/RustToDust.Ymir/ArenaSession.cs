@@ -4783,14 +4783,6 @@ namespace RustToDust.Ymir
             if (!checkRoofSupport && isSion && streets is not null && centerGap <= 1.5f)
             {
                 float streetY = streets.SampleStreetMaxY(pos.X, pos.Z);
-                if (float.IsFinite(streetY))
-                {
-                    float dh = terrain.SampleDeltaHeight(pos.X, pos.Z);
-                    if (dh < 0f)
-                    {
-                        streetY += dh;
-                    }
-                }
                 if (streetY > ghCenterRaw)
                 {
                     streetLift = MathF.Min(0.45f, streetY - ghCenterRaw);

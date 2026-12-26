@@ -715,7 +715,7 @@ namespace RustToDust.Tests
                     float cx = 0.5f * (tileX0 + tileX1);
                     float cz = 0.5f * (tileZ0 + tileZ1);
                     tileSync.SyncWindow(world, terrain, cx, cz, halfTileRadius: 1);
-                    tileSync.SyncStreetWindow(world, streets, cx, cz, halfTileRadius: 1, terrain);
+                    tileSync.SyncStreetWindow(world, streets, cx, cz, halfTileRadius: 1);
                     tileSync.SyncBuildingWindow(world, city, cx, cz, halfTileRadius: 1);
                     world.Step(ArenaSession.FixedDt, 1);
 
@@ -817,7 +817,7 @@ namespace RustToDust.Tests
                     float mcx = -mapHalf + (mtx + 0.5f) * tileSize;
                     float mcz = -mapHalf + (mtz + 0.5f) * tileSize;
                     slopeTileSync.SyncWindow(slopeWorld, terrain, mcx, mcz, halfTileRadius: 1);
-                    slopeTileSync.SyncStreetWindow(slopeWorld, streets, mcx, mcz, halfTileRadius: 1, terrain);
+                    slopeTileSync.SyncStreetWindow(slopeWorld, streets, mcx, mcz, halfTileRadius: 1);
                     slopeWorld.Step(ArenaSession.FixedDt, 1);
                     lastMidTx = mtx;
                     lastMidTz = mtz;
@@ -1480,7 +1480,7 @@ namespace RustToDust.Tests
                 float scx = searchCentersX[cIdx];
                 float scz = searchCentersZ[cIdx];
                 host.Session.TileSync.SyncWindow(host.Session.World, terrain, scx, scz, halfTileRadius: 1);
-                host.Session.TileSync.SyncStreetWindow(host.Session.World, streets, scx, scz, halfTileRadius: 1, terrain);
+                host.Session.TileSync.SyncStreetWindow(host.Session.World, streets, scx, scz, halfTileRadius: 1);
                 host.Session.TileSync.SyncBuildingWindow(host.Session.World, city, scx, scz, halfTileRadius: 1);
                 host.Session.World.Step(ArenaSession.FixedDt, 1);
 

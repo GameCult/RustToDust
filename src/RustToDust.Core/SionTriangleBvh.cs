@@ -14,6 +14,8 @@ namespace RustToDust.Core
         private const int LeafMaxTris = 4;
         private const int MaxDepth = 56;
         private const int SahBins = 8;
+        private const float BarycentricSlack = 1e-5f;
+        private const float AabbSlack = 1e-5f;
 
         private readonly struct BvhNode
         {
@@ -51,11 +53,13 @@ namespace RustToDust.Core
 
         public SionTriangleBvh(Vector3[] positions, int[] indices)
         {
-            _positions = positions ?? throw new ArgumentNullException(nameof(positions));
-            _indices = indices ?? throw new ArgumentNullException(nameof(indices));
+            ArgumentNullException.ThrowIfNull(positions);
+            ArgumentNullException.ThrowIfNull(indices);
+            _positions = positions.AsSpan().ToArray();
+            _indices = indices.AsSpan().ToArray();
 
-            int triCount = indices.Length / 3;
-            if (triCount == 0 || positions.Length == 0)
+            int triCount = _indices.Length / 3;
+            if (triCount == 0 || _positions.Length == 0)
             {
                 _triOrder = Array.Empty<int>();
                 _nodes = Array.Empty<BvhNode>();
@@ -71,23 +75,27 @@ namespace RustToDust.Core
             for (int t = 0; t < triCount; t++)
             {
                 int baseIdx = t * 3;
-                int i0 = indices[baseIdx];
-                int i1 = indices[baseIdx + 1];
-                int i2 = indices[baseIdx + 2];
-                if ((uint)i0 >= (uint)positions.Length ||
-                    (uint)i1 >= (uint)positions.Length ||
-                    (uint)i2 >= (uint)positions.Length)
+                int i0 = _indices[baseIdx];
+                int i1 = _indices[baseIdx + 1];
+                int i2 = _indices[baseIdx + 2];
+                if ((uint)i0 >= (uint)_positions.Length ||
+                    (uint)i1 >= (uint)_positions.Length ||
+                    (uint)i2 >= (uint)_positions.Length)
                 {
                     continue;
                 }
-                Vector3 p0 = positions[i0];
-                Vector3 p1 = positions[i1];
-                Vector3 p2 = positions[i2];
+                Vector3 p0 = _positions[i0];
+                Vector3 p1 = _positions[i1];
+                Vector3 p2 = _positions[i2];
+                if (!IsFinite(p0) || !IsFinite(p1) || !IsFinite(p2))
+                {
+                    continue;
+                }
                 Vector3 bmin = Vector3.Min(p0, Vector3.Min(p1, p2));
                 Vector3 bmax = Vector3.Max(p0, Vector3.Max(p1, p2));
                 triMin[t] = bmin;
                 triMax[t] = bmax;
-                triCent[t] = (bmin + bmax) * 0.5f;
+                triCent[t] = bmin * 0.5f + bmax * 0.5f;
                 triOrder[validCount++] = t;
             }
 
@@ -303,6 +311,10 @@ namespace RustToDust.Core
             return d.X * d.Y + d.Y * d.Z + d.Z * d.X;
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static bool IsFinite(Vector3 v) =>
+            float.IsFinite(v.X) && float.IsFinite(v.Y) && float.IsFinite(v.Z);
+
         /// <summary>
         /// Iterative vertical raycast from +Y downward at <c>(x, z)</c>, returning the highest
         /// triangle intersection whose normalized face normal satisfies <c>normal.Y >= minNormalY</c>.
@@ -312,9 +324,31 @@ namespace RustToDust.Core
             float z,
             out float y,
             out Vector3 normal,
-            float minNormalY = -1f)
+            float minNormalY = -1f) =>
+            RaycastVerticalHighestCore(x, z, float.PositiveInfinity, out y, out normal, minNormalY);
+
+        /// <summary>
+        /// Iterative vertical raycast from <c>maxY</c> downward at <c>(x, z)</c>, returning the highest
+        /// triangle intersection with <c>hitY &lt;= maxY</c> and <c>normal.Y >= minNormalY</c> (for underpass/bridge queries).
+        /// </summary>
+        public bool RaycastVerticalHighestBelow(
+            float x,
+            float z,
+            float maxY,
+            out float y,
+            out Vector3 normal,
+            float minNormalY = 0.45f) =>
+            RaycastVerticalHighestCore(x, z, maxY, out y, out normal, minNormalY);
+
+        private bool RaycastVerticalHighestCore(
+            float x,
+            float z,
+            float maxY,
+            out float y,
+            out Vector3 normal,
+            float minNormalY)
         {
-            if (_nodes.Length == 0)
+            if (_nodes.Length == 0 || !float.IsFinite(x) || !float.IsFinite(z) || float.IsNaN(maxY))
             {
                 y = float.NegativeInfinity;
                 normal = Vector3.UnitY;
@@ -322,7 +356,9 @@ namespace RustToDust.Core
             }
 
             ref readonly BvhNode root = ref _nodes[0];
-            if (x < root.Min.X || x > root.Max.X || z < root.Min.Z || z > root.Max.Z)
+            if (x < root.Min.X - AabbSlack || x > root.Max.X + AabbSlack ||
+                z < root.Min.Z - AabbSlack || z > root.Max.Z + AabbSlack ||
+                root.Min.Y > maxY)
             {
                 y = float.NegativeInfinity;
                 normal = Vector3.UnitY;
@@ -340,7 +376,7 @@ namespace RustToDust.Core
             while (sp > 0)
             {
                 ref readonly BvhNode node = ref _nodes[stack[--sp]];
-                if (node.Max.Y <= bestY)
+                if (node.Max.Y <= bestY || node.Min.Y > maxY)
                 {
                     continue;
                 }
@@ -357,10 +393,10 @@ namespace RustToDust.Core
                         Vector3 p1 = _positions[_indices[b + 1]];
                         Vector3 p2 = _positions[_indices[b + 2]];
 
-                        if (x < MathF.Min(p0.X, MathF.Min(p1.X, p2.X)) ||
-                            x > MathF.Max(p0.X, MathF.Max(p1.X, p2.X)) ||
-                            z < MathF.Min(p0.Z, MathF.Min(p1.Z, p2.Z)) ||
-                            z > MathF.Max(p0.Z, MathF.Max(p1.Z, p2.Z)))
+                        if (x < MathF.Min(p0.X, MathF.Min(p1.X, p2.X)) - AabbSlack ||
+                            x > MathF.Max(p0.X, MathF.Max(p1.X, p2.X)) + AabbSlack ||
+                            z < MathF.Min(p0.Z, MathF.Min(p1.Z, p2.Z)) - AabbSlack ||
+                            z > MathF.Max(p0.Z, MathF.Max(p1.Z, p2.Z)) + AabbSlack)
                         {
                             continue;
                         }
@@ -389,18 +425,18 @@ namespace RustToDust.Core
                         float dx = x - p0.X;
                         float dz = z - p0.Z;
                         float u = (dx * e2.Z - dz * e2.X) * invDet;
-                        if (u < -1e-5f || u > 1f + 1e-5f)
+                        if (u < -BarycentricSlack || u > 1f + BarycentricSlack)
                         {
                             continue;
                         }
                         float v = (e1.X * dz - e1.Z * dx) * invDet;
-                        if (v < -1e-5f || u + v > 1f + 1e-5f)
+                        if (v < -BarycentricSlack || u + v > 1f + BarycentricSlack)
                         {
                             continue;
                         }
 
                         float hitY = p0.Y + u * e1.Y + v * e2.Y;
-                        if (hitY > bestY)
+                        if (hitY <= maxY && hitY > bestY)
                         {
                             bestY = hitY;
                             bestNormal = n;
@@ -415,12 +451,12 @@ namespace RustToDust.Core
                 ref readonly BvhNode left = ref _nodes[leftIdx];
                 ref readonly BvhNode right = ref _nodes[rightIdx];
 
-                bool hitLeft = x >= left.Min.X && x <= left.Max.X &&
-                               z >= left.Min.Z && z <= left.Max.Z &&
-                               left.Max.Y > bestY;
-                bool hitRight = x >= right.Min.X && x <= right.Max.X &&
-                                z >= right.Min.Z && z <= right.Max.Z &&
-                                right.Max.Y > bestY;
+                bool hitLeft = x >= left.Min.X - AabbSlack && x <= left.Max.X + AabbSlack &&
+                               z >= left.Min.Z - AabbSlack && z <= left.Max.Z + AabbSlack &&
+                               left.Max.Y > bestY && left.Min.Y <= maxY;
+                bool hitRight = x >= right.Min.X - AabbSlack && x <= right.Max.X + AabbSlack &&
+                                z >= right.Min.Z - AabbSlack && z <= right.Max.Z + AabbSlack &&
+                                right.Max.Y > bestY && right.Min.Y <= maxY;
 
                 if (hitLeft && hitRight)
                 {
@@ -596,7 +632,7 @@ namespace RustToDust.Core
             float f = 1f / a;
             Vector3 s = origin - p0;
             float u = f * Vector3.Dot(s, h);
-            if (u < -1e-5f || u > 1f + 1e-5f)
+            if (u < -BarycentricSlack || u > 1f + BarycentricSlack)
             {
                 t = 0f;
                 return false;
@@ -604,7 +640,7 @@ namespace RustToDust.Core
 
             Vector3 q = Vector3.Cross(s, e1);
             float v = f * Vector3.Dot(dir, q);
-            if (v < -1e-5f || u + v > 1f + 1e-5f)
+            if (v < -BarycentricSlack || u + v > 1f + BarycentricSlack)
             {
                 t = 0f;
                 return false;
@@ -633,9 +669,9 @@ namespace RustToDust.Core
             float tmin = 0f;
             float tmax = maxT;
 
-            if (!ClipAxis(origin.X, dir.X, bmin.X, bmax.X, ref tmin, ref tmax)) { tEnter = 0f; return false; }
-            if (!ClipAxis(origin.Y, dir.Y, bmin.Y, bmax.Y, ref tmin, ref tmax)) { tEnter = 0f; return false; }
-            if (!ClipAxis(origin.Z, dir.Z, bmin.Z, bmax.Z, ref tmin, ref tmax)) { tEnter = 0f; return false; }
+            if (!ClipAxis(origin.X, dir.X, bmin.X - AabbSlack, bmax.X + AabbSlack, ref tmin, ref tmax)) { tEnter = 0f; return false; }
+            if (!ClipAxis(origin.Y, dir.Y, bmin.Y - AabbSlack, bmax.Y + AabbSlack, ref tmin, ref tmax)) { tEnter = 0f; return false; }
+            if (!ClipAxis(origin.Z, dir.Z, bmin.Z - AabbSlack, bmax.Z + AabbSlack, ref tmin, ref tmax)) { tEnter = 0f; return false; }
 
             tEnter = tmin;
             return true;

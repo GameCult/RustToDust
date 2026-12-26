@@ -4290,7 +4290,7 @@ namespace RustToDust.Net
             }
             if (_viewState.SionMap is { Streets.PopulatedTileCount: > 0 })
             {
-                deferredDirty |= _predTileSync.SyncStreetWindow(_predWorld, _viewState.SionMap.Streets, centerX, centerZ, halfTileRadius: 1, _viewState.Terrain, rebuildDirtyResident);
+                _predTileSync.SyncStreetWindow(_predWorld, _viewState.SionMap.Streets, centerX, centerZ, halfTileRadius: 1);
             }
             if (deferredDirty)
             {

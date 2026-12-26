@@ -474,8 +474,8 @@ float sample_hero_cliff_mask(vec2 world_xz) {
 }
 
 // Normal-aligned stratified Valais limestone displacement for steep inner crags (Valere & Tourbillon).
-// Strictly gated to exposed rock (cls.r) with a 4.5m cutout safety collar so zero displaced stone
-// ever clips into castle masonry, bastion walls, ramps, or streets.
+// Gated to exposed steep rock (cls.r, slope) while excluding urban (cls.b) and water (cls.a)
+// masks so displaced stone stays off masonry, ramps, and streets.
 vec3 sample_cliff_disp_vec(vec2 world_xz, vec2 cam_xz, float has_delta, out float out_ledge_grad_y) {
 	out_ledge_grad_y = 0.0;
 	if (is_sion <= 0.5) {

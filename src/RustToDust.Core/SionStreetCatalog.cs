@@ -169,19 +169,54 @@ namespace RustToDust.Core
 
         public float SampleStreetMaxY(float worldX, float worldZ)
         {
-            if (PopulatedTileCount == 0)
+            if (PopulatedTileCount == 0 || !float.IsFinite(worldX) || !float.IsFinite(worldZ))
             {
                 return float.NegativeInfinity;
             }
             int tx = Math.Clamp((int)MathF.Floor((worldX + ArenaHalfExtent) / TileSizeMeters), 0, TileGrid - 1);
             int tz = Math.Clamp((int)MathF.Floor((worldZ + ArenaHalfExtent) / TileSizeMeters), 0, TileGrid - 1);
-            if (!HasTileCollision(tx, tz) || !TryGetTile(tx, tz, out var tile) || tile is null)
+            if (TrySampleTileMaxY(tx, tz, worldX, worldZ, out float hitY))
+            {
+                return hitY;
+            }
+
+            const float SeamEpsilon = 1e-4f;
+            float localX = (worldX + ArenaHalfExtent) - tx * TileSizeMeters;
+            float localZ = (worldZ + ArenaHalfExtent) - tz * TileSizeMeters;
+            int adjTx = localX <= SeamEpsilon && tx > 0 ? tx - 1
+                : (localX >= TileSizeMeters - SeamEpsilon && tx < TileGrid - 1 ? tx + 1 : -1);
+            int adjTz = localZ <= SeamEpsilon && tz > 0 ? tz - 1
+                : (localZ >= TileSizeMeters - SeamEpsilon && tz < TileGrid - 1 ? tz + 1 : -1);
+
+            if (adjTx < 0 && adjTz < 0)
             {
                 return float.NegativeInfinity;
             }
-            return tile.GetOrBuildColBvh().RaycastVerticalHighest(worldX, worldZ, out float hitY, out _, minNormalY: 0.45f)
-                ? hitY
-                : float.NegativeInfinity;
+
+            float bestY = float.NegativeInfinity;
+            if (adjTx >= 0 && TrySampleTileMaxY(adjTx, tz, worldX, worldZ, out float yx) && yx > bestY)
+            {
+                bestY = yx;
+            }
+            if (adjTz >= 0 && TrySampleTileMaxY(tx, adjTz, worldX, worldZ, out float yz) && yz > bestY)
+            {
+                bestY = yz;
+            }
+            if (adjTx >= 0 && adjTz >= 0 && TrySampleTileMaxY(adjTx, adjTz, worldX, worldZ, out float yxz) && yxz > bestY)
+            {
+                bestY = yxz;
+            }
+            return bestY;
+        }
+
+        private bool TrySampleTileMaxY(int tx, int tz, float worldX, float worldZ, out float hitY)
+        {
+            if (!HasTileCollision(tx, tz) || !TryGetTile(tx, tz, out var tile) || tile is null)
+            {
+                hitY = float.NegativeInfinity;
+                return false;
+            }
+            return tile.GetOrBuildColBvh().RaycastVerticalHighest(worldX, worldZ, out hitY, out _, minNormalY: 0.45f);
         }
 
         public static SionStreetCatalog LoadBinary(string path)

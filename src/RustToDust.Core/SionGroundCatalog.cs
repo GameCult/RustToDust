@@ -1,4 +1,5 @@
 using System;
+using System.Buffers;
 using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.IO;
@@ -188,7 +189,7 @@ namespace RustToDust.Core
             out Vector3 hitNormal,
             float minNormalY = 0.45f)
         {
-            if (PopulatedTileCount == 0)
+            if (PopulatedTileCount == 0 || !float.IsFinite(worldX) || !float.IsFinite(worldZ))
             {
                 hitY = float.NegativeInfinity;
                 hitNormal = Vector3.UnitY;
@@ -196,6 +197,64 @@ namespace RustToDust.Core
             }
             int tx = Math.Clamp((int)MathF.Floor((worldX + ArenaHalfExtent) / TileSizeMeters), 0, TileGrid - 1);
             int tz = Math.Clamp((int)MathF.Floor((worldZ + ArenaHalfExtent) / TileSizeMeters), 0, TileGrid - 1);
+            if (TrySampleTileHighest(tx, tz, worldX, worldZ, minNormalY, out hitY, out hitNormal))
+            {
+                return true;
+            }
+
+            const float SeamEpsilon = 1e-4f;
+            float localX = (worldX + ArenaHalfExtent) - tx * TileSizeMeters;
+            float localZ = (worldZ + ArenaHalfExtent) - tz * TileSizeMeters;
+            int adjTx = localX <= SeamEpsilon && tx > 0 ? tx - 1
+                : (localX >= TileSizeMeters - SeamEpsilon && tx < TileGrid - 1 ? tx + 1 : -1);
+            int adjTz = localZ <= SeamEpsilon && tz > 0 ? tz - 1
+                : (localZ >= TileSizeMeters - SeamEpsilon && tz < TileGrid - 1 ? tz + 1 : -1);
+
+            if (adjTx < 0 && adjTz < 0)
+            {
+                return false;
+            }
+
+            bool found = false;
+            float bestY = float.NegativeInfinity;
+            Vector3 bestNormal = Vector3.UnitY;
+
+            if (adjTx >= 0 && TrySampleTileHighest(adjTx, tz, worldX, worldZ, minNormalY, out float yx, out Vector3 nx))
+            {
+                found = true;
+                bestY = yx;
+                bestNormal = nx;
+            }
+            if (adjTz >= 0 && TrySampleTileHighest(tx, adjTz, worldX, worldZ, minNormalY, out float yz, out Vector3 nz) &&
+                (!found || yz > bestY))
+            {
+                found = true;
+                bestY = yz;
+                bestNormal = nz;
+            }
+            if (adjTx >= 0 && adjTz >= 0 &&
+                TrySampleTileHighest(adjTx, adjTz, worldX, worldZ, minNormalY, out float yxz, out Vector3 nxz) &&
+                (!found || yxz > bestY))
+            {
+                found = true;
+                bestY = yxz;
+                bestNormal = nxz;
+            }
+
+            hitY = bestY;
+            hitNormal = bestNormal;
+            return found;
+        }
+
+        private bool TrySampleTileHighest(
+            int tx,
+            int tz,
+            float worldX,
+            float worldZ,
+            float minNormalY,
+            out float hitY,
+            out Vector3 hitNormal)
+        {
             if (!HasTileCollision(tx, tz) || !TryGetTile(tx, tz, out var tile) || tile is null)
             {
                 hitY = float.NegativeInfinity;
@@ -245,6 +304,11 @@ namespace RustToDust.Core
             uint totalRvU = BinaryPrimitives.ReadUInt32LittleEndian(hdr.Slice(20, 4));
             uint totalRiU = BinaryPrimitives.ReadUInt32LittleEndian(hdr.Slice(24, 4));
             uint totalCtU = BinaryPrimitives.ReadUInt32LittleEndian(hdr.Slice(28, 4));
+            ulong reservedHdr = BinaryPrimitives.ReadUInt64LittleEndian(hdr.Slice(32, 8));
+            if (reservedHdr != 0)
+            {
+                throw new InvalidDataException($"Non-zero reserved header bytes in '{sourceName}'.");
+            }
             if (popCountU > TileCount || totalRvU > int.MaxValue || totalRiU > int.MaxValue || totalCtU > int.MaxValue)
             {
                 throw new InvalidDataException($"RSGD header counts out of range in '{sourceName}'.");
@@ -256,8 +320,10 @@ namespace RustToDust.Core
             int totalCt = (int)totalCtU;
 
             var dir = new DirEntry[TileCount];
+            var intervals = new List<(uint Offset, uint Length)>(popCount);
             int dirOff = HeaderBytes;
             int countedPop = 0;
+            ulong sumRv = 0, sumRi = 0, sumCt = 0;
             for (int i = 0; i < TileCount; i++)
             {
                 uint off = BinaryPrimitives.ReadUInt32LittleEndian(raw.AsSpan(dirOff, 4));
@@ -271,7 +337,7 @@ namespace RustToDust.Core
 
                 if (clen > 0)
                 {
-                    if (off < HeaderBytes + DirectoryBytes || (ulong)off + clen > (ulong)raw.Length)
+                    if (clen < 8 || off < HeaderBytes + DirectoryBytes || (ulong)off + clen > (ulong)raw.Length)
                     {
                         throw new InvalidDataException($"RSGD tile {i} payload [{off}+{clen}] out of bounds in '{sourceName}'.");
                     }
@@ -291,11 +357,20 @@ namespace RustToDust.Core
                     {
                         throw new InvalidDataException($"RSGD tile {i} uncompressed length {ulen} != expected {expectedUlen} in '{sourceName}'.");
                     }
+                    // RFC 1951 deflate theoretical maximum compression ratio is 1032:1 (after 6B zlib header+Adler32).
+                    if (ulen > (ulong)(clen - 6) * 1032UL)
+                    {
+                        throw new InvalidDataException($"RSGD tile {i} uncompressed length {ulen} exceeds max deflate ratio for clen {clen} in '{sourceName}'.");
+                    }
                     countedPop++;
+                    sumRv += rv;
+                    sumRi += ri;
+                    sumCt += ci / 3u;
+                    intervals.Add((off, clen));
                 }
-                else if (ulen != 0 || rv != 0 || ri != 0 || cv != 0 || ci != 0)
+                else if (off != 0 || ulen != 0 || rv != 0 || ri != 0 || cv != 0 || ci != 0)
                 {
-                    throw new InvalidDataException($"RSGD empty tile {i} has non-zero counts in '{sourceName}'.");
+                    throw new InvalidDataException($"RSGD empty tile {i} has non-zero offset or counts in '{sourceName}'.");
                 }
 
                 dir[i] = new DirEntry(off, clen, ulen, rv, ri, cv, ci);
@@ -304,6 +379,37 @@ namespace RustToDust.Core
             if (countedPop != popCount)
             {
                 throw new InvalidDataException($"RSGD populatedTileCount {popCount} != {countedPop} in '{sourceName}'.");
+            }
+            if (sumRv != totalRvU || sumRi != totalRiU || sumCt != totalCtU)
+            {
+                throw new InvalidDataException(
+                    $"RSGD header totals ({totalRvU},{totalRiU},{totalCtU}) != directory sums ({sumRv},{sumRi},{sumCt}) in '{sourceName}'.");
+            }
+
+            if (intervals.Count == 0)
+            {
+                if (raw.Length != HeaderBytes + DirectoryBytes)
+                {
+                    throw new InvalidDataException($"RSGD empty catalog has trailing bytes ({raw.Length} != {HeaderBytes + DirectoryBytes}) in '{sourceName}'.");
+                }
+            }
+            else
+            {
+                intervals.Sort(static (a, b) => a.Offset.CompareTo(b.Offset));
+                ulong prevEnd = HeaderBytes + DirectoryBytes;
+                for (int i = 0; i < intervals.Count; i++)
+                {
+                    var (off, clen) = intervals[i];
+                    if (off < prevEnd)
+                    {
+                        throw new InvalidDataException($"RSGD overlapping or out-of-range tile payload at offset {off} in '{sourceName}'.");
+                    }
+                    prevEnd = (ulong)off + clen;
+                }
+                if (prevEnd != (ulong)raw.Length)
+                {
+                    throw new InvalidDataException($"RSGD trailing bytes after tile payloads ({prevEnd} != {raw.Length}) in '{sourceName}'.");
+                }
             }
 
             string assetHash = Convert.ToHexString(SHA256.HashData(raw)).Substring(0, 16).ToLowerInvariant();
@@ -362,40 +468,74 @@ namespace RustToDust.Core
 
         private UnpackedGroundTile DecodeTile(int tx, int tz, in DirEntry entry)
         {
-            int ulen = checked((int)entry.UncompressedLen);
-            byte[] payload = new byte[ulen];
-            using (var ms = new MemoryStream(_fileBytes, (int)entry.Offset, (int)entry.CompressedLen, writable: false))
-            using (var zlib = new ZLibStream(ms, CompressionMode.Decompress))
+            int rv = checked((int)entry.RenderVertCount);
+            int ri = checked((int)entry.RenderIndexCount);
+            int cv = checked((int)entry.ColVertCount);
+            int ci = checked((int)entry.ColIndexCount);
+
+            ulong expectedLenU = (ulong)rv * RenderVertexBytes + (ulong)ri * 4UL + (ulong)cv * ColVertexBytes + (ulong)ci * 4UL;
+            if (expectedLenU != entry.UncompressedLen || entry.UncompressedLen > int.MaxValue)
             {
+                throw new InvalidDataException($"RSGD tile ({tx},{tz}) length mismatch: {entry.UncompressedLen} != {expectedLenU}.");
+            }
+            if (entry.CompressedLen < 8)
+            {
+                throw new InvalidDataException($"RSGD tile ({tx},{tz}) compressed length {entry.CompressedLen} too small.");
+            }
+
+            int ulen = (int)entry.UncompressedLen;
+            int clen = checked((int)entry.CompressedLen);
+            int fileOff = checked((int)entry.Offset);
+
+            // Stream incrementally into MemoryStream with bounded initial capacity so bogus header ulen cannot OOM.
+            int initialCap = Math.Min(ulen, Math.Max(256, (int)Math.Min(int.MaxValue / 8, (long)clen * 8)));
+            using var outMs = new MemoryStream(initialCap);
+            byte[] scratch = ArrayPool<byte>.Shared.Rent(16384);
+            try
+            {
+                using var ms = new MemoryStream(_fileBytes, fileOff, clen, writable: false);
+                using var zlib = new ZLibStream(ms, CompressionMode.Decompress);
                 int total = 0;
-                while (total < payload.Length)
+                while (total < ulen)
                 {
-                    int read = zlib.Read(payload, total, payload.Length - total);
+                    int toRead = Math.Min(scratch.Length, ulen - total);
+                    int read = zlib.Read(scratch, 0, toRead);
                     if (read <= 0)
                     {
                         throw new InvalidDataException($"Unexpected EOF decompressing RSGD tile ({tx},{tz}).");
                     }
+                    outMs.Write(scratch, 0, read);
                     total += read;
                 }
                 if (zlib.ReadByte() != -1)
                 {
                     throw new InvalidDataException($"Trailing bytes decompressing RSGD tile ({tx},{tz}).");
                 }
+                if (ms.Position != clen)
+                {
+                    throw new InvalidDataException($"RSGD tile ({tx},{tz}) compressed stream position {ms.Position} != {clen}.");
+                }
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(scratch);
             }
 
-            int rv = (int)entry.RenderVertCount;
-            int ri = (int)entry.RenderIndexCount;
-            int cv = (int)entry.ColVertCount;
-            int ci = (int)entry.ColIndexCount;
-
-            int expectedLen = checked(rv * RenderVertexBytes + ri * 4 + cv * ColVertexBytes + ci * 4);
-            if (payload.Length != expectedLen)
+            if (outMs.Length != ulen)
             {
-                throw new InvalidDataException($"RSGD tile ({tx},{tz}) length mismatch: {payload.Length} != {expectedLen}.");
+                throw new InvalidDataException($"RSGD tile ({tx},{tz}) decompressed length {outMs.Length} != {ulen}.");
+            }
+
+            ReadOnlySpan<byte> p = outMs.GetBuffer().AsSpan(0, ulen);
+            uint expectedAdler = BinaryPrimitives.ReadUInt32BigEndian(_fileBytes.AsSpan(fileOff + clen - 4, 4));
+            uint actualAdler = ComputeAdler32(p);
+            if (actualAdler != expectedAdler)
+            {
+                throw new InvalidDataException(
+                    $"RSGD tile ({tx},{tz}) Adler-32 mismatch (0x{actualAdler:x8} != 0x{expectedAdler:x8}) or truncated trailer.");
             }
 
             Vector3 origin = GetTileOrigin(tx, tz);
-            ReadOnlySpan<byte> p = payload;
             int off = 0;
 
             var positions = new Vector3[rv];
@@ -424,6 +564,10 @@ namespace RustToDust.Core
                     !float.IsFinite(u) || !float.IsFinite(v))
                 {
                     throw new InvalidDataException($"RSGD tile ({tx},{tz}) non-finite render vertex {i}.");
+                }
+                if (surf > (byte)SionGroundSurfaceClass.SetbackGravel)
+                {
+                    throw new InvalidDataException($"RSGD tile ({tx},{tz}) invalid surfaceClass {surf} at vertex {i}.");
                 }
 
                 var pos = new Vector3(origin.X + lx, origin.Y + ly, origin.Z + lz);
@@ -486,6 +630,26 @@ namespace RustToDust.Core
             }
 
             return new UnpackedGroundTile(tx, tz, bmin, bmax, positions, normals, uvs, colors, cwIndices, colPositions, colIndices);
+        }
+
+        private static uint ComputeAdler32(ReadOnlySpan<byte> data)
+        {
+            const uint ModAdler = 65521u;
+            uint s1 = 1u;
+            uint s2 = 0u;
+            int idx = 0;
+            while (idx < data.Length)
+            {
+                int chunkEnd = Math.Min(data.Length, idx + 5552);
+                while (idx < chunkEnd)
+                {
+                    s1 += data[idx++];
+                    s2 += s1;
+                }
+                s1 %= ModAdler;
+                s2 %= ModAdler;
+            }
+            return (s2 << 16) | s1;
         }
     }
 }

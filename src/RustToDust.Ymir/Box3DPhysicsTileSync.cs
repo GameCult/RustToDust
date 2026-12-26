@@ -3421,18 +3421,16 @@ namespace RustToDust.Ymir
             return EnsureStreetTileResident(world, streets, tx, tz, terrain);
         }
 
-        public bool SyncStreetWindow(
+        public void SyncStreetWindow(
             Box3DSoaWorld world,
             SionStreetCatalog? streets,
             float centerX,
             float centerZ,
-            int halfTileRadius = 1,
-            TerrainField? terrain = null,
-            bool rebuildDirtyResident = true)
+            int halfTileRadius = 1)
         {
             if (streets is null || streets.PopulatedTileCount == 0)
             {
-                return false;
+                return;
             }
 
             const int grid = SionStreetCatalog.TileGrid;
@@ -3472,10 +3470,9 @@ namespace RustToDust.Ymir
                         _streetLastUsedTick[idx] = _streetSyncTick;
                         continue;
                     }
-                    EnsureStreetTileResident(world, streets, tx, tz, terrain);
+                    EnsureStreetTileResident(world, streets, tx, tz);
                 }
             }
-            return false;
         }
 
         public static void MarkTileRegion(TerrainField terrain, Span<bool> needed, float worldX, float worldZ, int halfTileRadius)
