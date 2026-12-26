@@ -4349,15 +4349,6 @@ namespace RustToDust.Net
                 if (flushed >= remaining) hitCap = true;
             }
 
-            if (_viewState.SionMap is { Streets.PopulatedTileCount: > 0 } && totalFlushed < maxTilesPerTick)
-            {
-                ReclaimPredWorldTombstones();
-                int remaining = maxTilesPerTick - totalFlushed;
-                int flushed = _predTileSync.FlushDirtyStreetTiles(_predWorld, _viewState.SionMap.Streets, _viewState.Terrain, remaining);
-                totalFlushed += flushed;
-                if (flushed >= remaining) hitCap = true;
-            }
-
             ReclaimPredWorldTombstones();
             LastPredictionTileFlushCount = totalFlushed;
             _hasPendingDirtyPredTiles = hitCap || totalFlushed >= maxTilesPerTick;

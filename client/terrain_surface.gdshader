@@ -4,9 +4,6 @@ render_mode cull_back, depth_draw_opaque;
 uniform sampler2D base_dem_tex : filter_linear, repeat_disable;
 uniform sampler2D base_surface_tex : source_color, filter_linear_mipmap, repeat_disable;
 uniform sampler2D base_mask_tex : filter_linear_mipmap, repeat_disable;
-uniform sampler2D cutout_mask_tex : filter_nearest, repeat_disable;
-uniform float has_cutout_mask = 0.0;
-uniform float cutout_max_dist_m = 436.0;
 uniform sampler2D hero_cliff_mask_tex : filter_linear, repeat_disable;
 uniform vec4 hero_cliff_mask_bounds = vec4(0.0, -750.0, 780.0, 650.0);
 uniform float hero_cliff_active = 0.0;
@@ -536,22 +533,6 @@ vec3 sample_cliff_disp_vec(vec2 world_xz, vec2 cam_xz, float has_delta, out floa
 		return vec3(0.0);
 	}
 
-	// 5-tap 4.5m safety halo on cutout_mask_tex so masonry walls & street cutouts stay 100% clear
-	float cutout_clear = 1.0;
-	if (has_cutout_mask > 0.5) {
-		float halo_uv = 4.5 / max(1.0, map_size);
-		float c0 = textureLod(cutout_mask_tex, world_uv, 0.0).r;
-		float c1 = textureLod(cutout_mask_tex, world_uv + vec2(halo_uv, 0.0), 0.0).r;
-		float c2 = textureLod(cutout_mask_tex, world_uv - vec2(halo_uv, 0.0), 0.0).r;
-		float c3 = textureLod(cutout_mask_tex, world_uv + vec2(0.0, halo_uv), 0.0).r;
-		float c4 = textureLod(cutout_mask_tex, world_uv - vec2(0.0, halo_uv), 0.0).r;
-		float c_max = max(c0, max(max(c1, c2), max(c3, c4)));
-		cutout_clear = 1.0 - smoothstep(0.05, 0.25, c_max);
-		if (cutout_clear <= 0.005) {
-			return vec3(0.0);
-		}
-	}
-
 	if (has_delta > 0.5) {
 		float d_mask = textureLod(delta_height_tex, to_baked_uv_world(world_xz), 0.0).a;
 		mask_gate *= (1.0 - smoothstep(0.04, 0.14, d_mask));
@@ -570,8 +551,8 @@ vec3 sample_cliff_disp_vec(vec2 world_xz, vec2 cam_xz, float has_delta, out floa
 	float disp_raw = strata * 0.52 + (h_rock - 0.5) * 0.85 + (frac_n - 0.5) * 0.45;
 	float cliff_scale = (terrain_disp_scale > 0.001) ? terrain_disp_scale : 0.88;
 	float dist_fade = (1.0 - smoothstep(230.0, 340.0, cam_dist_xz)) * smoothstep(8.0, 24.0, edge_dist);
-	float amp = 1.02 * cliff_scale * mask_gate * steep_gate * cutout_clear * dist_fade;
-	out_ledge_grad_y = (cos(ph1) * 0.62 + cos(ph2) * 0.66) * mask_gate * steep_gate * cutout_clear * dist_fade;
+	float amp = 1.02 * cliff_scale * mask_gate * steep_gate * dist_fade;
+	out_ledge_grad_y = (cos(ph1) * 0.62 + cos(ph2) * 0.66) * mask_gate * steep_gate * dist_fade;
 	vec3 out_dir = normalize(vec3(n_dem.x, n_dem.y * 0.40, n_dem.z));
 	return out_dir * (disp_raw * amp);
 }
@@ -961,28 +942,6 @@ void vertex() {
 	float half_arena = map_size * 0.5;
 	vec2 leaf_center = cur_leaf_origin + vec2(0.5 * cur_leaf_size);
 	bool is_inner_sion = is_sion > 0.5 && max(abs(leaf_center.x), abs(leaf_center.y)) <= half_arena;
-	// 2-tier cutout mask (ZERO fragment discard -> skybox void cracks are architecturally impossible):
-	//   tier 160 (r > 0.45): depresses terrain -0.50 m beneath normal streets/aprons/buildings
-	//   tier 255 (r > 0.85): depresses terrain -6.50 m beneath deep sunken underpasses (5-tap 1.0 m
-	//   neighborhood inside cut_mask so no LOD vertex on a 160/255 transition can spike as a pillar).
-	if (is_inner_sion && has_cutout_mask > 0.5) {
-		vec2 v_xz = cur_leaf_origin + use_uv * cur_leaf_size;
-		float v_bdist = length(max(abs(v_xz) - vec2(half_arena), vec2(0.0)));
-		float v_cam_dist_xz = length(v_xz - cam_xz);
-		if (v_bdist <= 0.001 && v_cam_dist_xz < cutout_max_dist_m) {
-			vec2 cutout_uv = (v_xz + half_arena) / map_size;
-			float c0 = textureLod(cutout_mask_tex, cutout_uv, 0.0).r;
-			if (c0 > 0.45) {
-				float u_step = 1.0 / max(1.0, map_size);
-				float c_max = max(c0, max(
-					max(textureLod(cutout_mask_tex, cutout_uv + vec2(u_step, 0.0), 0.0).r,
-						textureLod(cutout_mask_tex, cutout_uv - vec2(u_step, 0.0), 0.0).r),
-					max(textureLod(cutout_mask_tex, cutout_uv + vec2(0.0, u_step), 0.0).r,
-						textureLod(cutout_mask_tex, cutout_uv - vec2(0.0, u_step), 0.0).r)));
-				VERTEX.y -= (c_max > 0.85) ? 6.50 : 0.50;
-			}
-		}
-	}
 	float cliff_ledge_grad_y = 0.0;
 	if (is_inner_sion && cur_leaf_size <= 192.5) {
 		vec3 cliff_disp = sample_edge_snapped_cliff_disp(cur_leaf_origin, cur_leaf_size, leaf_quads, use_uv, nq_vec, cam_xz, has_delta, cliff_ledge_grad_y);
@@ -1108,17 +1067,8 @@ void fragment() {
 	float half_arena = map_size * 0.5;
 	float border_dist = length(max(abs(wp.xz) - vec2(half_arena), vec2(0.0)));
 
-	// 2-tier urban cutout mask: terrain is depressed in vertex() (-0.50 m for tier 160, -6.50 m for tier 255)
-	// with ZERO fragment discard, darkened here so any sub-millimeter seam shows shadow instead of skybox.
 	vec3 cam_d = CAMERA_POSITION_WORLD - wp;
 	float cam_dist_xz = length(cam_d.xz);
-	float cut_depress = 0.0;
-	if (is_sion > 0.5 && has_cutout_mask > 0.5 && border_dist <= 0.001 && cam_dist_xz < cutout_max_dist_m) {
-		vec2 cutout_uv = (wp.xz + half_arena) / map_size;
-		if (textureLod(cutout_mask_tex, cutout_uv, 0.0).r > 0.45) {
-			cut_depress = 1.0;
-		}
-	}
 
 	float dist2 = dot(cam_d, cam_d);
 	float cam_dist = sqrt(dist2);
@@ -1744,40 +1694,8 @@ void fragment() {
 				pbr_ormh.g = max(pbr_ormh.g, mix(0.86, 0.95, tri_apply));
 			}
 
-			// Gate off green orthophoto/turf tint on low-elevation sloped urban road-shoulder ramps (e.g., Av. de France traffic-light mound)
-			if (has_cutout_mask > 0.5 && border_dist <= 0.0 && wp.y < 18.0 && world_normal.y < 0.93 && cam_dist < 65.0) {
-				float r_halo = 6.0 / max(1.0, map_size);
-				float rc = max(
-					max(textureLod(cutout_mask_tex, world_uv + vec2(r_halo, 0.0), 0.0).r,
-						textureLod(cutout_mask_tex, world_uv - vec2(r_halo, 0.0), 0.0).r),
-					max(textureLod(cutout_mask_tex, world_uv + vec2(0.0, r_halo), 0.0).r,
-						textureLod(cutout_mask_tex, world_uv - vec2(0.0, r_halo), 0.0).r));
-				float road_apron_w = smoothstep(0.12, 0.45, rc)
-					* (1.0 - smoothstep(11.0, 18.0, wp.y))
-					* smoothstep(0.93, 0.74, world_normal.y)
-					* (1.0 - water_w);
-				if (road_apron_w > 0.01) {
-					float curb_n = value_noise(wp.xz * 2.4 + vec2(3.1, 8.7));
-					vec3 curb_stone = vec3(0.132, 0.130, 0.126) * mix(0.86, 1.12, curb_n);
-					inner_alb = mix(inner_alb, curb_stone, road_apron_w * 0.92);
-				}
-			}
-
 			// Urban & hillside residential garden / lawn / hedge / courtyard infill (LDV-R3):
-			// Uses cutout_mask_tex (with 4.0m 5-tap safety collar) to exclude 100% of roads, sidewalks & plazas
-			// (e.g., Place de la Planta, Av. de France traffic-light apron, Rue du Grand-Pont arcade sidewalk -> ZERO bleed)
-			// while filling the bare sandy-beige residential lots in valere_tourbillon_hills_clear & valere_majorie_clear.
 			float cutout_lot_clear = 0.0;
-			if (has_cutout_mask > 0.5 && border_dist <= 0.0) {
-				float c_halo = 4.0 / max(1.0, map_size);
-				float c0 = textureLod(cutout_mask_tex, world_uv, 0.0).r;
-				float c1 = textureLod(cutout_mask_tex, world_uv + vec2(c_halo, 0.0), 0.0).r;
-				float c2 = textureLod(cutout_mask_tex, world_uv - vec2(c_halo, 0.0), 0.0).r;
-				float c3 = textureLod(cutout_mask_tex, world_uv + vec2(0.0, c_halo), 0.0).r;
-				float c4 = textureLod(cutout_mask_tex, world_uv - vec2(0.0, c_halo), 0.0).r;
-				float c_max = max(c0, max(max(c1, c2), max(c3, c4)));
-				cutout_lot_clear = 1.0 - smoothstep(0.04, 0.16, c_max);
-			}
 			// Protect ALL street-level valley sidewalks, traffic-light embankments & arcade aprons (wp.y < 38m, cam_dist < 78m)
 			// from ever receiving backyard garden infill, while keeping 100% of hillside & mid-distance residential lots lush.
 			float near_low_apron_excl = 1.0 - (1.0 - smoothstep(28.0, 42.0, wp.y)) * (1.0 - smoothstep(55.0, 82.0, cam_dist));
@@ -2572,9 +2490,6 @@ void fragment() {
 		}
 	}
 
-	if (cut_depress > 0.5) {
-		alb *= 0.25;
-	}
 	NORMAL = view_normal;
 	ALBEDO = alb;
 	float base_affect = mix(0.28, 0.68, clamp(veg_canopy_w + rock_ao_boost * 0.5, 0.0, 1.0));

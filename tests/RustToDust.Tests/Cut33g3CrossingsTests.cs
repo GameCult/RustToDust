@@ -169,23 +169,15 @@ namespace RustToDust.Tests
                 }
             }
 
-            // 2. Elevated bridge street deck clamp parity (no sky-launch above physics)
-            Assert.Equal(85.0f, TerrainField.ComputeBridgeAdjustedStreetY(rawVertexY: 85.0f, baseH: 74.0f, curH: 80.4f), precision: 4);
-            Assert.Equal(80.45f, TerrainField.ComputeBridgeAdjustedStreetY(rawVertexY: 74.05f, baseH: 74.0f, curH: 80.4f), precision: 4);
-            Assert.Equal(71.0f, TerrainField.ComputeBridgeAdjustedStreetY(rawVertexY: 74.0f, baseH: 74.0f, curH: 71.0f), precision: 4);
-
-            // 3. Static-brush tile coverage budget covers all 256 Sion playable tiles & client shaders/backdrop stay wired
+            // 2. Static-brush tile coverage budget covers all 256 Sion playable tiles & client shaders/backdrop stay wired
             Assert.True(TerrainField.RequiredSionGpuScarTiles >= 256,
                 $"RequiredSionGpuScarTiles must cover 16x16=256 Sion tiles, got {TerrainField.RequiredSionGpuScarTiles}");
 
             string repoRoot = Path.GetFullPath(Path.Combine(SionMapLoader.LocateSionDirectory(), "..", "..", ".."));
             string terrainRendererSrc = File.ReadAllText(Path.Combine(repoRoot, "client", "TerrainRenderer.cs"));
-            string streetShaderSrc = File.ReadAllText(Path.Combine(repoRoot, "client", "urban_street.gdshader"));
             string mainSrc = File.ReadAllText(Path.Combine(repoRoot, "client", "Main.cs"));
             Assert.Contains("TerrainField.PackGpuBrushKind", terrainRendererSrc, StringComparison.Ordinal);
             Assert.Contains("TerrainField.RequiredSionGpuScarTiles", terrainRendererSrc, StringComparison.Ordinal);
-            Assert.Contains("sample_base_dem", streetShaderSrc, StringComparison.Ordinal);
-            Assert.Contains("clamp(wp.y - base_h, 0.0, 0.25)", streetShaderSrc, StringComparison.Ordinal);
             Assert.Contains("Crossings.Brushes", mainSrc, StringComparison.Ordinal);
         }
 

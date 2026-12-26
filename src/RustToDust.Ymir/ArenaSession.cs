@@ -416,10 +416,6 @@ namespace RustToDust.Ymir
             {
                 _tileSync.FlushDirtyFloodlightTiles(_world, State.SionFloodlights, maxTilesPerTick: 256);
             }
-            if (State.SionMap is { Streets.PopulatedTileCount: > 0 })
-            {
-                _tileSync.FlushDirtyStreetTiles(_world, State.SionMap.Streets, State.Terrain, maxTilesPerTick: 256);
-            }
             if (State.StadiumFootball.Enabled)
             {
                 ResetStadiumFootballBodyToCenter(clearGoalFlag: true, emitEvent: true);
@@ -2201,14 +2197,6 @@ namespace RustToDust.Ymir
                 Span<bool> streetNeeded = stackalloc bool[Box3DPhysicsTileSync.MaxTiles];
                 MarkStreetOccupancyTiles(State, streetNeeded);
                 _tileSync.SyncNeededStreetTiles(_world, State.SionMap.Streets, streetNeeded, immediate, maxNewPrefetchPerTick: 1, State.Terrain, maxImmediatePerTick: 2, focus, asyncPrefetchFallback: _enableBackgroundCollisionWarm);
-                _tileSync.StepDirtyStreetTiles(
-                    _world,
-                    State.SionMap.Streets,
-                    State.Terrain,
-                    _simStepTick,
-                    focus,
-                    maxSwapsPerTick: 1,
-                    asyncWorkerEnabled: _enableBackgroundCollisionWarm);
             }
             if (_world.FreeBodySlots < 128)
             {

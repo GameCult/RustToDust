@@ -1,20 +1,12 @@
 shader_type spatial;
 render_mode cull_back, depth_draw_opaque;
 
-uniform sampler2D delta_height_tex : filter_linear, repeat_disable;
-uniform sampler2D delta_albedo_tex : source_color, filter_linear, repeat_disable;
 uniform sampler2D base_dem_tex : filter_linear, repeat_disable;
 uniform float dem_min_y = 0.0;
 uniform float dem_scale_span = 0.0;
 uniform float dem_grid_res = 1.0;
 uniform float map_size = 3072.0;
 uniform float has_base_dem = 0.0;
-uniform float tile_origin_x = 0.0;
-uniform float tile_origin_z = 0.0;
-uniform float tile_size = 192.0;
-uniform float inner_span = 384.0;
-uniform float tex_size = 388.0;
-uniform float gutter_center = 2.5;
 
 // 8-layer compressed TerrainPbrLibrary Texture2DArrays (shared with TerrainRenderer, 0 extra disk bytes)
 // 0=00_valais_cliff, 1=01_alpine_turf, 2=02_scree_rubble, 3=03_urban_paver,
@@ -33,7 +25,6 @@ global uniform vec4 rtd_weather_surface;
 varying vec3 v_world_pos;
 varying vec3 v_world_normal;
 varying vec2 v_uv;
-varying vec2 v_uv_baked;
 varying flat int v_surf;
 varying flat int v_feat;
 varying float v_ao;
@@ -54,11 +45,6 @@ float vnoise2(vec2 p) {
 	float c = hash21(i + vec2(0.0, 1.0));
 	float d = hash21(i + vec2(1.0, 1.0));
 	return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
-}
-
-vec2 to_baked_uv(vec2 world_xz) {
-	vec2 tile_uv = clamp((world_xz - vec2(tile_origin_x, tile_origin_z)) / tile_size, vec2(0.0), vec2(1.0));
-	return (tile_uv * inner_span + gutter_center) / tex_size;
 }
 
 void eval_old_town_courses(
@@ -188,20 +174,6 @@ void vertex() {
 	v_uv = UV;
 
 	vec3 wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
-	v_uv_baked = to_baked_uv(wp.xz);
-
-	if (v_surf != 7) {
-		// Gate displacement strictly to combat craters (scorch > 0.015) so intact roadbeds
-		// stay razor-flat with zero DEM noise bleed-through or crossing-ramp lift.
-		vec4 dh_sample = textureLod(delta_height_tex, v_uv_baked, 0.0);
-		float delta_h = dh_sample.r;
-		float crater_gate = smoothstep(0.015, 0.06, dh_sample.b);
-		if (crater_gate > 0.001 && abs(delta_h) > 0.005) {
-			float disp = delta_h * crater_gate;
-			VERTEX.y += disp;
-			wp.y += disp;
-		}
-	}
 	v_world_pos = wp;
 	v_world_normal = normalize((MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz);
 }
@@ -666,28 +638,6 @@ void fragment() {
 				rough = mix(rough, 0.72, paint_cov);
 				world_normal = normalize(mix(world_normal, wn, paint_cov * 0.35));
 			}
-		}
-
-		// Live crater scorch & blast fracture from TerrainRenderer delta textures + 02_scree_rubble detail
-		vec4 mat = texture(delta_height_tex, v_uv_baked);
-		float scorch = clamp(mat.b, 0.0, 1.0);
-		float crater_frag_gate = smoothstep(0.015, 0.06, scorch);
-		if ((mat.r < -0.05 && crater_frag_gate > 0.01) || scorch > 0.05) {
-			vec3 delta_alb = texture(delta_albedo_tex, v_uv_baked).rgb;
-			vec3 rubble_alb;
-			vec2 rubble_n_rg;
-			vec4 rubble_ormh;
-			sample_street_pbr(2, wp.xz, dpx_xz, dpy_xz, 0.85, rubble_alb, rubble_n_rg, rubble_ormh);
-
-			float pit_mask = clamp(-mat.r * 1.8, 0.0, 1.0) * crater_frag_gate;
-			vec3 scarred_alb = anchor_pbr_albedo(delta_alb * 0.85, rubble_alb, 2, 0.25);
-			alb = mix(alb, scarred_alb, pit_mask * 0.86);
-			alb *= (1.0 - 0.45 * scorch);
-			rough = mix(rough, max(0.88, rubble_ormh.g), max(pit_mask, scorch));
-			metal *= (1.0 - max(pit_mask, scorch));
-			pbr_ao = mix(pbr_ao, rubble_ormh.r, pit_mask);
-			vec3 rubble_wn = apply_xz_tangent_normal(wn, rubble_n_rg, 0.90 * normal_fade);
-			world_normal = normalize(mix(world_normal, rubble_wn, pit_mask * 0.85));
 		}
 
 		// Rain wetness, crevice puddles, and Alpine snow via rtd_weather_surface

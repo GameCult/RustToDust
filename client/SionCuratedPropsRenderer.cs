@@ -1053,14 +1053,6 @@ public sealed partial class SionCuratedPropsRenderer : Node3D
         {
             return true;
         }
-
-        float cellY = tile.SampleHorizontalDeckY(x, z);
-        if (float.IsFinite(cellY))
-        {
-            deckY = cellY;
-            deckNormal = Godot.Vector3.Up;
-            return true;
-        }
         return false;
     }
 

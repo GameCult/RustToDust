@@ -9,13 +9,11 @@ namespace RustToDust.Client;
 /// <summary>
 /// Streams 16x16 curbed Swiss street, plaza, SBB rail, and Stade pitch marking tiles
 /// from <c>streets_sion.rstr</c> (&lt;= 900m render distance, 1 MeshInstance3D per visible tile,
-/// <c>cull_back</c>), binding <see cref="TerrainRenderer"/>'s per-tile delta textures so
-/// combat craters deform and scorch urban pavement cleanly.
+/// <c>cull_back</c>).
 /// </summary>
 public partial class StreetRenderer : Node3D
 {
     public const float RenderDistanceM = 460f;
-    public const float CutoutSafeInnerRadiusM = RenderDistanceM - 24f;
     public const float PreloadDistanceM = RenderDistanceM + 120f;
     public const int MaxUploadsPerFrame = 2;
     public const double MaxUploadBudgetMs = 1.5;
@@ -30,11 +28,8 @@ public partial class StreetRenderer : Node3D
         public MeshInstance3D Instance = null!;
         public ShaderMaterial Material = null!;
         public ArrayMesh? Mesh;
-        public Texture2D? BoundDeltaHeight;
-        public Texture2D? BoundDeltaAlbedo;
         public Texture? BoundBaseDem;
         public bool HasBaseDem;
-        public bool UniformsInitialized;
     }
 
     private readonly List<StreetTileEntry> _tiles = new(240);
@@ -189,8 +184,7 @@ public partial class StreetRenderer : Node3D
             }
 
             // Never rear-cone cull street tiles inside RenderDistanceM: 192m tiles have a 136m half-diagonal
-            // that can enter wide-FOV/steep-pitch screen edges while terrain_surface.gdshader discards beneath
-            // CutoutSafeInnerRadiusM. Godot's GPU frustum culler handles per-tile visibility accurately.
+            // that can enter wide-FOV/steep-pitch screen edges. Godot's GPU frustum culler handles per-tile visibility accurately.
             bool culled = d2 > cullSq;
             if (culled)
             {
@@ -231,32 +225,6 @@ public partial class StreetRenderer : Node3D
                 continue;
             }
 
-            terrainRenderer.TryGetTileDeltaTextures(
-                t.Tx, t.Tz,
-                out Texture2D dhTex, out Texture2D daTex,
-                out float ox, out float oz, out float tileSize);
-
-            if (!t.UniformsInitialized)
-            {
-                t.Material.SetShaderParameter("tile_origin_x", ox);
-                t.Material.SetShaderParameter("tile_origin_z", oz);
-                t.Material.SetShaderParameter("tile_size", tileSize);
-                t.Material.SetShaderParameter("inner_span", TerrainRenderer.InnerTexelSpan);
-                t.Material.SetShaderParameter("tex_size", (float)TerrainRenderer.DeltaTexSize);
-                t.Material.SetShaderParameter("gutter_center", TerrainRenderer.GutterCenterOffset);
-                t.UniformsInitialized = true;
-            }
-
-            if (!ReferenceEquals(t.BoundDeltaHeight, dhTex))
-            {
-                t.Material.SetShaderParameter("delta_height_tex", dhTex);
-                t.BoundDeltaHeight = dhTex;
-            }
-            if (!ReferenceEquals(t.BoundDeltaAlbedo, daTex))
-            {
-                t.Material.SetShaderParameter("delta_albedo_tex", daTex);
-                t.BoundDeltaAlbedo = daTex;
-            }
             Texture? demTex = terrainRenderer.SionDemTex;
             bool hasBaseDem = demTex is not null && terrainRenderer.SionDemGridRes > 1.5f && terrainRenderer.SionDemScaleSpan > 0f;
             Texture effectiveDem = demTex ?? terrainRenderer.ZeroDemTex;

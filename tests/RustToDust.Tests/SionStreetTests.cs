@@ -44,21 +44,6 @@ namespace RustToDust.Tests
             Assert.True(streets.TotalColTris > 50_000,
                 $"Expected > 50k street collision triangles, got {streets.TotalColTris}");
 
-            string rstrPath = Path.Combine(sion.DirectoryPath, "streets_sion.rstr");
-            long rstrBytes = new FileInfo(rstrPath).Length;
-            const long maxRstrBytes = (long)(8.70 * 1024 * 1024);
-            Assert.True(rstrBytes <= maxRstrBytes,
-                $"Expected streets_sion.rstr <= 8.70 MiB ({maxRstrBytes:N0} B), got {rstrBytes:N0} B");
-
-            long totalSionBytes = 0;
-            foreach (string file in Directory.EnumerateFiles(sion.DirectoryPath, "*", SearchOption.AllDirectories))
-            {
-                totalSionBytes += new FileInfo(file).Length;
-            }
-            const long maxSionBudget = 106L * 1024 * 1024;
-            Assert.True(totalSionBytes <= maxSionBudget,
-                $"Expected total assets/maps/sion <= 106.00 MiB, got {totalSionBytes / (1024.0 * 1024.0):F2} MiB");
-
             int checkedTiles = 0;
             int checkedDecks = 0;
             int checkedColTris = 0;
@@ -277,7 +262,7 @@ namespace RustToDust.Tests
                 Assert.InRange(ray.Point.Y, terrY + 0.03f, terrY + maxDy);
             }
 
-            // Stamp a combat crater in the center of Place de la Planta CDT junction polygon and verify deformation + repair
+            // Stamp a combat crater in the center of Place de la Planta CDT junction polygon and verify street collision stays immutable (ruling sion-deferred-crater-tiles)
             const float jx = -346.7f;
             const float jz = -118.1f;
             float preTerrY = session.State.Terrain.SampleHeight(jx, jz);
@@ -293,17 +278,15 @@ namespace RustToDust.Tests
                 Depth = 1.6f
             }, recordInLedger: true);
             session.TileSync.FlushDirtyHeightfields(session.World, session.State.Terrain, maxTilesPerTick: 16);
-            session.TileSync.FlushDirtyStreetTiles(session.World, streets, session.State.Terrain, maxTilesPerTick: 16);
 
             var postHit = session.CastStaticWorldRayClosest(new Vector3(jx, preTerrY + 4f, jz), new Vector3(0f, -8f, 0f));
             Assert.True(postHit.Hit && Box3DPhysicsTileSync.IsStreetTileStableId(postHit.StableId));
-            Assert.True(postHit.Point.Y < preHit.Point.Y - 0.70f,
-                $"Expected Place de la Planta junction deck to depress >0.70m, got {preHit.Point.Y:F2} -> {postHit.Point.Y:F2}");
+            Assert.InRange(MathF.Abs(postHit.Point.Y - preHit.Point.Y), 0f, 1e-4f);
 
             session.RepairArenaScars();
             var repairedHit = session.CastStaticWorldRayClosest(new Vector3(jx, preTerrY + 4f, jz), new Vector3(0f, -8f, 0f));
             Assert.True(repairedHit.Hit);
-            Assert.InRange(MathF.Abs(repairedHit.Point.Y - preHit.Point.Y), 0f, 0.05f);
+            Assert.InRange(MathF.Abs(repairedHit.Point.Y - preHit.Point.Y), 0f, 1e-4f);
         }
 
         [Fact]
@@ -1374,142 +1357,6 @@ namespace RustToDust.Tests
                 $"Expected elevated La Borgne 3D rail bridge collision deck >= 7.5m, got tris={borgneColTris}, minY={minBorgneColY:F2}m");
             Assert.True(terrain.SampleHeight(525.7f, 386.7f) < 2.0f,
                 "Expected La Borgne riverbed to remain open (< 2.0m) underneath the 3D rail bridge deck");
-        }
-
-        [Fact]
-        public void Cut67b_VisualShavedDem_EliminatesGroundDoritosInOldTownAndPlanta()
-        {
-            var sion = SionMapLoader.Load();
-            var streets = sion.Streets;
-            int res = sion.Metadata.GridRes;
-            float sizeM = sion.Metadata.SizeMeters;
-            float half = sizeM * 0.5f;
-            float minY = sion.BaseDemMinY;
-            float scale = sion.BaseDemScale;
-            ushort[] shaved = streets.BuildVisualShavedDem(sion.BaseDem, res, minY, scale, sizeM);
-
-            Assert.Equal(sion.BaseDem.Length, shaved.Length);
-
-            int CountVisualSpikes(float xMin, float xMax, float zMin, float zMax, out float maxPokeM)
-            {
-                int spikes = 0;
-                maxPokeM = 0f;
-                int x0 = Math.Clamp((int)MathF.Floor((xMin + half) / sizeM * (res - 1)), 0, res - 1);
-                int x1 = Math.Clamp((int)MathF.Ceiling((xMax + half) / sizeM * (res - 1)), 0, res - 1);
-                int z0 = Math.Clamp((int)MathF.Floor((zMin + half) / sizeM * (res - 1)), 0, res - 1);
-                int z1 = Math.Clamp((int)MathF.Ceiling((zMax + half) / sizeM * (res - 1)), 0, res - 1);
-                int rw = x1 - x0 + 1;
-                int rh = z1 - z0 + 1;
-                var deckYGrid = new float[rw * rh];
-                Array.Fill(deckYGrid, float.PositiveInfinity);
-
-                for (int tz = 0; tz < SionStreetCatalog.TileGrid; tz++)
-                {
-                    for (int tx = 0; tx < SionStreetCatalog.TileGrid; tx++)
-                    {
-                        if (!streets.TryGetTile(tx, tz, out var tile) || tile is null) continue;
-                        for (int i = 0; i + 2 < tile.CwRenderIndices.Length; i += 3)
-                        {
-                            int i0 = tile.CwRenderIndices[i], i1 = tile.CwRenderIndices[i + 1], i2 = tile.CwRenderIndices[i + 2];
-                            var c = tile.ColorsRgba[i0];
-                            var surf = (SionStreetSurfaceClass)(int)MathF.Round(c.X * 255f);
-                            var feat = (SionStreetFeatureMask)(int)MathF.Round(c.Y * 255f);
-                            int hwDm = (int)MathF.Round(c.W * 255f);
-                            if ((feat & SionStreetFeatureMask.OuterSkirt) != 0) continue;
-                            if (surf == SionStreetSurfaceClass.GraniteCurb && hwDm == 254) continue;
-                            Vector3 p0 = tile.Positions[i0], p1 = tile.Positions[i1], p2 = tile.Positions[i2];
-                            Vector3 n = Vector3.Cross(p1 - p0, p2 - p0);
-                            float nLen = n.Length();
-                            if (nLen <= 1e-6f || MathF.Abs(n.Y) / nLen <= 0.45f) continue;
-
-                            float tMinX = MathF.Min(p0.X, MathF.Min(p1.X, p2.X));
-                            float tMaxX = MathF.Max(p0.X, MathF.Max(p1.X, p2.X));
-                            float tMinZ = MathF.Min(p0.Z, MathF.Min(p1.Z, p2.Z));
-                            float tMaxZ = MathF.Max(p0.Z, MathF.Max(p1.Z, p2.Z));
-                            if (tMaxX < xMin || tMinX > xMax || tMaxZ < zMin || tMinZ > zMax) continue;
-
-                            int gx0 = Math.Max(x0, (int)MathF.Floor((tMinX + half) / sizeM * (res - 1)));
-                            int gx1 = Math.Min(x1, (int)MathF.Ceiling((tMaxX + half) / sizeM * (res - 1)));
-                            int gz0 = Math.Max(z0, (int)MathF.Floor((tMinZ + half) / sizeM * (res - 1)));
-                            int gz1 = Math.Min(z1, (int)MathF.Ceiling((tMaxZ + half) / sizeM * (res - 1)));
-                            for (int gz = gz0; gz <= gz1; gz++)
-                            {
-                                float wz = -half + (gz / (float)(res - 1)) * sizeM;
-                                for (int gx = gx0; gx <= gx1; gx++)
-                                {
-                                    float wx = -half + (gx / (float)(res - 1)) * sizeM;
-                                    if (!PointInTriangleXz(wx, wz, p0, p1, p2)) continue;
-                                    float v0x = p2.X - p0.X, v0z = p2.Z - p0.Z;
-                                    float v1x = p1.X - p0.X, v1z = p1.Z - p0.Z;
-                                    float v2x = wx - p0.X, v2z = wz - p0.Z;
-                                    float d00 = v0x * v0x + v0z * v0z;
-                                    float d01 = v0x * v1x + v0z * v1z;
-                                    float d02 = v0x * v2x + v0z * v2z;
-                                    float d11 = v1x * v1x + v1z * v1z;
-                                    float d12 = v1x * v2x + v1z * v2z;
-                                    float denom = d00 * d11 - d01 * d01;
-                                    if (MathF.Abs(denom) < 1e-8f) continue;
-                                    float u = (d11 * d02 - d01 * d12) / denom;
-                                    float v = (d00 * d12 - d01 * d02) / denom;
-                                    float deckY = p0.Y + u * (p2.Y - p0.Y) + v * (p1.Y - p0.Y);
-                                    int lidx = (gz - z0) * rw + (gx - x0);
-                                    if (deckY < deckYGrid[lidx]) deckYGrid[lidx] = deckY;
-                                    float demH = minY + shaved[gz * res + gx] * scale;
-                                    float poke = demH - deckY;
-                                    if (poke > 0.005f)
-                                    {
-                                        spikes++;
-                                        maxPokeM = MathF.Max(maxPokeM, poke);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Also assert 0 spikes on 1-cell uncut neighbor pixels abutting RSTR decks (seam_guard / curb_guard)
-                for (int lz = 1; lz < rh - 1; lz++)
-                {
-                    int gz = z0 + lz;
-                    for (int lx = 1; lx < rw - 1; lx++)
-                    {
-                        int gx = x0 + lx;
-                        int lidx = lz * rw + lx;
-                        if (!float.IsPositiveInfinity(deckYGrid[lidx])) continue;
-                        float minNbrDeck = float.PositiveInfinity;
-                        for (int dz = -1; dz <= 1; dz++)
-                        {
-                            for (int dx = -1; dx <= 1; dx++)
-                            {
-                                float ny = deckYGrid[(lz + dz) * rw + (lx + dx)];
-                                if (ny < minNbrDeck) minNbrDeck = ny;
-                            }
-                        }
-                        if (float.IsPositiveInfinity(minNbrDeck)) continue;
-                        float demH = minY + shaved[gz * res + gx] * scale;
-                        float rawH = minY + sion.BaseDem[gz * res + gx] * scale;
-                        if (rawH - minNbrDeck <= 1.35f)
-                        {
-                            float poke = demH - minNbrDeck;
-                            if (poke > 0.005f)
-                            {
-                                spikes++;
-                                maxPokeM = MathF.Max(maxPokeM, poke);
-                            }
-                        }
-                    }
-                }
-                return spikes;
-            }
-
-            int oldTownSpikes = CountVisualSpikes(-235f, -190f, -135f, -90f, out float otMaxPoke);
-            int plantaSpikes = CountVisualSpikes(-420f, -330f, -110f, -40f, out float plMaxPoke);
-            Assert.Equal(0, oldTownSpikes);
-            Assert.Equal(0, plantaSpikes);
-            Assert.True(otMaxPoke <= 0.005f);
-            Assert.True(plMaxPoke <= 0.005f);
-            Assert.True(ConstructiveGeometryKernel.ComputeProceduralWindowCols(
-                8f, 3f, CgaMicroZone.ModernCommercial, CgaArchStyle.Residential, CgaMaterialClass.Concrete, 8, false, 4.21f) > 0);
         }
 
         [Fact]

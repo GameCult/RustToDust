@@ -20,11 +20,6 @@ namespace RustToDust.Ymir
             float MaxY,
             Box3DCompiledHeightField Compiled);
 
-        private sealed record CompiledStreetEntry(
-            int TerrainVersion,
-            bool HasTerrainAdjustment,
-            Box3DCompiledMesh Compiled);
-
         private enum WarmTileKind : byte
         {
             Heightfield = 0,
@@ -73,11 +68,10 @@ namespace RustToDust.Ymir
         private readonly object _warmCacheLock = new();
         private readonly ConcurrentDictionary<int, CompiledHeightfieldEntry> _precompiledHeightfields = new();
         private readonly ConcurrentDictionary<int, Box3DCompiledMesh> _precompiledBuildings = new();
-        private readonly ConcurrentDictionary<int, CompiledStreetEntry> _precompiledStreets = new();
+        private readonly ConcurrentDictionary<int, Box3DCompiledMesh> _precompiledStreets = new();
         private TerrainField? _precompiledTerrain;
         private SionCityCatalog? _precompiledBuildingCatalog;
         private SionStreetCatalog? _precompiledStreetCatalog;
-        private SionStreetCatalog? _activeStreetCatalog;
         private CancellationTokenSource? _warmCts;
         private ManualResetEventSlim? _warmStopSignal;
         private Task? _warmTask;
@@ -112,13 +106,10 @@ namespace RustToDust.Ymir
         private readonly Box3DSoaBodyHandle[] _streetHandles = new Box3DSoaBodyHandle[MaxTiles];
         private readonly bool[] _streetResidentFlags = new bool[MaxTiles];
         private readonly bool[] _streetTileActivated = new bool[MaxTiles];
-        private readonly int[] _syncedStreetStructuralVersions = new int[MaxTiles];
         private readonly int[] _streetLastUsedTick = new int[MaxTiles];
         private int _streetSyncTick;
         private readonly List<Vector3> _scratchStreetVerts = new(2048);
         private readonly List<int> _scratchStreetIndices = new(4096);
-        private readonly List<int> _scratchStreetSubdivIndices = new(4096);
-        private readonly List<(float MinX, float MaxX, float MinZ, float MaxZ)> _scratchStreetScarBounds = new(16);
 
         private readonly Box3DSoaBodyHandle[] _floodlightHandles = new Box3DSoaBodyHandle[MaxTiles];
         private readonly bool[] _floodlightResidentFlags = new bool[MaxTiles];
@@ -131,7 +122,6 @@ namespace RustToDust.Ymir
         private readonly PendingDirtyBuildingEntry?[] _pendingDirtyBuildings = new PendingDirtyBuildingEntry?[MaxTiles];
         private readonly PendingDirtyBuildingEntry?[] _pendingDirtyTrees = new PendingDirtyBuildingEntry?[MaxTiles];
         private readonly PendingDirtyBuildingEntry?[] _pendingDirtyFloodlights = new PendingDirtyBuildingEntry?[MaxTiles];
-        private readonly PendingDirtyBuildingEntry?[] _pendingDirtyStreets = new PendingDirtyBuildingEntry?[MaxTiles];
         private readonly PendingDirtyHeightfieldEntry?[] _pendingDirtyHeightfields = new PendingDirtyHeightfieldEntry?[MaxTiles];
         private int _lastHeightfieldScheduleTick = int.MinValue;
         private int _remainingColdRayBuildingTilesThisStep = int.MaxValue;
@@ -199,7 +189,6 @@ namespace RustToDust.Ymir
                 if (_pendingDirtyBuildings[i] is not null) count++;
                 if (_pendingDirtyTrees[i] is not null) count++;
                 if (_pendingDirtyFloodlights[i] is not null) count++;
-                if (_pendingDirtyStreets[i] is not null) count++;
                 if (_pendingDirtyHeightfields[i] is not null) count++;
             }
             return count;
@@ -236,10 +225,6 @@ namespace RustToDust.Ymir
                     {
                         return false;
                     }
-                    if (streets is not null && _streetTileActivated[i] && _syncedStreetStructuralVersions[i] != stVer)
-                    {
-                        return false;
-                    }
                 }
             }
             return true;
@@ -250,7 +235,6 @@ namespace RustToDust.Ymir
             ClearAllPendingDirtyBuildings();
             ClearAllPendingDirtyTrees();
             ClearAllPendingDirtyFloodlights();
-            ClearAllPendingDirtyStreets();
             ClearAllPendingDirtyHeightfields();
         }
 
@@ -397,7 +381,6 @@ namespace RustToDust.Ymir
                     if (!ReferenceEquals(_precompiledTerrain, terrain))
                     {
                         DisposeAndClearHeightfieldsLocked();
-                        DisposeAndClearStreetsLocked();
                         Volatile.Write(ref _precompiledTerrain, terrain);
                     }
                     if (!ReferenceEquals(_precompiledBuildingCatalog, city))
@@ -407,9 +390,8 @@ namespace RustToDust.Ymir
                     }
                     if (!ReferenceEquals(_precompiledStreetCatalog, streets))
                     {
-                        DisposeAndClearStreetsLocked();
+                        DisposeAndClearMeshesLocked(_precompiledStreets);
                         Volatile.Write(ref _precompiledStreetCatalog, streets);
-                        Volatile.Write(ref _activeStreetCatalog, streets);
                     }
                 }
 
@@ -566,12 +548,6 @@ namespace RustToDust.Ymir
                                     {
                                         float originX = -terrain.MapHalfExtent + item.Tx * terrain.MapTileSize;
                                         float originZ = -terrain.MapHalfExtent + item.Tz * terrain.MapTileSize;
-                                        if (streets is not null && streets.PopulatedTileCount > 0)
-                                        {
-                                            streets.ApplyUrbanDeckPhysicsSink(
-                                                item.Tx, item.Tz, localHeights.AsSpan(0, sampleCount),
-                                                side, originX, originZ, terrain.HeightmapCellSize, ref minY, ref maxY);
-                                        }
                                         var compiledHf = Box3DSoaWorld.CompileHeightField(
                                             localHeights.AsSpan(0, sampleCount),
                                             side,
@@ -637,48 +613,22 @@ namespace RustToDust.Ymir
                                         !ct.IsCancellationRequested &&
                                         Volatile.Read(ref _disposed) == 0)
                                     {
-                                        int terrainVer = 1;
-                                        bool hasTerrainAdj = false;
-                                        bool versionStillValid = true;
-                                        if (terrain is not null)
+                                        var compiledMesh = Box3DSoaWorld.CompileMesh(
+                                            CollectionsMarshal.AsSpan(localVerts),
+                                            CollectionsMarshal.AsSpan(localIndices));
+                                        bool stored = false;
+                                        lock (_warmCacheLock)
                                         {
-                                            terrainVer = Volatile.Read(ref terrain.StructuralTileVersions[item.Tx, item.Tz]);
-                                            for (int vi = 0; vi < localVerts.Count; vi++)
+                                            if (Volatile.Read(ref _disposed) == 0 &&
+                                                !ct.IsCancellationRequested &&
+                                                ReferenceEquals(_precompiledStreetCatalog, streets))
                                             {
-                                                var v = localVerts[vi];
-                                                float baseH = terrain.SampleBaseHeight(v.X, v.Z);
-                                                float curH = terrain.SampleStaticHeightThreadSafe(v.X, v.Z);
-                                                float adjY = TerrainField.ComputeBridgeAdjustedStreetY(v.Y, baseH, curH);
-                                                if (adjY != v.Y)
-                                                {
-                                                    localVerts[vi] = new Vector3(v.X, adjY, v.Z);
-                                                }
+                                                stored = _precompiledStreets.TryAdd(item.Idx, compiledMesh);
                                             }
-                                            hasTerrainAdj = true;
-                                            versionStillValid = Volatile.Read(ref terrain.StructuralTileVersions[item.Tx, item.Tz]) == terrainVer;
                                         }
-                                        if (versionStillValid)
+                                        if (!stored)
                                         {
-                                            var compiledMesh = Box3DSoaWorld.CompileMesh(
-                                                CollectionsMarshal.AsSpan(localVerts),
-                                                CollectionsMarshal.AsSpan(localIndices));
-                                            bool stored = false;
-                                            lock (_warmCacheLock)
-                                            {
-                                                if (Volatile.Read(ref _disposed) == 0 &&
-                                                    !ct.IsCancellationRequested &&
-                                                    ReferenceEquals(_precompiledStreetCatalog, streets) &&
-                                                    ReferenceEquals(_precompiledTerrain, terrain))
-                                                {
-                                                    stored = _precompiledStreets.TryAdd(
-                                                        item.Idx,
-                                                        new CompiledStreetEntry(terrainVer, hasTerrainAdj, compiledMesh));
-                                                }
-                                            }
-                                            if (!stored)
-                                            {
-                                                compiledMesh.Dispose();
-                                            }
+                                            compiledMesh.Dispose();
                                         }
                                     }
                                 }
@@ -761,7 +711,6 @@ namespace RustToDust.Ymir
             ClearAllPendingDirtyBuildings();
             ClearAllPendingDirtyTrees();
             ClearAllPendingDirtyFloodlights();
-            ClearAllPendingDirtyStreets();
             ClearAllPendingDirtyHeightfields();
             lock (_warmLock)
             {
@@ -797,27 +746,14 @@ namespace RustToDust.Ymir
             dict.Clear();
         }
 
-        private void DisposeAndClearStreetsLocked()
-        {
-            foreach (var kv in _precompiledStreets)
-            {
-                if (_precompiledStreets.TryRemove(kv.Key, out var entry))
-                {
-                    entry.Compiled.Dispose();
-                }
-            }
-            _precompiledStreets.Clear();
-        }
-
         private void ClearPrecompiledCacheLocked()
         {
             DisposeAndClearHeightfieldsLocked();
             DisposeAndClearMeshesLocked(_precompiledBuildings);
-            DisposeAndClearStreetsLocked();
+            DisposeAndClearMeshesLocked(_precompiledStreets);
             Volatile.Write(ref _precompiledTerrain, null);
             Volatile.Write(ref _precompiledBuildingCatalog, null);
             Volatile.Write(ref _precompiledStreetCatalog, null);
-            Volatile.Write(ref _activeStreetCatalog, null);
         }
 
         private void CancelBackgroundWarmLocked()
@@ -883,7 +819,6 @@ namespace RustToDust.Ymir
             ClearAllPendingDirtyBuildings();
             ClearAllPendingDirtyTrees();
             ClearAllPendingDirtyFloodlights();
-            ClearAllPendingDirtyStreets();
             ClearAllPendingDirtyHeightfields();
         }
 
@@ -1010,7 +945,6 @@ namespace RustToDust.Ymir
             ClearAllPendingDirtyBuildings();
             ClearAllPendingDirtyTrees();
             ClearAllPendingDirtyFloodlights();
-            ClearAllPendingDirtyStreets();
             ClearAllPendingDirtyHeightfields();
             _lastEvictionStepCount = ulong.MaxValue;
             Array.Clear(_residentHandles);
@@ -1039,7 +973,6 @@ namespace RustToDust.Ymir
             Array.Clear(_streetHandles);
             Array.Clear(_streetResidentFlags);
             Array.Clear(_streetTileActivated);
-            Array.Clear(_syncedStreetStructuralVersions);
             Array.Clear(_streetLastUsedTick);
             _streetSyncTick = 0;
             ResidentStreetTileCount = 0;
@@ -1091,8 +1024,6 @@ namespace RustToDust.Ymir
                 terrain.ExtractTilePhysicsHeights(tx, tz, _scratchHeights, out float minY, out float maxY);
                 float originX = -terrain.MapHalfExtent + tx * terrain.MapTileSize;
                 float originZ = -terrain.MapHalfExtent + tz * terrain.MapTileSize;
-                Volatile.Read(ref _activeStreetCatalog)?.ApplyUrbanDeckPhysicsSink(
-                    tx, tz, _scratchHeights.AsSpan(0, sampleCount), side, originX, originZ, terrain.HeightmapCellSize, ref minY, ref maxY);
                 using var compiled = Box3DSoaWorld.CompileHeightField(
                     _scratchHeights.AsSpan(0, sampleCount),
                     side,
@@ -1163,8 +1094,6 @@ namespace RustToDust.Ymir
                 terrain.ExtractTilePhysicsHeights(tx, tz, _scratchHeights, out float minY, out float maxY);
                 float originX = -terrain.MapHalfExtent + tx * terrain.MapTileSize;
                 float originZ = -terrain.MapHalfExtent + tz * terrain.MapTileSize;
-                Volatile.Read(ref _activeStreetCatalog)?.ApplyUrbanDeckPhysicsSink(
-                    tx, tz, _scratchHeights.AsSpan(0, sampleCount), side, originX, originZ, terrain.HeightmapCellSize, ref minY, ref maxY);
                 handle = world.AddStaticHeightField(
                     stableId,
                     (originX, 0f, originZ),
@@ -1887,8 +1816,6 @@ namespace RustToDust.Ymir
 
         private void ClearPendingDirtyFloodlight(int idx) => ClearPendingDirtyMeshEntry(_pendingDirtyFloodlights, idx);
 
-        private void ClearPendingDirtyStreet(int idx) => ClearPendingDirtyMeshEntry(_pendingDirtyStreets, idx);
-
         private static void ClearPendingDirtyMeshEntry(PendingDirtyBuildingEntry?[] table, int idx)
         {
             var entry = Interlocked.Exchange(ref table[idx], null);
@@ -1950,17 +1877,6 @@ namespace RustToDust.Ymir
                 if (_pendingDirtyFloodlights[i] is not null)
                 {
                     ClearPendingDirtyFloodlight(i);
-                }
-            }
-        }
-
-        private void ClearAllPendingDirtyStreets()
-        {
-            for (int i = 0; i < _pendingDirtyStreets.Length; i++)
-            {
-                if (_pendingDirtyStreets[i] is not null)
-                {
-                    ClearPendingDirtyStreet(i);
                 }
             }
         }
@@ -3364,7 +3280,6 @@ namespace RustToDust.Ymir
                             ResidentStreetTileCount--;
                         }
                         _streetTileActivated[idx] = false;
-                        _syncedStreetStructuralVersions[idx] = 0;
                     }
                 }
             }
@@ -3407,16 +3322,7 @@ namespace RustToDust.Ymir
                     int idx = tz * grid + tx;
                     if (needed[idx] && !_streetTileActivated[idx])
                     {
-                        if (asyncPrefetchFallback &&
-                            terrain is not null &&
-                            !(ReferenceEquals(Volatile.Read(ref _precompiledStreetCatalog), streets) &&
-                              _precompiledStreets.ContainsKey(idx)))
-                        {
-                            _streetTileActivated[idx] = true;
-                            _syncedStreetStructuralVersions[idx] = terrain.StructuralTileVersions[tx, tz] - 1;
-                            newPrefetch++;
-                        }
-                        else if (EnsureStreetTileResident(world, streets, tx, tz, terrain))
+                        if (EnsureStreetTileResident(world, streets, tx, tz, terrain))
                         {
                             newPrefetch++;
                         }
@@ -3431,34 +3337,21 @@ namespace RustToDust.Ymir
             {
                 return false;
             }
-            if (streets is not null && streets.PopulatedTileCount > 0)
-            {
-                Volatile.Write(ref _activeStreetCatalog, streets);
-            }
             if ((uint)tx >= (uint)SionStreetCatalog.TileGrid || (uint)tz >= (uint)SionStreetCatalog.TileGrid)
             {
                 return false;
             }
 
             int idx = tz * SionStreetCatalog.TileGrid + tx;
-            ClearPendingDirtyStreet(idx);
             _streetLastUsedTick[idx] = _streetSyncTick;
-            int curVer = terrain is not null ? terrain.StructuralTileVersions[tx, tz] : 1;
-            bool wasActivated = _streetTileActivated[idx];
-            if (wasActivated && _syncedStreetStructuralVersions[idx] == curVer)
+            if (_streetTileActivated[idx])
             {
                 return false;
             }
 
             if (!_streetResidentFlags[idx] &&
                 ReferenceEquals(Volatile.Read(ref _precompiledStreetCatalog), streets) &&
-                _precompiledStreets.TryGetValue(idx, out var peekStreet) &&
-                (terrain is null ||
-                 (peekStreet.HasTerrainAdjustment &&
-                  ReferenceEquals(Volatile.Read(ref _precompiledTerrain), terrain) &&
-                  peekStreet.TerrainVersion == curVer &&
-                  !terrain.HasDynamicStructuralBrushesNearTile(tx, tz)) ||
-                 (!peekStreet.HasTerrainAdjustment && !terrain.HasStructuralBrushesNearTile(tx, tz))))
+                _precompiledStreets.ContainsKey(idx))
             {
                 if (world.FreeBodySlots < 4)
                 {
@@ -3468,14 +3361,14 @@ namespace RustToDust.Ymir
                 {
                     return false;
                 }
-                if (_precompiledStreets.TryRemove(idx, out var precompiledEntry))
+                if (_precompiledStreets.TryRemove(idx, out var precompiledMesh))
                 {
-                    using (precompiledEntry.Compiled)
+                    using (precompiledMesh)
                     {
                         var handle = world.AddStaticMesh(
                             StreetTileStableIdBase + (ulong)idx,
                             (0f, 0f, 0f),
-                            precompiledEntry.Compiled,
+                            precompiledMesh,
                             friction: 0.15f,
                             restitution: 0.0f);
                         PredecodedStreetCacheHits++;
@@ -3483,61 +3376,12 @@ namespace RustToDust.Ymir
                         _streetResidentFlags[idx] = true;
                         ResidentStreetTileCount++;
                         _streetTileActivated[idx] = true;
-                        _syncedStreetStructuralVersions[idx] = curVer;
-                        if (wasActivated) DirtyTileRebuildCount++;
                         return true;
                     }
                 }
             }
 
             bool hasMesh = streets.BuildTileCollisionMesh(tx, tz, _scratchStreetVerts, _scratchStreetIndices);
-            if (hasMesh && terrain is not null)
-            {
-                terrain.CopyTileDynamicStructuralBounds(tx, tz, _scratchStreetScarBounds);
-                if (_scratchStreetScarBounds.Count > 0)
-                {
-                    SubdivideStreetTrisNearScars(_scratchStreetVerts, _scratchStreetIndices, _scratchStreetSubdivIndices, _scratchStreetScarBounds);
-                }
-                for (int vi = 0; vi < _scratchStreetVerts.Count; vi++)
-                {
-                    var v = _scratchStreetVerts[vi];
-                    float baseH = terrain.SampleBaseHeight(v.X, v.Z);
-                    float curH = terrain.SampleHeight(v.X, v.Z);
-                    float adjY = TerrainField.ComputeBridgeAdjustedStreetY(v.Y, baseH, curH);
-                    if (adjY != v.Y)
-                    {
-                        _scratchStreetVerts[vi] = new Vector3(v.X, adjY, v.Z);
-                    }
-                }
-            }
-            var vertsSpan = CollectionsMarshal.AsSpan(_scratchStreetVerts);
-            var indicesSpan = CollectionsMarshal.AsSpan(_scratchStreetIndices);
-
-            if (_streetResidentFlags[idx])
-            {
-                if (hasMesh)
-                {
-                    using var compiled = Box3DSoaWorld.CompileMesh(vertsSpan, indicesSpan);
-                    _streetHandles[idx] = world.SwapStaticMesh(
-                        _streetHandles[idx],
-                        (0f, 0f, 0f),
-                        compiled,
-                        friction: 0.15f,
-                        restitution: 0.0f);
-                }
-                else
-                {
-                    world.RemoveBody(_streetHandles[idx]);
-                    _streetHandles[idx] = default;
-                    _streetResidentFlags[idx] = false;
-                    ResidentStreetTileCount--;
-                }
-                _streetTileActivated[idx] = true;
-                _syncedStreetStructuralVersions[idx] = curVer;
-                if (wasActivated) DirtyTileRebuildCount++;
-                return true;
-            }
-
             if (hasMesh)
             {
                 if (world.FreeBodySlots < 4)
@@ -3551,8 +3395,8 @@ namespace RustToDust.Ymir
                 var handle = world.AddStaticMesh(
                     StreetTileStableIdBase + (ulong)idx,
                     (0f, 0f, 0f),
-                    vertsSpan,
-                    indicesSpan,
+                    CollectionsMarshal.AsSpan(_scratchStreetVerts),
+                    CollectionsMarshal.AsSpan(_scratchStreetIndices),
                     friction: 0.15f,
                     restitution: 0.0f);
                 _streetHandles[idx] = handle;
@@ -3561,445 +3405,7 @@ namespace RustToDust.Ymir
             }
 
             _streetTileActivated[idx] = true;
-            _syncedStreetStructuralVersions[idx] = curVer;
-            if (wasActivated) DirtyTileRebuildCount++;
             return true;
-        }
-
-        private static void SubdivideStreetTrisNearScars(
-            List<Vector3> verts,
-            List<int> indices,
-            List<int> scratchOut,
-            List<(float MinX, float MaxX, float MinZ, float MaxZ)> scarBounds)
-        {
-            const float maxEdgeXzSq = 1.8f * 1.8f;
-            for (int pass = 0; pass < 3; pass++)
-            {
-                bool anySplit = false;
-                scratchOut.Clear();
-                for (int i = 0; i + 2 < indices.Count; i += 3)
-                {
-                    int i0 = indices[i];
-                    int i1 = indices[i + 1];
-                    int i2 = indices[i + 2];
-                    Vector3 v0 = verts[i0];
-                    Vector3 v1 = verts[i1];
-                    Vector3 v2 = verts[i2];
-
-                    float minX = MathF.Min(v0.X, MathF.Min(v1.X, v2.X));
-                    float maxX = MathF.Max(v0.X, MathF.Max(v1.X, v2.X));
-                    float minZ = MathF.Min(v0.Z, MathF.Min(v1.Z, v2.Z));
-                    float maxZ = MathF.Max(v0.Z, MathF.Max(v1.Z, v2.Z));
-
-                    bool overlaps = false;
-                    for (int s = 0; s < scarBounds.Count; s++)
-                    {
-                        var sb = scarBounds[s];
-                        if (maxX >= sb.MinX && minX <= sb.MaxX && maxZ >= sb.MinZ && minZ <= sb.MaxZ)
-                        {
-                            overlaps = true;
-                            break;
-                        }
-                    }
-
-                    if (overlaps)
-                    {
-                        float e01 = (v1.X - v0.X) * (v1.X - v0.X) + (v1.Z - v0.Z) * (v1.Z - v0.Z);
-                        float e12 = (v2.X - v1.X) * (v2.X - v1.X) + (v2.Z - v1.Z) * (v2.Z - v1.Z);
-                        float e20 = (v0.X - v2.X) * (v0.X - v2.X) + (v0.Z - v2.Z) * (v0.Z - v2.Z);
-                        if (MathF.Max(e01, MathF.Max(e12, e20)) > maxEdgeXzSq)
-                        {
-                            anySplit = true;
-                            int m01 = verts.Count; verts.Add(0.5f * (v0 + v1));
-                            int m12 = verts.Count; verts.Add(0.5f * (v1 + v2));
-                            int m20 = verts.Count; verts.Add(0.5f * (v2 + v0));
-                            scratchOut.Add(i0); scratchOut.Add(m01); scratchOut.Add(m20);
-                            scratchOut.Add(m01); scratchOut.Add(i1); scratchOut.Add(m12);
-                            scratchOut.Add(m20); scratchOut.Add(m12); scratchOut.Add(i2);
-                            scratchOut.Add(m01); scratchOut.Add(m12); scratchOut.Add(m20);
-                            continue;
-                        }
-                    }
-
-                    scratchOut.Add(i0);
-                    scratchOut.Add(i1);
-                    scratchOut.Add(i2);
-                }
-
-                indices.Clear();
-                indices.AddRange(scratchOut);
-                if (!anySplit)
-                {
-                    break;
-                }
-            }
-        }
-
-        public int FlushDirtyStreetTiles(Box3DSoaWorld world, SionStreetCatalog? streets, TerrainField terrain, int maxTilesPerTick = 4)
-        {
-            if (streets is null || streets.PopulatedTileCount == 0 || maxTilesPerTick <= 0)
-            {
-                return 0;
-            }
-
-            const int grid = SionStreetCatalog.TileGrid;
-            int rebuilt = 0;
-            for (int tz = 0; tz < grid; tz++)
-            {
-                for (int tx = 0; tx < grid; tx++)
-                {
-                    int idx = tz * grid + tx;
-                    if (!_streetTileActivated[idx])
-                    {
-                        continue;
-                    }
-                    if (terrain.StructuralTileVersions[tx, tz] != _syncedStreetStructuralVersions[idx])
-                    {
-                        if (world.FreeBodySlots < 8)
-                        {
-                            return rebuilt;
-                        }
-                        if (EnsureStreetTileResident(world, streets, tx, tz, terrain))
-                        {
-                            rebuilt++;
-                            if (rebuilt >= maxTilesPerTick)
-                            {
-                                return rebuilt;
-                            }
-                        }
-                    }
-                }
-            }
-            return rebuilt;
-        }
-
-        public int StepDirtyStreetTiles(
-            Box3DSoaWorld world,
-            SionStreetCatalog? streets,
-            TerrainField terrain,
-            int simTick,
-            ReadOnlySpan<(float X, float Z)> focusPoints = default,
-            int maxSwapsPerTick = 1,
-            bool asyncWorkerEnabled = true)
-        {
-            if (streets is null || streets.PopulatedTileCount == 0 || !terrain.IsHeightmapMode)
-            {
-                return 0;
-            }
-
-            const int grid = SionStreetCatalog.TileGrid;
-            Span<int> readyIndices = stackalloc int[MaxTiles];
-            Span<float> readyDistSq = stackalloc float[MaxTiles];
-            int readyCount = 0;
-
-            int newSchedulesThisTick = 0;
-            int maxNewSchedulesThisTick = asyncWorkerEnabled ? Math.Max(1, maxSwapsPerTick) : int.MaxValue;
-            for (int idx = 0; idx < MaxTiles; idx++)
-            {
-                int tx = idx % grid;
-                int tz = idx / grid;
-                int curVer = terrain.StructuralTileVersions[tx, tz];
-                if (!_streetTileActivated[idx])
-                {
-                    if (_pendingDirtyStreets[idx] is not null)
-                    {
-                        ClearPendingDirtyStreet(idx);
-                    }
-                    continue;
-                }
-
-                if (_syncedStreetStructuralVersions[idx] == curVer)
-                {
-                    if (_pendingDirtyStreets[idx] is not null)
-                    {
-                        ClearPendingDirtyStreet(idx);
-                    }
-                    continue;
-                }
-
-                var pending = _pendingDirtyStreets[idx];
-                if (pending is not null && pending.SnapshotVer != curVer)
-                {
-                    ClearPendingDirtyStreet(idx);
-                    pending = null;
-                }
-                if (pending is null)
-                {
-                    if (newSchedulesThisTick >= maxNewSchedulesThisTick ||
-                        (asyncWorkerEnabled && _lastHeightfieldScheduleTick == simTick))
-                    {
-                        continue;
-                    }
-                    pending = SchedulePendingDirtyStreet(streets, terrain, tx, tz, idx, curVer, simTick, asyncWorkerEnabled);
-                    newSchedulesThisTick++;
-                }
-
-                if (pending.TargetApplyTick <= simTick &&
-                    (pending.IsEmptyMesh || pending.CompileTask is null || pending.CompileTask.IsCompleted))
-                {
-                    readyIndices[readyCount] = idx;
-                    readyDistSq[readyCount] = focusPoints.IsEmpty
-                        ? 0f
-                        : ComputeTileFocusDistSq(tx, tz, focusPoints);
-                    readyCount++;
-                }
-            }
-
-            int budget = Math.Max(0, maxSwapsPerTick);
-            int swapped = 0;
-            while (swapped < budget && readyCount > 0)
-            {
-                int bestSlot = 0;
-                float bestD2 = readyDistSq[0];
-                int bestIdx = readyIndices[0];
-                for (int i = 1; i < readyCount; i++)
-                {
-                    float d2 = readyDistSq[i];
-                    int idx = readyIndices[i];
-                    if (d2 < bestD2 || (d2 == bestD2 && idx < bestIdx))
-                    {
-                        bestSlot = i;
-                        bestD2 = d2;
-                        bestIdx = idx;
-                    }
-                }
-                if (!focusPoints.IsEmpty && !float.IsFinite(bestD2))
-                {
-                    break;
-                }
-
-                int last = readyCount - 1;
-                readyIndices[bestSlot] = readyIndices[last];
-                readyDistSq[bestSlot] = readyDistSq[last];
-                readyCount = last;
-
-                var entry = Interlocked.Exchange(ref _pendingDirtyStreets[bestIdx], null);
-                if (entry is null)
-                {
-                    continue;
-                }
-
-                int bTx = bestIdx % grid;
-                int bTz = bestIdx / grid;
-                if (!_streetResidentFlags[bestIdx] && !entry.IsEmptyMesh && world.FreeBodySlots < 2)
-                {
-                    TryQueueBoundedEviction(world, bTx, bTz, keepHeightfieldIdx: -1, keepBuildingIdx: -1, keepTreeIdx: -1, maxEvict: 4);
-                    if (world.FreeBodySlots < 2)
-                    {
-                        _pendingDirtyStreets[bestIdx] = entry;
-                        return swapped;
-                    }
-                }
-
-                Box3DCompiledMesh? compiled = null;
-                try
-                {
-                    if (!entry.IsEmptyMesh)
-                    {
-                        if (entry.CompileTask is { } compileTask)
-                        {
-                            compiled = compileTask.IsCompletedSuccessfully ? compileTask.Result : null;
-                        }
-                        else if (entry.Verts is not null && entry.Indices is not null)
-                        {
-                            compiled = Box3DSoaWorld.CompileMesh(entry.Verts, entry.Indices);
-                        }
-                    }
-
-                    using (compiled)
-                    {
-                        if (entry.IsEmptyMesh || compiled is null)
-                        {
-                            if (_streetResidentFlags[bestIdx])
-                            {
-                                world.RemoveBody(_streetHandles[bestIdx]);
-                                _streetHandles[bestIdx] = default;
-                                _streetResidentFlags[bestIdx] = false;
-                                ResidentStreetTileCount--;
-                            }
-                        }
-                        else if (_streetResidentFlags[bestIdx])
-                        {
-                            _streetHandles[bestIdx] = world.SwapStaticMesh(
-                                _streetHandles[bestIdx],
-                                (0f, 0f, 0f),
-                                compiled,
-                                friction: 0.15f,
-                                restitution: 0.0f);
-                        }
-                        else
-                        {
-                            var handle = world.AddStaticMesh(
-                                StreetTileStableIdBase + (ulong)bestIdx,
-                                (0f, 0f, 0f),
-                                compiled,
-                                friction: 0.15f,
-                                restitution: 0.0f);
-                            _streetHandles[bestIdx] = handle;
-                            _streetResidentFlags[bestIdx] = true;
-                            ResidentStreetTileCount++;
-                        }
-                    }
-                }
-                finally
-                {
-                    entry.Cts?.Dispose();
-                }
-
-                _streetTileActivated[bestIdx] = true;
-                _syncedStreetStructuralVersions[bestIdx] = entry.SnapshotVer;
-                DirtyTileRebuildCount++;
-                swapped++;
-
-                int latestVer = terrain.StructuralTileVersions[bTx, bTz];
-                if (latestVer != _syncedStreetStructuralVersions[bestIdx])
-                {
-                    SchedulePendingDirtyStreet(streets, terrain, bTx, bTz, bestIdx, latestVer, simTick, asyncWorkerEnabled);
-                }
-            }
-
-            return swapped;
-        }
-
-        private PendingDirtyBuildingEntry SchedulePendingDirtyStreet(
-            SionStreetCatalog streets,
-            TerrainField terrain,
-            int tx,
-            int tz,
-            int idx,
-            int snapshotVer,
-            int targetApplyTick,
-            bool asyncWorkerEnabled)
-        {
-            var entry = new PendingDirtyBuildingEntry
-            {
-                SnapshotVer = snapshotVer,
-                TargetApplyTick = targetApplyTick
-            };
-
-            if (asyncWorkerEnabled && Volatile.Read(ref _disposed) == 0)
-            {
-                terrain.CopyTileDynamicStructuralBounds(tx, tz, _scratchStreetScarBounds);
-                var scarBoundsArr = _scratchStreetScarBounds.Count > 0
-                    ? _scratchStreetScarBounds.ToArray()
-                    : Array.Empty<(float MinX, float MaxX, float MinZ, float MaxZ)>();
-
-                int grid = terrain.TileGridCount;
-                int samplesPerTile = (terrain.HeightmapRes - 1) / grid;
-                int side = samplesPerTile + 1;
-                int sampleCount = side * side;
-                float[] heights = ArrayPool<float>.Shared.Rent(sampleCount);
-                terrain.ExtractTilePhysicsHeights(tx, tz, heights.AsSpan(0, sampleCount), out _, out _);
-                float originX = -terrain.MapHalfExtent + tx * terrain.MapTileSize;
-                float originZ = -terrain.MapHalfExtent + tz * terrain.MapTileSize;
-                float cellSize = terrain.HeightmapCellSize;
-
-                var cts = new CancellationTokenSource();
-                var ct = cts.Token;
-                entry.Cts = cts;
-                entry.CompileTask = Task.Run(() =>
-                {
-                    try
-                    {
-                        if (ct.IsCancellationRequested || Volatile.Read(ref _disposed) != 0)
-                        {
-                            return (Box3DCompiledMesh?)null;
-                        }
-                        var verts = new List<Vector3>(2048);
-                        var indices = new List<int>(4096);
-                        if (!streets.BuildTileCollisionMesh(tx, tz, verts, indices) ||
-                            ct.IsCancellationRequested ||
-                            Volatile.Read(ref _disposed) != 0)
-                        {
-                            return (Box3DCompiledMesh?)null;
-                        }
-                        if (scarBoundsArr.Length > 0)
-                        {
-                            var scarList = new List<(float MinX, float MaxX, float MinZ, float MaxZ)>(scarBoundsArr);
-                            var subdiv = new List<int>(indices.Count);
-                            SubdivideStreetTrisNearScars(verts, indices, subdiv, scarList);
-                        }
-                        for (int vi = 0; vi < verts.Count; vi++)
-                        {
-                            var v = verts[vi];
-                            float baseH = terrain.SampleBaseHeight(v.X, v.Z);
-                            float curH = SampleTileHeightBilinear(heights, side, originX, originZ, cellSize, v.X, v.Z);
-                            float adjY = TerrainField.ComputeBridgeAdjustedStreetY(v.Y, baseH, curH);
-                            if (adjY != v.Y)
-                            {
-                                verts[vi] = new Vector3(v.X, adjY, v.Z);
-                            }
-                        }
-                        if (ct.IsCancellationRequested || Volatile.Read(ref _disposed) != 0 || indices.Count < 3)
-                        {
-                            return (Box3DCompiledMesh?)null;
-                        }
-                        return Box3DSoaWorld.CompileMesh(
-                            CollectionsMarshal.AsSpan(verts),
-                            CollectionsMarshal.AsSpan(indices));
-                    }
-                    finally
-                    {
-                        ArrayPool<float>.Shared.Return(heights);
-                    }
-                });
-            }
-            else
-            {
-                bool hasMesh = streets.BuildTileCollisionMesh(tx, tz, _scratchStreetVerts, _scratchStreetIndices);
-                if (!hasMesh)
-                {
-                    entry.IsEmptyMesh = true;
-                }
-                else
-                {
-                    terrain.CopyTileDynamicStructuralBounds(tx, tz, _scratchStreetScarBounds);
-                    if (_scratchStreetScarBounds.Count > 0)
-                    {
-                        SubdivideStreetTrisNearScars(_scratchStreetVerts, _scratchStreetIndices, _scratchStreetSubdivIndices, _scratchStreetScarBounds);
-                    }
-                    for (int vi = 0; vi < _scratchStreetVerts.Count; vi++)
-                    {
-                        var v = _scratchStreetVerts[vi];
-                        float baseH = terrain.SampleBaseHeight(v.X, v.Z);
-                        float curH = terrain.SampleHeight(v.X, v.Z);
-                        float adjY = TerrainField.ComputeBridgeAdjustedStreetY(v.Y, baseH, curH);
-                        if (adjY != v.Y)
-                        {
-                            _scratchStreetVerts[vi] = new Vector3(v.X, adjY, v.Z);
-                        }
-                    }
-                    entry.Verts = _scratchStreetVerts.ToArray();
-                    entry.Indices = _scratchStreetIndices.ToArray();
-                }
-            }
-
-            _pendingDirtyStreets[idx] = entry;
-            return entry;
-        }
-
-        private static float SampleTileHeightBilinear(
-            float[] heights,
-            int side,
-            float originX,
-            float originZ,
-            float cellSize,
-            float x,
-            float z)
-        {
-            float fx = Math.Clamp((x - originX) / cellSize, 0f, side - 1f);
-            float fz = Math.Clamp((z - originZ) / cellSize, 0f, side - 1f);
-            int ix = Math.Clamp((int)fx, 0, side - 2);
-            int iz = Math.Clamp((int)fz, 0, side - 2);
-            float ux = Math.Clamp(fx - ix, 0f, 1f);
-            float uz = Math.Clamp(fz - iz, 0f, 1f);
-            int row0 = iz * side;
-            int row1 = row0 + side;
-            float h00 = heights[row0 + ix];
-            float h10 = heights[row0 + ix + 1];
-            float h01 = heights[row1 + ix];
-            float h11 = heights[row1 + ix + 1];
-            return (h00 * (1f - ux) + h10 * ux) * (1f - uz) + (h01 * (1f - ux) + h11 * ux) * uz;
         }
 
         public bool EnsureStreetTileResidentForWorldPos(Box3DSoaWorld world, SionStreetCatalog? streets, float worldX, float worldZ, TerrainField? terrain = null)
@@ -4052,31 +3458,24 @@ namespace RustToDust.Ymir
                             ResidentStreetTileCount--;
                         }
                         _streetTileActivated[idx] = false;
-                        _syncedStreetStructuralVersions[idx] = 0;
                     }
                 }
             }
 
-            bool deferredDirty = false;
             for (int tz = minTz; tz <= maxTz; tz++)
             {
                 for (int tx = minTx; tx <= maxTx; tx++)
                 {
                     int idx = tz * grid + tx;
-                    if (!rebuildDirtyResident && _streetTileActivated[idx])
+                    if (_streetTileActivated[idx])
                     {
                         _streetLastUsedTick[idx] = _streetSyncTick;
-                        int curVer = terrain is not null ? terrain.StructuralTileVersions[tx, tz] : 1;
-                        if (curVer != _syncedStreetStructuralVersions[idx])
-                        {
-                            deferredDirty = true;
-                        }
                         continue;
                     }
                     EnsureStreetTileResident(world, streets, tx, tz, terrain);
                 }
             }
-            return deferredDirty;
+            return false;
         }
 
         public static void MarkTileRegion(TerrainField terrain, Span<bool> needed, float worldX, float worldZ, int halfTileRadius)
@@ -4619,7 +4018,6 @@ namespace RustToDust.Ymir
             float originX = -terrain.MapHalfExtent + tx * terrain.MapTileSize;
             float originZ = -terrain.MapHalfExtent + tz * terrain.MapTileSize;
             float cellSize = terrain.HeightmapCellSize;
-            var streetCatalog = Volatile.Read(ref _activeStreetCatalog);
 
             var entry = new PendingDirtyHeightfieldEntry
             {
@@ -4648,8 +4046,6 @@ namespace RustToDust.Ymir
                         }
                         float localMinY = minY;
                         float localMaxY = maxY;
-                        streetCatalog?.ApplyUrbanDeckPhysicsSink(
-                            tx, tz, heights.AsSpan(0, sampleCount), side, originX, originZ, cellSize, ref localMinY, ref localMaxY);
                         return Box3DSoaWorld.CompileHeightField(
                             heights.AsSpan(0, sampleCount),
                             side,
@@ -4666,8 +4062,6 @@ namespace RustToDust.Ymir
             }
             else
             {
-                streetCatalog?.ApplyUrbanDeckPhysicsSink(
-                    tx, tz, heights.AsSpan(0, sampleCount), side, originX, originZ, cellSize, ref minY, ref maxY);
                 entry.MinY = minY;
                 entry.MaxY = maxY;
                 entry.Heights = heights;
@@ -4996,12 +4390,10 @@ namespace RustToDust.Ymir
                 }
                 else if (bestKind == 3)
                 {
-                    ClearPendingDirtyStreet(bestIdx);
                     world.RemoveBody(_streetHandles[bestIdx]);
                     _streetHandles[bestIdx] = default;
                     _streetResidentFlags[bestIdx] = false;
                     _streetTileActivated[bestIdx] = false;
-                    _syncedStreetStructuralVersions[bestIdx] = 0;
                     ResidentStreetTileCount--;
                 }
                 else

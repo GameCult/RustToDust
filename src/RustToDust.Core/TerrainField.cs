@@ -2687,26 +2687,6 @@ namespace RustToDust.Core
             return (float)(int)kind + w;
         }
 
-        public static float ComputeBridgeAdjustedStreetY(float rawVertexY, float baseH, float curH)
-        {
-            float dh = curH - baseH;
-            if (dh < -0.005f)
-            {
-                return rawVertexY + dh;
-            }
-            if (dh > 0.005f)
-            {
-                // Preserve authored bridge/causeway height above base DEM instead of double-adding ramp fill
-                float roadOffset = Math.Clamp(rawVertexY - baseH, 0f, 0.25f);
-                float targetY = MathF.Max(rawVertexY, curH + roadOffset);
-                if (targetY > rawVertexY + 0.005f)
-                {
-                    return targetY;
-                }
-            }
-            return rawVertexY;
-        }
-
         private static bool IsBrushClearOfMesas(in TerrainBrush candidate, IReadOnlyList<TerrainBrush> existing)
         {
             float candR = MathF.Max(candidate.RadiusX, candidate.RadiusZ);
