@@ -2381,6 +2381,7 @@ namespace RustToDust.Tests
 
                 // Per-tile quantization step audit across non-empty tiles
                 var nonEmptyQuantSteps = new List<float>(256);
+                var nonEmptyDiagXzSteps = new List<float>(256);
                 for (int t = 0; t < asset.TileBounds.Length; t++)
                 {
                     var tb = asset.TileBounds[t];
@@ -2389,12 +2390,17 @@ namespace RustToDust.Tests
                     if (maxSpan > 1e-4f)
                     {
                         nonEmptyQuantSteps.Add(maxSpan / 65535f);
+                        float sx = span.X / 65535f;
+                        float sz = span.Z / 65535f;
+                        nonEmptyDiagXzSteps.Add(MathF.Sqrt(sx * sx + sz * sz));
                     }
                 }
                 Assert.True(nonEmptyQuantSteps.Count > 100, $"Expected >100 non-empty tiles (got {nonEmptyQuantSteps.Count}).");
                 nonEmptyQuantSteps.Sort();
+                nonEmptyDiagXzSteps.Sort();
                 float maxQuantStepM = nonEmptyQuantSteps[^1];
                 float medianQuantStepM = nonEmptyQuantSteps[nonEmptyQuantSteps.Count / 2];
+                float maxDiagQuantStepXzM = nonEmptyDiagXzSteps[^1];
 
                 Assert.True(maxQuantStepM <= 0.0045f, $"Max tile quantization step {maxQuantStepM * 1000f:F3} mm exceeds 4.5 mm.");
                 Assert.True(medianQuantStepM <= 0.0033f, $"Median tile quantization step {medianQuantStepM * 1000f:F3} mm exceeds 3.3 mm.");
@@ -2406,8 +2412,10 @@ namespace RustToDust.Tests
                     pages[pi] = asset.ReadPage((ushort)pi);
                 }
 
-                // Full cluster & triangle audit: zero bleed, zero replaced landmarks, 0% glass normal flip, +Z glass-to-wall gap >= 12 mm
-                var replacedBids = SionKitCatalog.GetReplacedLandmarkBids();
+                // Full cluster & triangle audit: zero bleed (including kitSlot & awningChoice on LOD1+),
+                // zero replaced landmarks, 0% glass normal flip, +Z glass-to-wall & layer gaps >= 12 mm post-quant
+                var replacedBids = ExportRcgaClodInputCommand.ResolveReplacedLandmarkBids(sionDir, repoRoot);
+                Assert.True(replacedBids.Count >= 60, $"Expected >= 60 replaced landmark BIDs (got {replacedBids.Count}).");
                 var vertsBuf = new ClodDecodedVertex24[64];
                 var trisBuf = new byte[124 * 3];
 
@@ -2446,6 +2454,18 @@ namespace RustToDust.Tests
                         if (kitA)
                         {
                             kitTris++;
+                            byte slotA = ClodKitVertexAttrs.GetKitSlot(va.PalRaw);
+                            byte slotB = ClodKitVertexAttrs.GetKitSlot(vb.PalRaw);
+                            byte slotC = ClodKitVertexAttrs.GetKitSlot(vc.PalRaw);
+                            Assert.True(slotA == slotB && slotA == slotC,
+                                $"Mixed kitSlot ({slotA},{slotB},{slotC}) in v3 cluster {ci} LOD {c.LodLevel}.");
+
+                            ClodKitVertexAttrs.Unpack(va.PalRaw, va.Reserved, out _, out _, out _, out _, out _, out _, out byte awnA);
+                            ClodKitVertexAttrs.Unpack(vb.PalRaw, vb.Reserved, out _, out _, out _, out _, out _, out _, out byte awnB);
+                            ClodKitVertexAttrs.Unpack(vc.PalRaw, vc.Reserved, out _, out _, out _, out _, out _, out _, out byte awnC);
+                            Assert.True(awnA == awnB && awnA == awnC,
+                                $"Mixed awningChoice ({awnA},{awnB},{awnC}) in v3 cluster {ci} LOD {c.LodLevel}.");
+
                             bool glassA = ClodKitVertexAttrs.IsKitWindowGlass(va.PalRaw, va.Reserved);
                             bool glassB = ClodKitVertexAttrs.IsKitWindowGlass(vb.PalRaw, vb.Reserved);
                             bool glassC = ClodKitVertexAttrs.IsKitWindowGlass(vc.PalRaw, vc.Reserved);
@@ -2474,7 +2494,7 @@ namespace RustToDust.Tests
                 Assert.Equal(0L, glassFlipped);
 
                 // Audit all simplified kit archetypes for <= 12 tris/bay and >= 12 mm monotonic +Z separation
-                // (including post-quantization clearance against worst-case tile maxQuantStepM).
+                // (including post-quantization clearance against worst-case diagonal tile maxDiagQuantStepXzM).
                 ExportRcgaClodInputCommand.AuditSimplifiedKitArchetypes(
                     sionDir,
                     repoRoot,
@@ -2484,25 +2504,223 @@ namespace RustToDust.Tests
                     out float minAnyFrontLayerGapM);
                 Assert.True(auditedArchetypes >= 40, $"Expected >= 40 kit archetypes (got {auditedArchetypes}).");
                 Assert.InRange(maxTrisPerBay, 1, 12);
-                Assert.True(minAnyFrontLayerGapM >= 0.012f,
-                    $"Minimum overlapping +Z front layer gap {minAnyFrontLayerGapM * 1000f:F2} mm < 12.0 mm.");
+                Assert.True(minAnyFrontLayerGapM >= ExportRcgaClodInputCommand.MinFrontLayerGapM,
+                    $"Minimum overlapping +Z front layer gap {minAnyFrontLayerGapM * 1000f:F2} mm < {ExportRcgaClodInputCommand.MinFrontLayerGapM * 1000f:F1} mm.");
+                Assert.True(minAnyFrontLayerGapM - maxDiagQuantStepXzM >= 0.012f,
+                    $"Post-quantization front layer +Z clearance {(minAnyFrontLayerGapM - maxDiagQuantStepXzM) * 1000f:F2} mm < 12.0 mm (diagStep={maxDiagQuantStepXzM * 1000f:F3} mm).");
                 Assert.True(minGlassWallGapM >= 0.012f,
                     $"Minimum archetype glass-to-wall +Z gap {minGlassWallGapM * 1000f:F2} mm < 12.0 mm.");
-                Assert.True(minGlassWallGapM - maxQuantStepM >= 0.012f,
-                    $"Post-quantization glass-to-wall +Z clearance {(minGlassWallGapM - maxQuantStepM) * 1000f:F2} mm < 12.0 mm.");
+                Assert.True(minGlassWallGapM - maxDiagQuantStepXzM >= 0.012f,
+                    $"Post-quantization glass-to-wall +Z clearance {(minGlassWallGapM - maxDiagQuantStepXzM) * 1000f:F2} mm < 12.0 mm.");
 
                 _output.WriteLine(
                     $"LiveSionRcgaV3_TempBakeAudit OK:\n" +
                     $"  diskMiB={diskMiB:F2} MiB ({fi.Length:N0} B)\n" +
                     $"  pages={asset.PageCount}, pinnedPages={asset.PinnedPageCount}, clusters={asset.ClusterCount:N0}, roots={asset.Header.RootClusterCount:N0}, maxLod={asset.Header.MaxLodLevel}\n" +
-                    $"  nonEmptyTiles={nonEmptyQuantSteps.Count}/256, maxQuantStepMm={maxQuantStepM * 1000f:F3} mm, medianQuantStepMm={medianQuantStepM * 1000f:F3} mm\n" +
+                    $"  nonEmptyTiles={nonEmptyQuantSteps.Count}/256, maxQuantStepMm={maxQuantStepM * 1000f:F3} mm, maxDiagXzStepMm={maxDiagQuantStepXzM * 1000f:F3} mm, medianQuantStepMm={medianQuantStepM * 1000f:F3} mm\n" +
                     $"  totalTris={totalTris:N0}, kitTris={kitTris:N0}, glassTris={glassTris:N0}, glassFlipPct={glassFlipPct:F3}% ({glassFlipped}/{glassTris})\n" +
-                    $"  archetypes={auditedArchetypes}, maxTrisPerBay={maxTrisPerBay}, minGlassWallGapMm={minGlassWallGapM * 1000f:F2} mm, minAnyFrontLayerGapMm={minAnyFrontLayerGapM * 1000f:F2} mm\n" +
+                    $"  archetypes={auditedArchetypes}, maxTrisPerBay={maxTrisPerBay}, minGlassWallGapMm={minGlassWallGapM * 1000f:F2} mm, minAnyFrontLayerGapMm={minAnyFrontLayerGapM * 1000f:F2} mm, minPostQuantGapMm={(minAnyFrontLayerGapM - maxDiagQuantStepXzM) * 1000f:F2} mm\n" +
                     $"  exportSec={swExport.Elapsed.TotalSeconds:F2}s, bakeSec={swBake.Elapsed.TotalSeconds:F2}s");
             }
             finally
             {
                 try { Directory.Delete(tempDir, recursive: true); } catch { /* best-effort cleanup */ }
+            }
+        }
+
+        [Fact]
+        public void ExportV3_OutsideRepoCwd_ExcludesReplacedLandmarksAndFailsLoudWhenMissing()
+        {
+            string repoRoot = FindRepoRoot();
+            string sionDir = Path.Combine(repoRoot, "assets", "maps", "sion");
+            string tempDir = Path.Combine(Path.GetTempPath(), "rtd_cwd_landmark_test_" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(tempDir);
+            string origCwd = Directory.GetCurrentDirectory();
+
+            try
+            {
+                Directory.SetCurrentDirectory(Path.GetTempPath());
+
+                var expectedBids = SionKitCatalog.DiscoverReplacedLandmarkBids(
+                    Path.Combine(repoRoot, "assets", "kits", "sion"));
+                Assert.True(expectedBids.Count >= 60);
+
+                var resolvedExplicit = ExportRcgaClodInputCommand.ResolveReplacedLandmarkBids(sionDir, repoRoot);
+                Assert.Equal(expectedBids, resolvedExplicit);
+
+                var resolvedFromMapDir = ExportRcgaClodInputCommand.ResolveReplacedLandmarkBids(sionDir, kitsRoot: null);
+                Assert.Equal(expectedBids, resolvedFromMapDir);
+
+                // Missing landmarks directory under explicit --kits-root must fail loud
+                Assert.Throws<DirectoryNotFoundException>(() =>
+                    ExportRcgaClodInputCommand.ResolveReplacedLandmarkBids(sionDir, tempDir));
+
+                // Missing placements.json inside a landmark subdirectory must fail loud
+                string fakeLandmark = Path.Combine(tempDir, "assets", "kits", "sion", "landmarks", "missing_manifest");
+                Directory.CreateDirectory(fakeLandmark);
+                Assert.Throws<FileNotFoundException>(() =>
+                    ExportRcgaClodInputCommand.ResolveReplacedLandmarkBids(sionDir, tempDir));
+
+                // End-to-end ExportV3 with CWD = TempPath must exclude all replaced landmark BIDs and emit 230 tiles
+                string rce2Path = Path.Combine(tempDir, "cwd_outside.rcgaexp");
+                ExportRcgaClodInputCommand.ExportV3(sionDir, rce2Path, repoRoot);
+
+                using var fs = File.OpenRead(rce2Path);
+                Span<byte> hdr = stackalloc byte[20];
+                Assert.Equal(20, fs.Read(hdr));
+                Assert.Equal(ExportRcgaClodInputCommand.MagicRce2, BinaryPrimitives.ReadUInt32LittleEndian(hdr.Slice(0, 4)));
+                uint vertCount = BinaryPrimitives.ReadUInt32LittleEndian(hdr.Slice(4, 4));
+                Assert.True(vertCount > 100_000);
+
+                byte[] vertBuf = new byte[4096 * ExportRcgaClodInputCommand.VertexStrideBytesV2];
+                var usedTiles = new HashSet<byte>();
+                uint remaining = vertCount;
+                while (remaining > 0)
+                {
+                    int batch = (int)Math.Min(4096u, remaining);
+                    int bytesNeeded = batch * ExportRcgaClodInputCommand.VertexStrideBytesV2;
+                    fs.ReadExactly(vertBuf.AsSpan(0, bytesNeeded));
+                    for (int i = 0; i < batch; i++)
+                    {
+                        var vSpan = vertBuf.AsSpan(i * ExportRcgaClodInputCommand.VertexStrideBytesV2, ExportRcgaClodInputCommand.VertexStrideBytesV2);
+                        uint bid = BinaryPrimitives.ReadUInt32LittleEndian(vSpan.Slice(36, 4));
+                        Assert.False(expectedBids.Contains((int)bid),
+                            $"Replaced landmark BuildingId {bid} leaked into RCE2 exported from TempPath CWD.");
+                        usedTiles.Add(vSpan[44]);
+                    }
+                    remaining -= (uint)batch;
+                }
+                Assert.Equal(230, usedTiles.Count);
+            }
+            finally
+            {
+                Directory.SetCurrentDirectory(origCwd);
+                try { Directory.Delete(tempDir, recursive: true); } catch { /* best-effort cleanup */ }
+            }
+        }
+
+        [Fact]
+        public void ClodBakeV3_RejectsNonFinitePositions()
+        {
+            string repoRoot = FindRepoRoot();
+            string? clodBakeExe = TryFindClodBakeExe(repoRoot);
+            if (clodBakeExe is null)
+            {
+                _output.WriteLine("ClodBakeV3_RejectsNonFinitePositions skipped: clod_bake.exe not found.");
+                return;
+            }
+
+            string tempDir = Path.Combine(Path.GetTempPath(), "rtd_clod_nan_test_" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(tempDir);
+
+            try
+            {
+                string rce2Path = Path.Combine(tempDir, "synth_nan.rcgaexp");
+                string clodPath = Path.Combine(tempDir, "synth_nan.clod");
+
+                using (var fs = File.Create(rce2Path))
+                {
+                    Span<byte> hdr = stackalloc byte[20];
+                    BinaryPrimitives.WriteUInt32LittleEndian(hdr.Slice(0, 4), ExportRcgaClodInputCommand.MagicRce2);
+                    BinaryPrimitives.WriteUInt32LittleEndian(hdr.Slice(4, 4), 3u);
+                    BinaryPrimitives.WriteUInt32LittleEndian(hdr.Slice(8, 4), 3u);
+                    BinaryPrimitives.WriteUInt32LittleEndian(hdr.Slice(12, 4), 0u);
+                    BinaryPrimitives.WriteUInt32LittleEndian(hdr.Slice(16, 4), 1u);
+                    fs.Write(hdr);
+
+                    Span<byte> vBuf = stackalloc byte[3 * ExportRcgaClodInputCommand.VertexStrideBytesV2];
+                    vBuf.Clear();
+                    Vector3[] pts = { new(float.NaN, 0f, 0f), new(1f, 0f, 0f), new(0f, 1f, 0f) };
+                    for (int i = 0; i < 3; i++)
+                    {
+                        var dst = vBuf.Slice(i * ExportRcgaClodInputCommand.VertexStrideBytesV2, ExportRcgaClodInputCommand.VertexStrideBytesV2);
+                        BinaryPrimitives.WriteSingleLittleEndian(dst.Slice(0, 4), pts[i].X);
+                        BinaryPrimitives.WriteSingleLittleEndian(dst.Slice(4, 4), pts[i].Y);
+                        BinaryPrimitives.WriteSingleLittleEndian(dst.Slice(8, 4), pts[i].Z);
+                        BinaryPrimitives.WriteSingleLittleEndian(dst.Slice(20, 4), 1f);
+                    }
+                    fs.Write(vBuf);
+
+                    Span<byte> iBuf = stackalloc byte[12];
+                    BinaryPrimitives.WriteUInt32LittleEndian(iBuf.Slice(0, 4), 0u);
+                    BinaryPrimitives.WriteUInt32LittleEndian(iBuf.Slice(4, 4), 1u);
+                    BinaryPrimitives.WriteUInt32LittleEndian(iBuf.Slice(8, 4), 2u);
+                    fs.Write(iBuf);
+                }
+
+                var psi = new ProcessStartInfo
+                {
+                    FileName = clodBakeExe,
+                    Arguments = $"--rcga-export-v3 \"{rce2Path}\" -o \"{clodPath}\"",
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                };
+                using var proc = Process.Start(psi)!;
+                string stdout = proc.StandardOutput.ReadToEnd();
+                string stderr = proc.StandardError.ReadToEnd();
+                proc.WaitForExit();
+
+                Assert.NotEqual(0, proc.ExitCode);
+                Assert.Contains("non-finite", stderr, StringComparison.OrdinalIgnoreCase);
+                Assert.False(File.Exists(clodPath), "clod_bake must not write output when input contains NaN positions.");
+            }
+            finally
+            {
+                try { Directory.Delete(tempDir, recursive: true); } catch { /* best-effort cleanup */ }
+            }
+        }
+
+        [Fact]
+        public void SimplifiedKitProxy_PreservesBackFacesGlassAndProtrudingReturns()
+        {
+            string repoRoot = FindRepoRoot();
+            string kitsRoot = Path.Combine(repoRoot, "assets", "kits", "sion");
+
+            // Non-flat HVAC must retain its +Y window_glass skylight (3.12 m^2 projected XZ from 4.13 m^2 sloped GLB panes)
+            ExportRcgaClodInputCommand.InspectSimplifiedKitProxy(
+                Path.Combine(kitsRoot, "ronquoz_expansion", "ronquoz_industrial_roof_hvac.glb"),
+                isFlatWall: false,
+                out int hvacTris,
+                out _,
+                out double hvacGlassArea,
+                out _);
+            Assert.InRange(hvacTris, 1, 12);
+            Assert.True(hvacGlassArea >= 3.0, $"Expected ronquoz_industrial_roof_hvac glass >= 3.0 m^2, got {hvacGlassArea:F2}.");
+
+            // Non-flat freestanding props / corner loggia must retain -Z faces when scored
+            ExportRcgaClodInputCommand.InspectSimplifiedKitProxy(
+                Path.Combine(kitsRoot, "modern_commercial", "modern_commercial_corner_chamfer_loggia.glb"),
+                isFlatWall: false,
+                out int loggiaTris,
+                out double loggiaNegZArea,
+                out double loggiaGlassArea,
+                out _);
+            Assert.InRange(loggiaTris, 1, 12);
+            Assert.True(loggiaNegZArea > 1.0, $"Expected chamfer_loggia -Z area > 1.0 m^2, got {loggiaNegZArea:F2}.");
+            Assert.True(loggiaGlassArea > 3.0, $"Expected chamfer_loggia glass > 3.0 m^2, got {loggiaGlassArea:F2}.");
+
+            // Flat-wall protruding balconies, entries, and arcades must keep visible protruding side/soffit returns
+            (string RelPath, string Label)[] protrudingFlat =
+            {
+                ("swiss_crepis/swiss_crepis_wall_balcony.glb", "swiss_crepis_wall_balcony"),
+                ("modern_commercial/modern_commercial_wall_balcony_curved.glb", "modern_commercial_wall_balcony_curved"),
+                ("ronquoz_expansion/ronquoz_industrial_office_entry.glb", "ronquoz_industrial_office_entry"),
+                ("oldtown_expansion/oldtown_heritage_ground_arcade_colonnade.glb", "oldtown_heritage_ground_arcade_colonnade"),
+            };
+            foreach (var (relPath, label) in protrudingFlat)
+            {
+                ExportRcgaClodInputCommand.InspectSimplifiedKitProxy(
+                    Path.Combine(kitsRoot, relPath.Replace('/', Path.DirectorySeparatorChar)),
+                    isFlatWall: true,
+                    out int tris,
+                    out double negZArea,
+                    out _,
+                    out double sideSoffitArea);
+                Assert.InRange(tris, 1, 12);
+                Assert.Equal(0.0, negZArea);
+                Assert.True(sideSoffitArea > 0.5, $"Expected protruding side/soffit area > 0.5 m^2 on {label}, got {sideSoffitArea:F2}.");
             }
         }
     }
