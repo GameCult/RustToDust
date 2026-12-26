@@ -2,7 +2,7 @@
   "landmark": "chateau_de_la_majorie_vidomnat",
   "kit": "landmarks/majorie_vidomnat",
   "coordinate_space": "sion_gltf_yup_meters",
-  "reference": "swisstopo swissSURFACE3D 0.5m LiDAR DSM (bids 2648, 2694, 2727, 2737) + refs/closeups/majorie_burgenwelt.jpg + refs/valere_majorie.jpg",
+  "reference": "swisstopo swissSURFACE3D 0.5m LiDAR DSM (bids 2648, 2694, 2727, 2737) + refs/closeups/majorie_burgenwelt.jpg + refs/valere_majorie.jpg + Wikimedia Commons",
   "replaces_cga_bids": [
     2648,
     2694,
@@ -10,8 +10,8 @@
     2737
   ],
   "replaces_notes": "Suppress RCGA Majorie/Vidomnat keeps (2648 Musee d'Art wing, 2694 Main Keep, 2727 East Wing, 2737 Front Gatehouse).",
-  "total_bytes": 2673320,
-  "total_tris": 9693,
+  "total_bytes": 3254096,
+  "total_tris": 21954,
   "placements": [
     {
       "kit": "landmarks/majorie_vidomnat",
@@ -27,7 +27,7 @@
       "alignToSlope": false,
       "cullDistM": 2400.0,
       "shadow": true,
-      "note": "LiDAR-fitted Chateau de la Majorie & Vidomnat: narrow SW-NE keep with dual crow-stepped gables & SE D-shaped stair turret, vaulted gatehouse loggia, east wing, L-shaped notched Musee d'Art with courtyard crow-stepped gable & banner, low stepped grey rubble terrace wall & east bastion"
+      "note": "Tier 4 Grade A LiDAR-fitted Chateau de la Majorie & Vidomnat: finely-coursed Valais schist rubble with dressed corner quoins, dual slate-coped crow-stepped gables, zinc ridge/gutters/downspouts, 24-seg D-shaped stair turret, hollow barrel-vaulted gatehouse loggia & steps, notched Musee d'Art with gallery walkways, steel ramp, cobblestone forecourt & banner, alpine green courtyards, flush round bastion with barred window, and layered bedrock skirts"
     }
   ]
 }
