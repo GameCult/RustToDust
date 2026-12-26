@@ -497,7 +497,7 @@ public sealed partial class ClusterLodRenderer : Node3D
             RcgaMaxMainVisibleClusters,
             RcgaMaxShadowVisibleClusters,
             RcgaMaxCandidateOccludedClusters,
-            enableHiZCulling: true);
+            enableHiZCulling: false);
         _streams[(int)ClusterStreamId.Foliage] = new ClusterStream(
             ClusterStreamId.Foliage,
             FoliageMaterialShaderPath,
@@ -657,7 +657,7 @@ public sealed partial class ClusterLodRenderer : Node3D
         {
             RenderingServer.InstanceSetVisible(stream.ShadowInstRid, stream.IsActive);
         }
-        if (stream.EnableHiZCulling)
+        if (stream.Id == ClusterStreamId.ValereCliffs && stream.EnableHiZCulling)
         {
             _hiZEffect?.SetClusterActive(stream.IsActive);
         }
