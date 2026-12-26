@@ -430,6 +430,59 @@ class TestSionOverrides(unittest.TestCase):
             self.assertAlmostEqual(float(b_alias.zones[1].render_tris[:, :, 1].max()), 28.0, places=3)
             self.assertAlmostEqual(float(b_alias.zones[1].col_tris[:, :, 1].max()), 28.0, places=3)
 
+    def test_6_patch_roof_blocks_detachment_and_clamps_constructive_segments(self) -> None:
+        # 6a. patch_roof lowering roof_y below roof seat without clamp_walls_to_roof must fail loudly
+        b_detach = _make_dummy_cga_building(10)
+        with self.assertRaises(sion_overrides.OverrideSchemaError):
+            sion_overrides.apply_building_overrides(
+                [b_detach],
+                [{"bid": 10, "action": "patch_roof", "roof_y": 24.0, "_source": "test"}],
+            )
+
+        # 6b. patch_roof with clamp_walls_to_roof=True lowers roof AND clamps wall tris + constructive_segments y_top
+        b_clamp = _make_dummy_cga_building(11)
+        wall_tris = np.array([
+            [[-42.0, 20.0, -42.0], [-38.0, 20.0, -42.0], [-38.0, 26.0, -42.0]],
+            [[-42.0, 20.0, -42.0], [-38.0, 26.0, -42.0], [-42.0, 26.0, -42.0]],
+        ], dtype=np.float32)
+        b_clamp.zones.append(cga_builder.CgaZoneMesh(
+            zone_index=2,
+            zone_kind=cga_builder.ZONE_WALL_BAY,
+            material_class=1,
+            flags=cga_builder.ZONE_FLAG_EXTERIOR,
+            support_mask=1,
+            max_hp=100.0,
+            mass_kg=1000.0,
+            bounds_min=np.array([-42.0, 20.0, -42.0], dtype=np.float32),
+            bounds_max=np.array([-38.0, 26.0, -42.0], dtype=np.float32),
+            render_tris=wall_tris.copy(),
+            render_mats=np.array([cga_builder.PAL_CREPIS_SAND, cga_builder.PAL_CREPIS_SAND], dtype=np.uint8),
+            render_ao=np.full((2, 3), 220, dtype=np.uint8),
+            render_uvs=np.zeros((2, 3, 2), dtype=np.float32),
+            col_tris=wall_tris.copy(),
+            col_mats=np.array([cga_builder.PAL_CREPIS_SAND, cga_builder.PAL_CREPIS_SAND], dtype=np.uint8),
+        ))
+        b_clamp.constructive_segments = [
+            cga_builder.ConstructiveSegmentRecord(
+                zone_index=2, seg_index=0,
+                out_ax=-42.0, out_az=-42.0, out_bx=-38.0, out_bz=-42.0,
+                u_min_inner_delta=0.0, u_max_inner_delta=0.0,
+                wall_thick_m=0.45, y_bot=20.0, y_top=26.0,
+                proc_win_cols=2, structural_flags=1,
+            ),
+        ]
+        sion_overrides.apply_building_overrides(
+            [b_clamp],
+            [{"bid": 11, "action": "patch_roof", "roof_y": 24.5, "max_roof_span_y": 1.5, "clamp_walls_to_roof": True, "_source": "test"}],
+        )
+        roof_z = next(z for z in b_clamp.zones if z.zone_kind == cga_builder.ZONE_ROOF_SEGMENT)
+        wall_z = next(z for z in b_clamp.zones if z.zone_kind == cga_builder.ZONE_WALL_BAY)
+        self.assertAlmostEqual(float(roof_z.bounds_max[1]), 24.5, places=3)
+        self.assertAlmostEqual(float(roof_z.bounds_min[1]), 23.0, places=3)
+        self.assertLessEqual(float(wall_z.bounds_max[1]), 23.0 + 1e-4)
+        self.assertEqual(len(b_clamp.constructive_segments), 1)
+        self.assertLessEqual(float(b_clamp.constructive_segments[0].y_top), 23.0 + 1e-4)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -187,6 +187,39 @@ def load_building_overrides(repo_root: pathlib.Path) -> list[dict[str, Any]]:
     return validated
 
 
+def clamp_walls_to_roof(b: Any, max_wall_y: float) -> None:
+    """Clamp wall/slab/core zone geometry AND constructive_segments y_top <= max_wall_y
+    so CityKit facade bays never protrude above clamped roof seats.
+    """
+    import numpy as _np
+
+    for z in b.zones:
+        # ZONE_WALL_BAY=1, ZONE_FLOOR_SLAB=2, ZONE_INTERIOR_CORE=3
+        if int(z.zone_kind) not in (1, 2, 3):
+            continue
+        if len(z.render_tris) > 0 and float(z.render_tris[:, :, 1].max()) > max_wall_y:
+            z.render_tris[:, :, 1] = _np.minimum(z.render_tris[:, :, 1], max_wall_y)
+            z.bounds_min[1] = float(z.render_tris[:, :, 1].min())
+            z.bounds_max[1] = float(z.render_tris[:, :, 1].max())
+        if len(z.col_tris) > 0 and float(z.col_tris[:, :, 1].max()) > max_wall_y:
+            z.col_tris[:, :, 1] = _np.minimum(z.col_tris[:, :, 1], max_wall_y)
+            if len(z.render_tris) == 0:
+                z.bounds_min[1] = float(z.col_tris[:, :, 1].min())
+                z.bounds_max[1] = float(z.col_tris[:, :, 1].max())
+
+    if hasattr(b, "constructive_segments") and b.constructive_segments:
+        clamped_segs = []
+        for seg in b.constructive_segments:
+            yb = float(seg.y_bot)
+            yt = float(seg.y_top)
+            if yt > max_wall_y:
+                if max_wall_y - yb < 0.35:
+                    continue
+                seg.y_top = float(max_wall_y)
+            clamped_segs.append(seg)
+        b.constructive_segments = clamped_segs
+
+
 def apply_building_overrides(
     buildings: list[Any],
     overrides: list[dict[str, Any]],
@@ -229,9 +262,26 @@ def apply_building_overrides(
                         z.render_mats[:] = rpal
             target_ry = float(ov["roof_y"]) if "roof_y" in ov else None
             max_span = float(ov["max_roof_span_y"]) if "max_roof_span_y" in ov else None
-            clamp_walls = bool(ov.get("clamp_walls_to_roof", False))
+            do_clamp_walls = bool(ov.get("clamp_walls_to_roof", False))
+
+            # Collect supporting non-roof top elevation before mutating roof geometry so
+            # patch_roof can never detach a roof slab from its wall ring.
+            non_roof_tops = [
+                float(z.bounds_max[1])
+                for z in b.zones
+                if int(z.zone_kind) in (0, 1, 2, 3) and len(z.render_tris) > 0
+            ]
+            max_support_y = max(non_roof_tops) if non_roof_tops else None
 
             roof_zs = [z for z in b.zones if int(z.zone_kind) == 4 and len(z.render_tris) > 0]
+            if target_ry is not None and roof_zs:
+                g_rmin = min(float(z.render_tris[:, :, 1].min()) for z in roof_zs)
+                if target_ry < g_rmin + 0.05 and not do_clamp_walls:
+                    raise OverrideSchemaError(
+                        f"{src} bid={bid}: patch_roof roof_y={target_ry:.2f} is below roof seat "
+                        f"{g_rmin:.2f} without clamp_walls_to_roof=true (would detach roof from wall ring)"
+                    )
+
             if max_span is not None and roof_zs:
                 g_rmin = min(float(z.render_tris[:, :, 1].min()) for z in roof_zs)
                 g_rmax = max(float(z.render_tris[:, :, 1].max()) for z in roof_zs)
@@ -256,20 +306,61 @@ def apply_building_overrides(
                         if cs.y_top > g_rmin:
                             cs.y_top = g_rmin + (cs.y_top - g_rmin) * scale_y
 
+            min_clamped_roof_seat: float | None = None
             for z in roof_zs:
                 ys = z.render_tris[:, :, 1]
                 cur_min = float(ys.min())
-                if target_ry is not None:
+                cur_max = float(ys.max())
+                cur_span = cur_max - cur_min
+
+                if target_ry is not None and target_ry < cur_min + 0.05:
+                    if not do_clamp_walls:
+                        raise OverrideSchemaError(
+                            f"{src} bid={bid}: patch_roof roof_y={target_ry:.2f} is below roof seat "
+                            f"{cur_min:.2f} without clamp_walls_to_roof=true (would detach roof from wall ring)"
+                        )
+                    new_span = min(cur_span, max_span) if max_span is not None else cur_span
+                    new_span = max(0.12, new_span)
+                    new_min = target_ry - new_span
+                    if new_min <= float(b.ground_y) + 0.35:
+                        raise OverrideSchemaError(
+                            f"{src} bid={bid}: patch_roof roof_y={target_ry:.2f} collapses roof below ground_y={b.ground_y:.2f}"
+                        )
+                    if cur_span > 1e-4:
+                        scale_y = new_span / cur_span
+                        z.render_tris[:, :, 1] = new_min + (z.render_tris[:, :, 1] - cur_min) * scale_y
+                        if len(z.col_tris) > 0 and z.col_tris is not z.render_tris:
+                            z.col_tris[:, :, 1] = new_min + (z.col_tris[:, :, 1] - cur_min) * scale_y
+                    else:
+                        dy = target_ry - cur_max
+                        z.render_tris[:, :, 1] += dy
+                        if len(z.col_tris) > 0 and z.col_tris is not z.render_tris:
+                            z.col_tris[:, :, 1] += dy
+                    cur_min = float(z.render_tris[:, :, 1].min())
+                    min_clamped_roof_seat = cur_min if min_clamped_roof_seat is None else min(min_clamped_roof_seat, cur_min)
+                elif target_ry is not None:
                     new_max = float(z.render_tris[:, :, 1].max())
                     if abs(new_max - cur_min) > 1e-4:
                         s_y = max(0.05, (target_ry - cur_min) / (new_max - cur_min))
                         z.render_tris[:, :, 1] = cur_min + (z.render_tris[:, :, 1] - cur_min) * s_y
                         if len(z.col_tris) > 0 and z.col_tris is not z.render_tris:
                             z.col_tris[:, :, 1] = cur_min + (z.col_tris[:, :, 1] - cur_min) * s_y
+                    elif target_ry > cur_max + 0.28:
+                        raise OverrideSchemaError(
+                            f"{src} bid={bid}: patch_roof roof_y={target_ry:.2f} would detach flat roof slab "
+                            f"at {cur_min:.2f} from wall ring"
+                        )
                 z.bounds_min[1] = float(z.render_tris[:, :, 1].min())
                 z.bounds_max[1] = float(z.render_tris[:, :, 1].max())
+                if max_support_y is not None and not do_clamp_walls and z.bounds_min[1] > max_support_y + 0.28:
+                    raise OverrideSchemaError(
+                        f"{src} bid={bid}: patch_roof left roof zone {z.zone_index} detached at "
+                        f"min_y={z.bounds_min[1]:.2f} > wall_top={max_support_y:.2f} + 0.28m"
+                    )
 
-            if clamp_walls and roof_zs:
+            if do_clamp_walls and roof_zs:
+                if min_clamped_roof_seat is not None:
+                    clamp_walls_to_roof(b, min_clamped_roof_seat)
                 r_top = max(float(z.bounds_max[1]) for z in roof_zs)
                 kept_zones = []
                 old_to_new: dict[int, int] = {}

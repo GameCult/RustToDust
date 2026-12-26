@@ -105,7 +105,7 @@ def enumerate_unique_kit_archetypes() -> list[tuple[int, str, str]]:
         "wall_window_b": "modern_commercial_wall_precast_grid",
         "wall_balcony": "modern_commercial_wall_balcony_curved",
         "wall_solid": "modern_commercial_wall_precast_grid",
-        "corner_pilaster": "modern_commercial_corner_chamfer_loggia",
+        "corner_pilaster": "modern_commercial_corner_pilaster",
         "cornice_eave": "modern_commercial_roof_parapet_louver",
     }
     optional_rel_paths = [

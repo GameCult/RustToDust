@@ -332,4 +332,272 @@ public sealed class SionTileMeshStagingTests
                 $"Floating CorniceEave at ({ep.X:F2}, {ep.Y:F2}, {ep.Z:F2}) on building {targetBm.BuildingId} has no intact supporting wall bay underneath! nearestW=({nearestW.X:F2},{nearestW.Y:F2},{nearestW.Z:F2}) d2={minD2:F2} intactEaves={intactEaveCount} postEaves={postEavePositions.Count} intactWalls={intactTopWallCount} postWalls={postWallPositions.Count}");
         }
     }
+
+    [Fact]
+    public void CornerPilaster_ZeroEmittedOnReflexOrAcuteCorners_AcrossAllSionBuildings()
+    {
+        SionMapData sion = SionMapLoader.Load();
+        SionCityCatalog catalog = Assert.IsType<SionCityCatalog>(sion.CityCatalog);
+        var replaced = SionKitCatalog.GetReplacedLandmarkBids();
+
+        int reflexQuoinsFound = 0;
+        int acuteQuoinsFound = 0;
+        int convexPilastersChecked = 0;
+        int reflexViolations = 0;
+        int acuteViolations = 0;
+
+        for (int bi = 0; bi < catalog.Buildings.Count; bi++)
+        {
+            var bm = catalog.Buildings[bi];
+            if (replaced.Contains(bm.BuildingId) || !SionTileMeshStaging.IsBuildingKitEligible(in bm, out var kitId))
+            {
+                continue;
+            }
+            var topo = catalog.GetConstructiveTopology(bm.BuildingId);
+            if (topo.CornerQuoins.Length == 0)
+            {
+                continue;
+            }
+
+            var reflexCoords = new List<(Vector3 Pos, float YBot, float YTop)>();
+            var acuteCoords = new List<(Vector3 Pos, float YBot, float YTop)>();
+            for (int qi = 0; qi < topo.CornerQuoins.Length; qi++)
+            {
+                ref readonly var qn = ref topo.CornerQuoins[qi];
+                var kind = SionTileMeshStaging.ClassifyCornerQuoin(in qn, out _);
+                if (kind == SionTileMeshStaging.KitCornerKind.Concave)
+                {
+                    reflexQuoinsFound++;
+                    reflexCoords.Add((qn.CornerOuterXz, qn.YBot, qn.YTop));
+                }
+                else if (kind == SionTileMeshStaging.KitCornerKind.AcuteConvex)
+                {
+                    acuteQuoinsFound++;
+                    acuteCoords.Add((qn.CornerOuterXz, qn.YBot, qn.YTop));
+                }
+            }
+            if (reflexCoords.Count == 0 && acuteCoords.Count == 0)
+            {
+                continue;
+            }
+
+            int pilasterSlot = SionKitCatalog.SlotIndex(kitId, SionKitPieceRole.CornerPilaster);
+            float storyH = SionKitCatalog.GetStoryHeightM(kitId);
+            ulong allMask = bm.ZoneCount >= 64 ? ulong.MaxValue : ((1UL << bm.ZoneCount) - 1UL);
+            SionTileMeshStaging.StageBuildingZoneKitInstances(
+                catalog, bm.BuildingId, allMask, null,
+                (slot, in inst) =>
+                {
+                    if (slot != pilasterSlot)
+                    {
+                        return;
+                    }
+                    convexPilastersChecked++;
+                    float py0 = inst.Position.Y;
+                    float py1 = py0 + inst.Scale.Y * storyH;
+                    for (int r = 0; r < reflexCoords.Count; r++)
+                    {
+                        var rc = reflexCoords[r];
+                        float dx = inst.Position.X - rc.Pos.X;
+                        float dz = inst.Position.Z - rc.Pos.Z;
+                        float yOv = MathF.Min(py1, rc.YTop) - MathF.Max(py0, rc.YBot);
+                        if (dx * dx + dz * dz < 0.01f && yOv > 0.25f)
+                        {
+                            reflexViolations++;
+                        }
+                    }
+                    for (int a = 0; a < acuteCoords.Count; a++)
+                    {
+                        var ac = acuteCoords[a];
+                        float dx = inst.Position.X - ac.Pos.X;
+                        float dz = inst.Position.Z - ac.Pos.Z;
+                        float yOv = MathF.Min(py1, ac.YTop) - MathF.Max(py0, ac.YBot);
+                        if (dx * dx + dz * dz < 0.01f && yOv > 0.25f)
+                        {
+                            acuteViolations++;
+                        }
+                    }
+                },
+                static (_, in _) => { });
+        }
+
+        Assert.True(reflexQuoinsFound > 100, $"Expected >100 reflex/concave corners across Sion, got {reflexQuoinsFound}.");
+        Assert.True(convexPilastersChecked > 100, $"Expected >100 valid convex pilasters checked, got {convexPilastersChecked}.");
+        Assert.Equal(0, reflexViolations);
+        Assert.Equal(0, acuteViolations);
+    }
+
+    [Fact]
+    public void WallBayUSpans_InsetCleanlyAtConvexPilasteredAndConcaveInnerCorners()
+    {
+        // 1. Deterministic synthetic segment + quoin verification (convex 90 deg at UMin, concave 90 deg at UMax)
+        var seg = new WallBaySegment(
+            SegIndex: 0,
+            T_U: Vector3.UnitX,
+            N_Out: Vector3.UnitZ,
+            PlaneD: 0f,
+            UMin: 0f,
+            UMax: 10f,
+            UMinInner: 0.45f,
+            UMaxInner: 10.45f,
+            YBot: 0f,
+            YTop: 9.3f,
+            WallThicknessM: 0.45f);
+
+        // Convex 90-deg corner at UMin (WingADir=+X, WingAOut=+Z, WingBDir=-Z, WingBOut=-X)
+        var convexQuoin = new CornerQuoinNode(
+            BuildingId: 1, CornerVertexId: 0, QuoinIndex: 0,
+            ZoneA: 1, SegA: 0, AIsMaxEnd: false,
+            ZoneB: 1, SegB: 1, BIsMaxEnd: true,
+            CornerOuterXz: Vector3.Zero,
+            WingADir: Vector3.UnitX, WingAOut: Vector3.UnitZ,
+            WingBDir: -Vector3.UnitZ, WingBOut: -Vector3.UnitX,
+            YBot: 0f, YTop: 9.3f, WingAThickM: 0.45f, WingBThickM: 0.45f);
+
+        // Concave/reflex 90-deg corner at UMax (WingADir=-X, WingAOut=+Z, WingBDir=+Z, WingBOut=-X)
+        var concaveQuoin = new CornerQuoinNode(
+            BuildingId: 1, CornerVertexId: 1, QuoinIndex: 1,
+            ZoneA: 1, SegA: 0, AIsMaxEnd: true,
+            ZoneB: 1, SegB: 2, BIsMaxEnd: false,
+            CornerOuterXz: new Vector3(10f, 0f, 0f),
+            WingADir: -Vector3.UnitX, WingAOut: Vector3.UnitZ,
+            WingBDir: Vector3.UnitZ, WingBOut: -Vector3.UnitX,
+            YBot: 0f, YTop: 9.3f, WingAThickM: 0.45f, WingBThickM: 0.45f);
+
+        Assert.Equal(SionTileMeshStaging.KitCornerKind.Convex, SionTileMeshStaging.ClassifyCornerQuoin(in convexQuoin, out float cAng));
+        Assert.InRange(cAng, 89.5f, 90.5f);
+        Assert.Equal(SionTileMeshStaging.KitCornerKind.Concave, SionTileMeshStaging.ClassifyCornerQuoin(in concaveQuoin, out float rAng));
+        Assert.InRange(rAng, 89.5f, 90.5f);
+
+        var quoins = new[] { convexQuoin, concaveQuoin };
+        var span = SionTileMeshStaging.ComputeSegmentKitUSpan(
+            in seg, SionKitId.ModernCommercial, zoneIndex: 1, segIndex: 0,
+            quoins, new ushort[] { 0 }, new ushort[] { 1 },
+            zoneCount: 4, eligibleZoneMask: 0b1111UL, targetZoneMask: 0b1111UL);
+
+        Assert.Equal(SionTileMeshStaging.KitCornerKind.Convex, span.MinCorner);
+        Assert.True(span.HasMinPilaster);
+        Assert.InRange(span.MinInsetM, 0.27f, 0.31f);
+        Assert.Equal(seg.UMin + span.MinInsetM, span.UStart, precision: 4);
+
+        Assert.Equal(SionTileMeshStaging.KitCornerKind.Concave, span.MaxCorner);
+        Assert.False(span.HasMaxPilaster);
+        Assert.True(span.MaxInsetM >= 0.45f, $"Concave end inset must clear miter + protrusion (>= 0.45 m), got {span.MaxInsetM:F3}.");
+        Assert.Equal(seg.UMax - span.MaxInsetM, span.UEnd, precision: 4);
+
+        // 2. Real Sion catalog check: verify emitted WallBay & CorniceEave instances stay strictly inside [UStart, UEnd]
+        SionMapData sion = SionMapLoader.Load();
+        SionCityCatalog catalog = Assert.IsType<SionCityCatalog>(sion.CityCatalog);
+        var replaced = SionKitCatalog.GetReplacedLandmarkBids();
+        int realConvexChecked = 0;
+        int realConcaveChecked = 0;
+
+        for (int bi = 0; bi < catalog.Buildings.Count && (realConvexChecked < 200 || realConcaveChecked < 200); bi++)
+        {
+            var bm = catalog.Buildings[bi];
+            if (replaced.Contains(bm.BuildingId) || !SionTileMeshStaging.IsBuildingKitEligible(in bm, out var kitId))
+            {
+                continue;
+            }
+            var zones = catalog.GetZonesForBuilding(bm.BuildingId);
+            var topo = catalog.GetConstructiveTopology(bm.BuildingId);
+            if (topo.CornerQuoins.Length == 0)
+            {
+                continue;
+            }
+            ulong eligibleMask = 0UL;
+            for (int z = 0; z < zones.Length; z++)
+            {
+                if (zones[z].Kind == CgaZoneKind.WallBay && zones[z].IsExterior && !zones[z].HasWindowOpenings &&
+                    !zones[z].IsOverpassDeck && !zones[z].IsElevatedSpan && zones[z].MaterialClass != CgaMaterialClass.FortressStone)
+                {
+                    eligibleMask |= 1UL << z;
+                }
+            }
+            for (int z = 0; z < zones.Length; z++)
+            {
+                if ((eligibleMask & (1UL << z)) == 0UL || !catalog.TryGetConstructiveZoneData(bm.BuildingId, z, out var zData))
+                {
+                    continue;
+                }
+                for (int si = 0; si < zData.Segments.Length; si++)
+                {
+                    ref readonly var s = ref zData.Segments[si];
+                    if (!SionTileMeshStaging.IsKitWindowedSegment(in s))
+                    {
+                        continue;
+                    }
+                    var uSpan = SionTileMeshStaging.ComputeSegmentKitUSpan(
+                        in s, kitId, z, si, topo.CornerQuoins,
+                        zData.QuoinIndicesMin[si], zData.QuoinIndicesMax[si],
+                        zones.Length, eligibleMask, eligibleMask);
+                    if (uSpan.HasMinPilaster)
+                    {
+                        Assert.True(uSpan.UStart >= s.UMin + 0.27f);
+                        realConvexChecked++;
+                    }
+                    if (uSpan.MinCorner == SionTileMeshStaging.KitCornerKind.Concave)
+                    {
+                        Assert.True(uSpan.UStart >= s.UMin + 0.34f);
+                        realConcaveChecked++;
+                    }
+                    if (uSpan.HasMaxPilaster)
+                    {
+                        Assert.True(uSpan.UEnd <= s.UMax - 0.27f);
+                        realConvexChecked++;
+                    }
+                    if (uSpan.MaxCorner == SionTileMeshStaging.KitCornerKind.Concave)
+                    {
+                        Assert.True(uSpan.UEnd <= s.UMax - 0.34f);
+                        realConcaveChecked++;
+                    }
+                }
+            }
+        }
+
+        Assert.True(realConvexChecked >= 200, $"Expected >=200 real Sion convex pilastered ends checked, got {realConvexChecked}.");
+        Assert.True(realConcaveChecked >= 50, $"Expected >=50 real Sion concave corner ends checked, got {realConcaveChecked}.");
+    }
+
+    [Fact]
+    public void ModernCommercial_CornerPilaster_BoundsAreSymmetricAndCompact()
+    {
+        string? dir = AppContext.BaseDirectory;
+        string? repoRoot = null;
+        while (!string.IsNullOrEmpty(dir))
+        {
+            if (System.IO.File.Exists(System.IO.Path.Combine(dir, "RustToDust.slnx")))
+            {
+                repoRoot = dir;
+                break;
+            }
+            dir = System.IO.Directory.GetParent(dir)?.FullName;
+        }
+        Assert.False(string.IsNullOrEmpty(repoRoot));
+
+        string relPath = SionKitCatalog.GetRelativeGlbPath(SionKitId.ModernCommercial, SionKitPieceRole.CornerPilaster);
+        Assert.DoesNotContain("chamfer_loggia", relPath, StringComparison.OrdinalIgnoreCase);
+
+        string fullPath = System.IO.Path.Combine(repoRoot!, relPath.Replace('/', System.IO.Path.DirectorySeparatorChar));
+        Assert.True(System.IO.File.Exists(fullPath), $"Missing ModernCommercial CornerPilaster GLB: {fullPath}");
+
+        DecodedKitMesh mesh = SionKitGlbDecoder.DecodeFile(fullPath, SionKitCatalog.GetFacadeStyle(SionKitId.ModernCommercial));
+        Assert.False(mesh.IsEmpty);
+
+        var min = new Vector3(float.PositiveInfinity);
+        var max = new Vector3(float.NegativeInfinity);
+        for (int i = 0; i < mesh.Positions.Length; i++)
+        {
+            min = Vector3.Min(min, mesh.Positions[i]);
+            max = Vector3.Max(max, mesh.Positions[i]);
+        }
+
+        float spanX = max.X - min.X;
+        float spanZ = max.Z - min.Z;
+        Assert.InRange(spanX, 0.45f, 0.65f);
+        Assert.InRange(spanZ, 0.45f, 0.65f);
+        Assert.True(MathF.Abs(min.X + max.X) <= 0.02f, $"Expected symmetric X bounds, got [{min.X:F3}, {max.X:F3}].");
+        Assert.True(MathF.Abs(min.Z + max.Z) <= 0.02f, $"Expected symmetric Z bounds, got [{min.Z:F3}, {max.Z:F3}].");
+        Assert.True(MathF.Abs(spanX - spanZ) <= 0.02f, $"Expected square symmetric footprint, got {spanX:F3} x {spanZ:F3}.");
+    }
 }

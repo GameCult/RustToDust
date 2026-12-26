@@ -116,7 +116,292 @@ namespace RustToDust.Core
     {
         public const float MinKitSegmentSpanUM = 1.65f;
         public const float MinKitSegmentSpanYM = 1.85f;
+        public const float MinPilasterInteriorAngleDeg = 65.0f;
+        public const float MinProtrudingBaySpanUM = 1.25f;
         public const float NarrowAlleyNoAwningClearWidthM = 4.5f;
+
+        public enum KitCornerKind : byte
+        {
+            None = 0,
+            Convex = 1,
+            Concave = 2,
+            AcuteConvex = 3,
+        }
+
+        public readonly record struct SegmentKitUSpan(
+            float UStart,
+            float UEnd,
+            KitCornerKind MinCorner,
+            KitCornerKind MaxCorner,
+            bool HasMinPilaster,
+            bool HasMaxPilaster,
+            float MinInsetM,
+            float MaxInsetM)
+        {
+            public float EffectiveSpanU => MathF.Max(0f, UEnd - UStart);
+        }
+
+        public static float GetCornerPilasterHalfWidthM(SionKitId kit) => kit switch
+        {
+            SionKitId.RonquozIndustrial => 0.30f,
+            SionKitId.ModernCommercial => 0.28f,
+            _ => 0.28f,
+        };
+
+        /// <summary>
+        /// Classifies an architectural wall corner (<see cref="CornerQuoinNode"/>) in XZ into
+        /// <see cref="KitCornerKind.Convex"/> (eligible for a CornerPilaster when interior angle &gt;= 65 deg),
+        /// <see cref="KitCornerKind.AcuteConvex"/> (interior angle &lt; 65 deg, pilaster suppressed),
+        /// <see cref="KitCornerKind.Concave"/> (reflex/re-entrant inner corner, pilaster suppressed),
+        /// or <see cref="KitCornerKind.None"/> (collinear/degenerate).
+        /// </summary>
+        public static KitCornerKind ClassifyCornerQuoin(in CornerQuoinNode qn, out float angleDeg)
+        {
+            float ax = qn.WingADir.X, az = qn.WingADir.Z;
+            float aLen = MathF.Sqrt(ax * ax + az * az);
+            float bx = qn.WingBDir.X, bz = qn.WingBDir.Z;
+            float bLen = MathF.Sqrt(bx * bx + bz * bz);
+            if (aLen < 1e-5f || bLen < 1e-5f)
+            {
+                angleDeg = 180f;
+                return KitCornerKind.None;
+            }
+            ax /= aLen; az /= aLen;
+            bx /= bLen; bz /= bLen;
+
+            float nax = qn.WingAOut.X, naz = qn.WingAOut.Z;
+            float naLen = MathF.Sqrt(nax * nax + naz * naz);
+            float nbx = qn.WingBOut.X, nbz = qn.WingBOut.Z;
+            float nbLen = MathF.Sqrt(nbx * nbx + nbz * nbz);
+            if (naLen < 1e-5f || nbLen < 1e-5f)
+            {
+                angleDeg = 180f;
+                return KitCornerKind.None;
+            }
+            nax /= naLen; naz /= naLen;
+            nbx /= nbLen; nbz /= nbLen;
+
+            float cosWings = Math.Clamp(ax * bx + az * bz, -1f, 1f);
+            angleDeg = MathF.Acos(cosWings) * (180f / MathF.PI);
+
+            // Positive => the meeting wing extends outward in front of the adjacent wall's exterior face (concave/reflex).
+            // Negative => the meeting wing bends inward behind the adjacent wall's exterior face (convex exterior corner).
+            float convScore = 0.5f * ((bx * nax + bz * naz) + (ax * nbx + az * nbz));
+            if (convScore > 0.05f)
+            {
+                return KitCornerKind.Concave;
+            }
+            if (convScore < -0.05f)
+            {
+                return angleDeg < MinPilasterInteriorAngleDeg ? KitCornerKind.AcuteConvex : KitCornerKind.Convex;
+            }
+            return KitCornerKind.None;
+        }
+
+        private static bool HasSuppressingSiblingQuoin(
+            ReadOnlySpan<CornerQuoinNode> quoins,
+            int quoinIndex)
+        {
+            ref readonly var target = ref quoins[quoinIndex];
+            for (int i = 0; i < quoins.Length; i++)
+            {
+                if (i == quoinIndex)
+                {
+                    continue;
+                }
+                ref readonly var other = ref quoins[i];
+                float dx = other.CornerOuterXz.X - target.CornerOuterXz.X;
+                float dz = other.CornerOuterXz.Z - target.CornerOuterXz.Z;
+                if (dx * dx + dz * dz > 0.0225f) // > 0.15 m apart
+                {
+                    continue;
+                }
+                float yOv = MathF.Min(other.YTop, target.YTop) - MathF.Max(other.YBot, target.YBot);
+                if (yOv < 0.25f)
+                {
+                    continue;
+                }
+                KitCornerKind ok = ClassifyCornerQuoin(in other, out _);
+                if (ok == KitCornerKind.Concave || ok == KitCornerKind.AcuteConvex)
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private static bool IsQuoinPilasterActive(
+            ReadOnlySpan<CornerQuoinNode> quoins,
+            int quoinIndex,
+            int zoneCount,
+            ulong eligibleZoneMask,
+            ulong targetZoneMask,
+            ulong deferQuoinZoneMask)
+        {
+            ref readonly var qn = ref quoins[quoinIndex];
+            if (ClassifyCornerQuoin(in qn, out _) != KitCornerKind.Convex)
+            {
+                return false;
+            }
+            if (qn.YTop - qn.YBot < MinKitSegmentSpanYM)
+            {
+                return false;
+            }
+            if (HasSuppressingSiblingQuoin(quoins, quoinIndex))
+            {
+                return false;
+            }
+            bool aEligible = qn.ZoneA < zoneCount && (eligibleZoneMask & (1UL << qn.ZoneA)) != 0UL;
+            bool bEligible = qn.ZoneB < zoneCount && (eligibleZoneMask & (1UL << qn.ZoneB)) != 0UL;
+            bool aValid = aEligible && (targetZoneMask & (1UL << qn.ZoneA)) != 0UL;
+            bool bValid = bEligible && (targetZoneMask & (1UL << qn.ZoneB)) != 0UL;
+            if (!aValid && !bValid)
+            {
+                return false;
+            }
+            if (deferQuoinZoneMask != 0UL)
+            {
+                bool aDefer = aEligible && (deferQuoinZoneMask & (1UL << qn.ZoneA)) != 0UL;
+                bool bDefer = bEligible && (deferQuoinZoneMask & (1UL << qn.ZoneB)) != 0UL;
+                if (aDefer || bDefer)
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        /// <summary>
+        /// Computes the mitered/inset U-span <c>[UStart, UEnd]</c> for tiling <c>WallBay</c> and <c>CorniceEave</c>
+        /// kit pieces along a wall segment so bays terminate cleanly against convex <c>CornerPilaster</c>s and stay
+        /// clear of perpendicular meeting walls at concave/reflex and acute inner corners.
+        /// </summary>
+        private static void EvalSegmentKitCornerEnd(
+            in WallBaySegment seg,
+            float pilasterHalfW,
+            int zoneIndex,
+            int segIndex,
+            ReadOnlySpan<CornerQuoinNode> quoins,
+            ReadOnlySpan<ushort> qIdxs,
+            bool isMax,
+            int zoneCount,
+            ulong eligibleZoneMask,
+            ulong targetZoneMask,
+            ulong deferQuoinZoneMask,
+            out KitCornerKind kind,
+            out bool hasPilaster,
+            out float insetM)
+        {
+            kind = KitCornerKind.None;
+            hasPilaster = false;
+            insetM = 0f;
+
+            float innerConcaveMiter = isMax
+                ? MathF.Max(0f, seg.UMaxInner - seg.UMax)
+                : MathF.Max(0f, seg.UMin - seg.UMinInner);
+            float innerConvexMiter = isMax
+                ? MathF.Max(0f, seg.UMax - seg.UMaxInner)
+                : MathF.Max(0f, seg.UMinInner - seg.UMin);
+
+            for (int i = 0; i < qIdxs.Length; i++)
+            {
+                int qi = qIdxs[i];
+                if ((uint)qi >= (uint)quoins.Length)
+                {
+                    continue;
+                }
+                ref readonly var qn = ref quoins[qi];
+                float yOv = MathF.Min(seg.YTop, qn.YTop) - MathF.Max(seg.YBot, qn.YBot);
+                if (yOv < 0.25f)
+                {
+                    continue;
+                }
+
+                KitCornerKind qk = ClassifyCornerQuoin(in qn, out float angDeg);
+                if (qk == KitCornerKind.Concave)
+                {
+                    kind = KitCornerKind.Concave;
+                    float halfRad = Math.Clamp(angDeg * 0.5f * (MathF.PI / 180f), 0.25f, 1.45f);
+                    float tanHalf = MathF.Max(0.45f, MathF.Tan(halfRad));
+                    float peerThick = (qn.ZoneA == zoneIndex && qn.SegA == segIndex) ? qn.WingBThickM : qn.WingAThickM;
+                    float baseMiter = MathF.Max(innerConcaveMiter, MathF.Max(0.25f, peerThick * 0.55f));
+                    float cInset = Math.Clamp(baseMiter + (0.25f / tanHalf), 0.35f, 0.95f);
+                    if (cInset > insetM)
+                    {
+                        insetM = cInset;
+                    }
+                }
+                else if (qk == KitCornerKind.AcuteConvex)
+                {
+                    if (kind != KitCornerKind.Concave)
+                    {
+                        kind = KitCornerKind.AcuteConvex;
+                    }
+                    float aInset = Math.Clamp(MathF.Max(0.25f, innerConvexMiter * 0.5f), 0.25f, 0.65f);
+                    if (aInset > insetM)
+                    {
+                        insetM = aInset;
+                    }
+                }
+                else if (qk == KitCornerKind.Convex)
+                {
+                    if (kind == KitCornerKind.None)
+                    {
+                        kind = KitCornerKind.Convex;
+                    }
+                    if (IsQuoinPilasterActive(quoins, qi, zoneCount, eligibleZoneMask, targetZoneMask, deferQuoinZoneMask))
+                    {
+                        hasPilaster = true;
+                        if (pilasterHalfW > insetM)
+                        {
+                            insetM = pilasterHalfW;
+                        }
+                    }
+                }
+            }
+
+            // Fallback when a concave miter is baked into UMinInner/UMaxInner without a paired CornerQuoinNode.
+            if (kind == KitCornerKind.None && innerConcaveMiter > 0.08f)
+            {
+                kind = KitCornerKind.Concave;
+                insetM = Math.Clamp(innerConcaveMiter + 0.25f, 0.35f, 0.95f);
+            }
+        }
+
+        public static SegmentKitUSpan ComputeSegmentKitUSpan(
+            in WallBaySegment seg,
+            SionKitId kitId,
+            int zoneIndex,
+            int segIndex,
+            ReadOnlySpan<CornerQuoinNode> quoins,
+            ReadOnlySpan<ushort> quoinIndicesMin,
+            ReadOnlySpan<ushort> quoinIndicesMax,
+            int zoneCount,
+            ulong eligibleZoneMask,
+            ulong targetZoneMask,
+            ulong deferQuoinZoneMask = 0UL)
+        {
+            float pilasterHalfW = GetCornerPilasterHalfWidthM(kitId);
+
+            EvalSegmentKitCornerEnd(
+                in seg, pilasterHalfW, zoneIndex, segIndex, quoins, quoinIndicesMin, isMax: false,
+                zoneCount, eligibleZoneMask, targetZoneMask, deferQuoinZoneMask,
+                out var minKind, out bool hasMinPilaster, out float minInset);
+            EvalSegmentKitCornerEnd(
+                in seg, pilasterHalfW, zoneIndex, segIndex, quoins, quoinIndicesMax, isMax: true,
+                zoneCount, eligibleZoneMask, targetZoneMask, deferQuoinZoneMask,
+                out var maxKind, out bool hasMaxPilaster, out float maxInset);
+
+            float uStart = seg.UMin + minInset;
+            float uEnd = seg.UMax - maxInset;
+            if (uEnd < uStart)
+            {
+                float mid = 0.5f * (seg.UMin + seg.UMax);
+                uStart = mid;
+                uEnd = mid;
+            }
+            return new SegmentKitUSpan(uStart, uEnd, minKind, maxKind, hasMinPilaster, hasMaxPilaster, minInset, maxInset);
+        }
 
         private readonly record struct NearbyWallSeg(
             ushort BuildingId,
@@ -1252,7 +1537,7 @@ namespace RustToDust.Core
                             continue;
                         }
                         ref readonly var seg = ref zData.Segments[si];
-                        float spanU = seg.UMax - seg.UMin;
+                        float rawSpanU = seg.UMax - seg.UMin;
                         // Ground kit bays directly at seg.YBot (matching cga_builder omit_render & ZONE_PLINTH top)
                         // so ground-floor walls never drop segments or float above the street/plaza plinth.
                         float baseY = seg.YBot;
@@ -1261,7 +1546,7 @@ namespace RustToDust.Core
                         if (!isWindowedThreshold)
                         {
                             if (!zoneIsKitCovered ||
-                                spanU < 0.05f ||
+                                rawSpanU < 0.05f ||
                                 spanY < 0.05f ||
                                 SegmentHasPreservedRenderTris(tile, in bh, z, zData, si))
                             {
@@ -1269,20 +1554,43 @@ namespace RustToDust.Core
                             }
                         }
 
+                        var uSpan = ComputeSegmentKitUSpan(
+                            in seg,
+                            kitId,
+                            z,
+                            si,
+                            topo.CornerQuoins,
+                            zData.QuoinIndicesMin[si],
+                            zData.QuoinIndicesMax[si],
+                            zoneCount,
+                            eligibleZoneMask,
+                            targetZoneMask,
+                            deferQuoinZoneMask);
+
+                        float spanU = uSpan.EffectiveSpanU;
+                        // Collapsed inset span: skip emitting kit pieces and preserve watertight RCGA wall underneath.
+                        if (spanU < 0.20f)
+                        {
+                            continue;
+                        }
+                        // On short segments (< 1.25 m raw or inset), suppress protruding bays/balconies/canopies/cornices
+                        // so kit geometry never overflows into adjacent corners or neighbors.
+                        bool suppressProtrudingBays = rawSpanU < MinProtrudingBaySpanUM || spanU < MinProtrudingBaySpanUM;
+
                         var prof = catalog.ConstructiveProfiles[zData.ProfileIndices[si]];
                         bool hasWinOvr = topo.TryGetWinOverride((byte)z, (byte)si, out _);
-                        bool isSolidFlank = !isWindowedThreshold || (!hasWinOvr && prof.ProcWinCols == 0 && kitId != SionKitId.RonquozIndustrial);
+                        bool isSolidFlank = !isWindowedThreshold || suppressProtrudingBays || (!hasWinOvr && prof.ProcWinCols == 0 && kitId != SionKitId.RonquozIndustrial);
 
                         bool segDecomp = zoneDecomp && (snapshot is not null
                             ? snapshot.HasSegmentDecomposedCells(buildingId, (byte)z, (byte)si)
                             : destruction!.HasSegmentDecomposedCells(buildingId, (byte)z, (byte)si));
                         SegmentCellGrid grid = segDecomp
-                            ? SegmentCellGrid.ForSegment(in seg, in prof, hasWinOvr, catalog.GetSegmentVisYBot(in seg, terrain), allowProceduralWindows: isWindowedThreshold && kitId != SionKitId.RonquozIndustrial)
+                            ? SegmentCellGrid.ForSegment(in seg, in prof, hasWinOvr, catalog.GetSegmentVisYBot(in seg, terrain), allowProceduralWindows: isWindowedThreshold && !suppressProtrudingBays && kitId != SionKitId.RonquozIndustrial)
                             : default;
 
-                        // Non-windowed fallback slivers emit a single centered WallSolid covering the segment span
-                        // so narrow/short wall patches never split across even columns away from segment mid.
-                        int nCols = isWindowedThreshold ? Math.Max(1, (int)MathF.Round(spanU / bayW)) : 1;
+                        // Non-windowed fallback slivers and short < 1.25 m spans emit a single centered WallSolid
+                        // covering the inset span so narrow patches never split across columns or overflow neighbors.
+                        int nCols = (isWindowedThreshold && !suppressProtrudingBays) ? Math.Max(1, (int)MathF.Round(spanU / bayW)) : 1;
                         float colW = spanU / nCols;
                         float scaleX = colW / bayW;
 
@@ -1299,9 +1607,10 @@ namespace RustToDust.Core
 
                         // CRITICAL ground-story rule: segments tagged GroundEntry (or lowest exterior wall zone when legacy
                         // unflagged) get GroundShop on story == 0 so stepped hillside facades mount doors on every street step.
-                        bool isGroundEntrySeg = isWindowedThreshold && ((prof.StructuralFlags & ConstructiveStructuralFlags.GroundEntry) != 0 ||
+                        bool isGroundEntrySeg = isWindowedThreshold && !suppressProtrudingBays &&
+                            ((prof.StructuralFlags & ConstructiveStructuralFlags.GroundEntry) != 0 ||
                             (!buildingHasAnyGroundEntryFlag && seg.YBot <= minExteriorWallY + 0.5f));
-                        bool isTopStorySeg = isWindowedThreshold && seg.YTop >= maxExteriorWallY - 0.6f;
+                        bool isTopStorySeg = isWindowedThreshold && !suppressProtrudingBays && seg.YTop >= maxExteriorWallY - 0.6f;
                         if (isTopStorySeg && !isSolidFlank)
                         {
                             topStoryWallSegs ??= new List<WallBaySegment>(8);
@@ -1328,9 +1637,40 @@ namespace RustToDust.Core
                             bool isGroundStory = story == 0 && isGroundEntrySeg;
                             bool isTopStory = isTopStorySeg && story == nStories - 1;
 
+                            // At unpilastered inset ends (concave/reflex or acute < 65 deg corners), seal the inset
+                            // masonry strip with a recessed flush WallSolid return so masking the RCGA wall never
+                            // opens a corner slit while protruding facade bays stay strictly inside [UStart, UEnd].
+                            if (emitInstances)
+                            {
+                                if (uSpan.MinInsetM > 0.02f && !uSpan.HasMinPilaster)
+                                {
+                                    float f0 = seg.UMin;
+                                    float f1 = uSpan.UStart;
+                                    if ((segPartialOcc is null || !IsBayOccluded(segPartialOcc, f0, f1, y0, y1)) &&
+                                        (!segDecomp || IsKitBayIntact(in seg, in grid, zData, si, buildingId, (byte)z, f0, f1, y0, y1, destruction, snapshot)))
+                                    {
+                                        Vector3 fPos = seg.LocalToWorld(0.5f * (f0 + f1), y0, -0.04f);
+                                        EmitInstance(kitId, SionKitPieceRole.WallSolid, new StagedKitInstance(
+                                            fPos, yawRad, new Vector3((f1 - f0) / bayW, scaleY, 1f), customData));
+                                    }
+                                }
+                                if (uSpan.MaxInsetM > 0.02f && !uSpan.HasMaxPilaster)
+                                {
+                                    float f0 = uSpan.UEnd;
+                                    float f1 = seg.UMax;
+                                    if ((segPartialOcc is null || !IsBayOccluded(segPartialOcc, f0, f1, y0, y1)) &&
+                                        (!segDecomp || IsKitBayIntact(in seg, in grid, zData, si, buildingId, (byte)z, f0, f1, y0, y1, destruction, snapshot)))
+                                    {
+                                        Vector3 fPos = seg.LocalToWorld(0.5f * (f0 + f1), y0, -0.04f);
+                                        EmitInstance(kitId, SionKitPieceRole.WallSolid, new StagedKitInstance(
+                                            fPos, yawRad, new Vector3((f1 - f0) / bayW, scaleY, 1f), customData));
+                                    }
+                                }
+                            }
+
                             for (int col = 0; col < nCols; col++)
                             {
-                                float u0 = seg.UMin + col * colW;
+                                float u0 = uSpan.UStart + col * colW;
                                 float u1 = u0 + colW;
 
                                 if (segPartialOcc is not null && IsBayOccluded(segPartialOcc, u0, u1, y0, y1))
@@ -1352,6 +1692,10 @@ namespace RustToDust.Core
                                 {
                                     continue;
                                 }
+
+                                bool nearConcaveCorner =
+                                    (col == 0 && uSpan.MinCorner == KitCornerKind.Concave) ||
+                                    (col == nCols - 1 && uSpan.MaxCorner == KitCornerKind.Concave);
 
                                 // Detect narrow opposing alleys (< 4.5 m clear width) once per ground bay on OldTownHeritage
                                 // so canopies never poke across pedestrian alleys (e.g. Rue des Châteaux) and blind
@@ -1379,7 +1723,7 @@ namespace RustToDust.Core
                                         ((uint)buildingId * 73856093u) ^ ((uint)z * 19349663u) ^
                                         ((uint)si * 83492791u) ^ ((uint)col * 2246822519u));
 
-                                    if (isNarrowAlley)
+                                    if (isNarrowAlley || nearConcaveCorner)
                                     {
                                         if ((col == 0 && nCols >= 3) || (bayHash % 100u) < 32u)
                                         {
@@ -1446,6 +1790,11 @@ namespace RustToDust.Core
                                     var rInst = new StagedKitInstance(pos, yawRad, new Vector3(scaleX, scaleY, 1f), customData);
                                     if (isGroundStory)
                                     {
+                                        if (nearConcaveCorner)
+                                        {
+                                            EmitInstance(kitId, SionKitPieceRole.WallSolid, in rInst);
+                                            continue;
+                                        }
                                         if (nCols >= 3 && col == 0)
                                         {
                                             EmitOptionalInstance("ronquoz_industrial_office_entry", in rInst);
@@ -1470,6 +1819,21 @@ namespace RustToDust.Core
                                 SionKitPieceRole role = ChooseBayRole(
                                     kitId, bm.MicroZone, buildingId, z, si, story, col,
                                     isGroundStory, isSolidFlank, isNarrowAlley, nCols, nStories, spanU);
+
+                                // Never emit deeply protruding balconies or shopfront canopies right into a concave corner.
+                                if (nearConcaveCorner)
+                                {
+                                    if (role == SionKitPieceRole.WallBalcony)
+                                    {
+                                        role = kitId == SionKitId.OldTownHeritage
+                                            ? SionKitPieceRole.WallWindowA
+                                            : SionKitPieceRole.WallWindowB;
+                                    }
+                                    else if (role == SionKitPieceRole.GroundShop && kitId != SionKitId.VissigenConcrete)
+                                    {
+                                        role = SionKitPieceRole.WallSolid;
+                                    }
+                                }
 
                                 var inst = new StagedKitInstance(
                                     pos,
@@ -1510,7 +1874,8 @@ namespace RustToDust.Core
                         }
 
                         // Cornice / Eave along top story eaves: ONLY emit when the supporting top-story wall bay
-                        // directly underneath is also intact and unoccluded (never leave floating eave beams).
+                        // directly underneath is also intact and unoccluded (never leave floating eave beams),
+                        // and tile strictly inside [UStart, UEnd] matching the inset WallBays beneath it.
                         if (isTopStorySeg)
                         {
                             float corniceY = seg.YTop - 0.10f;
@@ -1520,7 +1885,7 @@ namespace RustToDust.Core
                                                     ((segHash & 1u) == 0u);
                             for (int col = 0; col < nCols; col++)
                             {
-                                float u0 = seg.UMin + col * colW;
+                                float u0 = uSpan.UStart + col * colW;
                                 float u1 = u0 + colW;
                                 if (segPartialOcc is not null && IsBayOccluded(segPartialOcc, u0, u1, topStoryY0, topStoryY1))
                                 {
@@ -1565,7 +1930,8 @@ namespace RustToDust.Core
                     topStoryWallSegs, firstResolvedWallPal, isCivic, firstFacadeStyle, shutterAwningB, slotA,
                     EmitOptionalInstance);
 
-                // Corner pilasters at exterior corner vertices (CornerQuoinNode)
+                // Corner pilasters ONLY at exterior convex corners with interior angle >= 65 deg
+                // (never on concave/reflex inner corners or ultra-acute < 65 deg corners).
                 var quoins = topo.CornerQuoins;
                 if (quoins.Length > 0)
                 {
@@ -1573,29 +1939,13 @@ namespace RustToDust.Core
                     for (int qi = 0; qi < quoins.Length; qi++)
                     {
                         ref readonly var qn = ref quoins[qi];
-                        bool aEligible = qn.ZoneA < zoneCount && (eligibleZoneMask & (1UL << qn.ZoneA)) != 0UL;
-                        bool bEligible = qn.ZoneB < zoneCount && (eligibleZoneMask & (1UL << qn.ZoneB)) != 0UL;
-                        bool aValid = aEligible && (targetZoneMask & (1UL << qn.ZoneA)) != 0UL;
-                        bool bValid = bEligible && (targetZoneMask & (1UL << qn.ZoneB)) != 0UL;
-                        if (!aValid && !bValid)
+                        if (!IsQuoinPilasterActive(quoins, qi, zoneCount, eligibleZoneMask, targetZoneMask, deferQuoinZoneMask))
                         {
                             continue;
-                        }
-                        if (deferQuoinZoneMask != 0UL)
-                        {
-                            bool aDefer = aEligible && (deferQuoinZoneMask & (1UL << qn.ZoneA)) != 0UL;
-                            bool bDefer = bEligible && (deferQuoinZoneMask & (1UL << qn.ZoneB)) != 0UL;
-                            if (aDefer || bDefer)
-                            {
-                                continue;
-                            }
                         }
 
                         float qSpanY = qn.YTop - qn.YBot;
-                        if (qSpanY < MinKitSegmentSpanYM)
-                        {
-                            continue;
-                        }
+                        bool aValid = qn.ZoneA < zoneCount && (eligibleZoneMask & (1UL << qn.ZoneA)) != 0UL && (targetZoneMask & (1UL << qn.ZoneA)) != 0UL;
 
                         Vector3 bisector = qn.WingAOut + qn.WingBOut;
                         float bisLenSq = bisector.X * bisector.X + bisector.Z * bisector.Z;

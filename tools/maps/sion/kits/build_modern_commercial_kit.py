@@ -892,136 +892,68 @@ def build_wall_balcony_curved(mats: dict[str, bpy.types.Material]) -> bpy.types.
     return kb.finish()
 
 
-def build_corner_chamfer_loggia(mats: dict[str, bpy.types.Material]) -> bpy.types.Object:
-    """5. Chamfered / open corner loggia bay (Manor & Av. de France corners!).
+def build_corner_pilaster(mats: dict[str, bpy.types.Material]) -> bpy.types.Object:
+    """5. Symmetric 0.56 m x 3.10 m x 0.56 m modern architectural precast & anodized-aluminum corner pilaster.
 
-    2.50 m x 3.10 m corner bay with 0.45 m wall returns on BOTH flanks:
-      - Heavy square-tiled warm-white precast framing piers flanking a deep
-        open corner loggia cutout
-      - Bold 45-degree chamfered corner lintel & floor slab
-      - Angled interior glazed French loggia door + mullions + solid backing
-      - Sleek diagonal metal safety guardrail spanning the chamfered opening
+    Strictly centered and symmetric inside X in [-0.28, +0.28], Y_bl in [-0.28, +0.28]
+    (Z_gltf in [-0.28, +0.28]), Z_bl in [0.0, 3.10] — matching the centered 0.50-0.60 m
+    CornerPilaster contract of the other 4 Sion kits so 45-deg bisector placement at convex
+    corners never swings rear geometry through adjacent louvered curtain-glass bays.
     """
-    kb = KitBuilder("modern_commercial_corner_chamfer_loggia", mats)
-    hw = BAY_W * 0.5  # 1.25
-    # Deep corner loggia lies on the +X / -Y (right-front glTF +X/+Z) side
-    floor_top = 0.20
-    lintel_bot = 2.60
+    kb = KitBuilder("modern_commercial_corner_pilaster", mats)
+    hc = 0.280          # 0.56 m exact symmetric width & depth
+    ch = 0.052          # crisp modernist corner chamfer
 
-    # 1. Solid outer corner floor slab & top lintel slab with bold 45-deg chamfer
-    # Footprint in Blender XY (X right, -Y front street, +Y back inside building)
-    ch = 0.88  # generous architectural corner chamfer across (+X, -Y)
-    slab_xy = [
-        (-hw, -0.002),
-        (hw - ch, -0.002),
-        (hw, ch - 0.002),
-        (hw, 1.18),
-        (-hw, 1.18),
+    # 1. Recessed dark anodized-aluminum structural shadow-gap core shaft (full height 0..3.10)
+    core_hc = hc - 0.032  # 0.248
+    core_poly = [(-core_hc, -core_hc), (core_hc, -core_hc), (core_hc, core_hc), (-core_hc, core_hc)]
+    kb.add_prism_xy(core_poly, 0.0, BAY_H, "metal_dark", ao=0.68)
+
+    # 2. Five clean horizontal warm-white precast concrete drum courses with crisp dark reveals
+    #    matching the 0.60 m tiled facade module of modern_commercial_wall_precast_grid.
+    outer_hc = hc - 0.010  # 0.270 (leaves 10 mm for brushed aluminum corner trim fins inside +/-0.280)
+    pier_poly = [
+        (-outer_hc + ch, -outer_hc),
+        (outer_hc - ch, -outer_hc),
+        (outer_hc, -outer_hc + ch),
+        (outer_hc, outer_hc - ch),
+        (outer_hc - ch, outer_hc),
+        (-outer_hc + ch, outer_hc),
+        (-outer_hc, outer_hc - ch),
+        (-outer_hc, -outer_hc + ch),
     ]
-    kb.add_prism_xy(slab_xy, 0.0, floor_top, "concrete_slab", ao=0.84)
-    # Pale precast nosing strip along outer chamfered floor edge
-    nosing_xy = [
-        (-hw, -0.022),
-        (hw - ch, -0.022),
-        (hw + 0.020, ch - 0.002),
-        (hw, ch + 0.022),
-        (hw - ch - 0.012, 0.004),
-        (-hw, 0.004),
+    n_courses = 5
+    gap_h = 0.016
+    collar_h = 0.036
+    usable_h = BAY_H - 2.0 * collar_h
+    course_h = (usable_h - (n_courses - 1) * gap_h) / n_courses
+    for ic in range(n_courses):
+        cz0 = collar_h + ic * (course_h + gap_h)
+        cz1 = cz0 + course_h
+        kb.add_prism_xy(pier_poly, cz0, cz1, "wall_primary", ao=0.96)
+
+    # 3. Top and bottom dark anodized-aluminum shadow-gap base/cap collars (exact 0..3.10 lock)
+    collar_hc = hc - 0.016
+    collar_ch = ch * 0.85
+    collar_poly = [
+        (-collar_hc + collar_ch, -collar_hc),
+        (collar_hc - collar_ch, -collar_hc),
+        (collar_hc, -collar_hc + collar_ch),
+        (collar_hc, collar_hc - collar_ch),
+        (collar_hc - collar_ch, collar_hc),
+        (-collar_hc + collar_ch, collar_hc),
+        (-collar_hc, collar_hc - collar_ch),
+        (-collar_hc, -collar_hc + collar_ch),
     ]
-    kb.add_prism_xy(nosing_xy, 0.04, floor_top + 0.004, "stone_trim", ao=0.92)
+    kb.add_prism_xy(collar_poly, 0.0, collar_h - TUCK, "metal_dark", ao=0.78)
+    kb.add_prism_xy(collar_poly, BAY_H - collar_h + TUCK, BAY_H, "metal_dark", ao=0.80)
 
-    # Upper structural header beam (matches chamfered corner opening silhouette!)
-    kb.add_prism_xy(slab_xy, lintel_bot, BAY_H, "concrete_slab", ao=0.72)
-    # White soffit liner underside inside loggia + dark drip rim
-    soffit_xy = [
-        (-hw + 0.42, 0.04),
-        (hw - ch - 0.04, 0.04),
-        (hw - 0.04, ch + 0.04),
-        (hw - 0.04, 0.90),
-        (-hw + 0.42, 0.90),
-    ]
-    kb.add_prism_xy(soffit_xy, lintel_bot - 0.028, lintel_bot - TUCK, "frame_light", ao=0.68)
-
-    # Square-tiled precast fascia along BOTH exposed outer walls of the upper lintel
-    kb.add_tiled_panel_grid(-hw, hw - ch - 0.01, lintel_bot, BAY_H, y_front=-0.022, depth=0.020, tile_w=0.41, tile_h=0.50, gap=0.014)
-    # Diagonal chamfer fascia cladding panel (cleanly inset inside chamfer footprint)
-    kb.add_oriented_beam(
-        Vector((hw - ch + 0.008, -0.002, 0.5 * (lintel_bot + BAY_H))),
-        Vector((hw - 0.008, ch - 0.008, 0.5 * (lintel_bot + BAY_H))),
-        0.012, 0.5 * (BAY_H - lintel_bot) - 0.012, "wall_primary", ao=0.95,
-    )
-    # Dark architectural drip trim along underside of chamfer opening
-    kb.add_oriented_beam(
-        Vector((hw - ch + 0.006, 0.010, lintel_bot - 0.012)),
-        Vector((hw - 0.010, ch - 0.006, lintel_bot - 0.012)),
-        0.018, 0.014, "metal_dark", ao=0.78,
-    )
-
-    # 2. Heavy left precast framing pier (X in [-1.25, -0.80]) + right return pier (Y in [0.82, 1.18])
-    kb.add_box(-hw, -0.80, 0.0, 1.18, floor_top + TUCK, lintel_bot - TUCK,
-               "concrete_slab", face_mats={"+y": "interior_plaster"}, ao=0.72, face_ao={"+y": 0.92})
-    kb.add_tiled_panel_grid(-hw, -0.80, floor_top, lintel_bot, y_front=-0.022, depth=0.020, tile_w=0.44, tile_h=0.60, gap=0.014)
-    # Right-side return pier flanking the chamfer opening
-    kb.add_box(hw - 0.36, hw, ch - 0.002, 1.18, floor_top + TUCK, lintel_bot - TUCK,
-               "concrete_slab", face_mats={"+y": "interior_plaster"}, ao=0.72, face_ao={"+y": 0.92})
-    kb.add_tiled_panel_grid(hw - 0.36, hw, floor_top, lintel_bot, y_front=ch - 0.022, depth=0.020, tile_w=0.35, tile_h=0.60, gap=0.014)
-    # Side wall precast tile return on +X edge (single clean set, strictly <= 1.250 outer plane!)
-    for iz in range(4):
-        tz0 = floor_top + iz * 0.60 + 0.007
-        tz1 = floor_top + (iz + 1) * 0.60 - 0.007
-        kb.add_box(hw - 0.018, hw + 0.002, ch + 0.006, 1.17, tz0, tz1, "wall_primary", ao=0.93)
-    kb.add_box(hw - 0.018, hw + 0.002, ch + 0.006, 1.17, lintel_bot + 0.01, BAY_H - 0.01, "wall_primary", ao=0.93)
-
-    # 3. Closed solid rear interior core wall behind recessed loggia (tucked away from pier edges -> ZERO nm!)
-    kb.add_box(-0.80 + TUCK, hw - 0.36 - TUCK, 0.86, 1.18, floor_top + TUCK, lintel_bot - TUCK,
-               "concrete_slab", face_mats={"+y": "interior_plaster"}, ao=0.58, face_ao={"+y": 0.94})
-
-    # 4. Recessed interior glazed French door + fixed sidelight inside the loggia!
-    fy0, fy1 = 0.78, 0.855
-    gx0, gx1 = -0.79, hw - 0.37
-    mid_x = 0.12
-    kb.add_box(gx0, gx1, fy0, fy1, floor_top + TUCK, floor_top + 0.060, "metal_dark", ao=0.68)
-    kb.add_box(gx0, gx1, fy0, fy1, lintel_bot - 0.095, lintel_bot - 0.032, "metal_dark", ao=0.66)
-    kb.add_box(gx0, gx0 + 0.052, fy0, fy1, floor_top + 0.062, lintel_bot - 0.097, "metal_dark", ao=0.68)
-    kb.add_box(gx1 - 0.052, gx1, fy0, fy1, floor_top + 0.062, lintel_bot - 0.097, "metal_dark", ao=0.68)
-    kb.add_box(mid_x - 0.028, mid_x + 0.028, fy0 - 0.006, fy1 - 0.002, floor_top + 0.062, lintel_bot - 0.097, "metal_dark", ao=0.72)
-    # Brushed lever handle on interior loggia door
-    kb.add_box(mid_x + 0.038, mid_x + 0.105, fy0 - 0.030, fy0 + 0.002, 1.04, 1.075, "metal_galv", ao=0.88)
-    # Two dark-reflective opaque panes (unit [0,1] UV)
-    kb.add_glass_pane(gx0 + 0.054, mid_x - 0.030, 0.818, floor_top + 0.062, lintel_bot - 0.097)
-    kb.add_glass_pane(mid_x + 0.030, gx1 - 0.054, 0.818, floor_top + 0.062, lintel_bot - 0.097)
-
-    # Flush recessed loggia ceiling linear light fixture
-    kb.add_box(-0.28, 0.36, 0.42, 0.50, lintel_bot - 0.042, lintel_bot - 0.030, "metal_dark", ao=0.72)
-    kb.add_box(-0.24, 0.32, 0.435, 0.485, lintel_bot - 0.048, lintel_bot - 0.043, "frame_light", ao=0.98)
-
-    # 5. Bold wrap-around + chamfered dark-metal safety guardrail across open loggia
-    rail_z = 1.06
-    p_left = Vector((-0.80, 0.055, rail_z))
-    p_ch0 = Vector((hw - ch - 0.02, 0.055, rail_z))
-    p_ch1 = Vector((hw - 0.055, ch - 0.02, rail_z))
-    # Front horizontal segment
-    kb.add_oriented_beam(p_left, p_ch0, 0.024, 0.020, "metal_dark", ao=0.90)
-    # Chamfered diagonal segment
-    kb.add_oriented_beam(p_ch0, p_ch1, 0.024, 0.020, "metal_dark", ao=0.92)
-    # 3 slim horizontal mid-rails (modern Manor loggia look!)
-    for mz in (0.40, 0.62, 0.84):
-        kb.add_oriented_beam(Vector((p_left.x, p_left.y, mz)), Vector((p_ch0.x, p_ch0.y, mz)), 0.010, 0.009, "metal_galv", ao=0.84)
-        kb.add_oriented_beam(Vector((p_ch0.x, p_ch0.y, mz)), Vector((p_ch1.x, p_ch1.y, mz)), 0.010, 0.009, "metal_galv", ao=0.86)
-    # Sturdy vertical stanchion posts resting on floor slab
-    for sx, sy in ((-0.74, 0.055), (-0.18, 0.055), (p_ch0.x, p_ch0.y), (0.80, 0.42), (p_ch1.x, p_ch1.y)):
-        kb.add_box(sx - 0.018, sx + 0.018, sy - 0.018, sy + 0.018, floor_top + TUCK, rail_z - 0.018, "metal_dark", ao=0.86)
-
-    # Low concrete weather curb under loggia guardrail (stops rain runoff)
-    curb_xy = [
-        (-0.80, 0.012),
-        (hw - ch - 0.01, 0.012),
-        (hw - 0.012, ch - 0.01),
-        (hw - 0.095, ch + 0.02),
-        (hw - ch - 0.04, 0.098),
-        (-0.80, 0.098),
-    ]
-    kb.add_prism_xy(curb_xy, floor_top + TUCK, floor_top + 0.11, "concrete_slab", ao=0.86)
+    # 4. Symmetric brushed-aluminum cardinal vertical accent beads on all 4 faces (strictly <= +/-0.280)
+    bead_hw = 0.018
+    kb.add_box(-bead_hw, bead_hw, -hc, -outer_hc + 0.004, collar_h, BAY_H - collar_h, "metal_galv", ao=0.90)
+    kb.add_box(-bead_hw, bead_hw, outer_hc - 0.004, hc, collar_h, BAY_H - collar_h, "metal_galv", ao=0.90)
+    kb.add_box(-hc, -outer_hc + 0.004, -bead_hw, bead_hw, collar_h, BAY_H - collar_h, "metal_galv", ao=0.90)
+    kb.add_box(outer_hc - 0.004, hc, -bead_hw, bead_hw, collar_h, BAY_H - collar_h, "metal_galv", ao=0.90)
 
     return kb.finish()
 
@@ -1128,19 +1060,17 @@ def build_wall_balcony_curved_lod1(mats: dict[str, bpy.types.Material]) -> bpy.t
     return kb.finish()
 
 
-def build_corner_chamfer_loggia_lod1(mats: dict[str, bpy.types.Material]) -> bpy.types.Object:
-    kb = KitBuilder("modern_commercial_corner_chamfer_loggia_lod1", mats)
-    hw = BAY_W * 0.5
-    ch = 0.88
-    slab_xy = [(-hw, 0.0), (hw - ch, 0.0), (hw, ch), (hw, 1.18), (-hw, 1.18)]
-    kb.add_prism_xy(slab_xy, 0.0, 0.20, "concrete_slab", ao=0.84)
-    kb.add_prism_xy(slab_xy, 2.60, BAY_H, "wall_primary", ao=0.92)
-    kb.add_box(-hw, -0.80, 0.0, 1.18, 0.20 + TUCK, 2.60 - TUCK, "wall_primary", face_mats={"+y": "interior_plaster"}, ao=0.92)
-    kb.add_box(hw - 0.36, hw, ch, 1.18, 0.20 + TUCK, 2.60 - TUCK, "wall_primary", face_mats={"+y": "interior_plaster"}, ao=0.92)
-    kb.add_box(-0.80 + TUCK, hw - 0.36 - TUCK, 0.84, 1.18, 0.20 + TUCK, 2.60 - TUCK, "wall_primary", face_mats={"+y": "interior_plaster"}, ao=0.72)
-    kb.add_glass_pane(-0.78, hw - 0.38, 0.818, 0.24, 2.52, thick=0.020, ao=0.68)
-    kb.add_oriented_beam(Vector((-0.80, 0.055, 1.06)), Vector((hw - ch, 0.055, 1.06)), 0.028, 0.028, "metal_dark", ao=0.88)
-    kb.add_oriented_beam(Vector((hw - ch, 0.055, 1.06)), Vector((hw - 0.055, ch, 1.06)), 0.028, 0.028, "metal_dark", ao=0.88)
+def build_corner_pilaster_lod1(mats: dict[str, bpy.types.Material]) -> bpy.types.Object:
+    kb = KitBuilder("modern_commercial_corner_pilaster_lod1", mats)
+    hc = 0.280
+    ch = 0.052
+    pier_poly = [
+        (-hc + ch, -hc), (hc - ch, -hc),
+        (hc, -hc + ch), (hc, hc - ch),
+        (hc - ch, hc), (-hc + ch, hc),
+        (-hc, hc - ch), (-hc, -hc + ch),
+    ]
+    kb.add_prism_xy(pier_poly, 0.0, BAY_H, "wall_primary", ao=0.94)
     return kb.finish()
 
 
@@ -1159,7 +1089,7 @@ BUILDERS = [
     ("modern_commercial_wall_curtain_glass",  build_wall_curtain_glass,  build_wall_curtain_glass_lod1),
     ("modern_commercial_wall_precast_grid",   build_wall_precast_grid,   build_wall_precast_grid_lod1),
     ("modern_commercial_wall_balcony_curved", build_wall_balcony_curved, build_wall_balcony_curved_lod1),
-    ("modern_commercial_corner_chamfer_loggia", build_corner_chamfer_loggia, build_corner_chamfer_loggia_lod1),
+    ("modern_commercial_corner_pilaster",     build_corner_pilaster,     build_corner_pilaster_lod1),
     ("modern_commercial_roof_parapet_louver", build_roof_parapet_louver, build_roof_parapet_louver_lod1),
 ]
 

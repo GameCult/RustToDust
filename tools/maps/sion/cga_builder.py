@@ -1137,31 +1137,213 @@ def _zone_xz_y_within(zu: CgaZoneMesh, zv: CgaZoneMesh, xz_pad: float, y_tol: fl
     return False
 
 
+def _split_tris_connected_components(tris: np.ndarray) -> list[np.ndarray]:
+    """Split a (N, 3, 3) triangle soup into vertex-welded (5 mm) connected component index arrays."""
+    n_t = len(tris)
+    if n_t == 0:
+        return []
+    q = np.round(tris.reshape(-1, 3) * 200.0).astype(np.int64)
+    _, inv = np.unique(np.ascontiguousarray(q).view(np.dtype((np.void, 24))).ravel(), return_inverse=True)
+    ti = inv.reshape(n_t, 3)
+    parent = list(range(int(inv.max()) + 1))
+
+    def _find(x: int) -> int:
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    for a, b, c in ti:
+        ra, rb, rc = _find(int(a)), _find(int(b)), _find(int(c))
+        if ra != rb:
+            parent[rb] = ra
+            rb = ra
+        if ra != rc:
+            parent[rc] = ra
+
+    groups: dict[int, list[int]] = defaultdict(list)
+    for idx_t in range(n_t):
+        groups[_find(int(ti[idx_t, 0]))].append(idx_t)
+    return [np.asarray(idxs, dtype=np.int64) for idxs in groups.values()]
+
+
+def _tris_xz_y_contact(
+    sup_tris: np.ndarray,
+    sup_bmin: np.ndarray,
+    sup_bmax: np.ndarray,
+    comp_tris: np.ndarray,
+    comp_bmin: np.ndarray,
+    comp_bmax: np.ndarray,
+    xz_pad: float,
+    y_tol: float,
+    upward_only_sup: bool = False,
+) -> bool:
+    """True if any vertex/triangle pair between sup_tris and comp_tris meets within xz_pad horizontally and y_tol vertically."""
+    if (
+        sup_bmax[0] < comp_bmin[0] - xz_pad or sup_bmin[0] > comp_bmax[0] + xz_pad
+        or sup_bmax[2] < comp_bmin[2] - xz_pad or sup_bmin[2] > comp_bmax[2] + xz_pad
+        or sup_bmax[1] < comp_bmin[1] - y_tol or sup_bmin[1] > comp_bmax[1] + y_tol
+    ):
+        return False
+    ta = sup_tris
+    if upward_only_sup and len(ta) > 0:
+        cr = np.cross(ta[:, 1] - ta[:, 0], ta[:, 2] - ta[:, 0])
+        nl = np.linalg.norm(cr, axis=1)
+        ta_max_y = ta[:, :, 1].max(axis=1)
+        ta_min_y = ta[:, :, 1].min(axis=1)
+        up_mask = (
+            (nl > 1e-6)
+            & ((cr[:, 1] / np.maximum(1e-9, nl)) > 0.15)
+            & (ta_max_y >= comp_bmin[1] - y_tol)
+            & (ta_max_y <= comp_bmax[1] + 0.35)
+            & (ta_min_y >= comp_bmin[1] - y_tol - 0.55)
+        )
+        ta = ta[up_mask]
+    if len(ta) == 0 or len(comp_tris) == 0:
+        return False
+
+    tb = comp_tris
+    xz_pad2 = xz_pad * xz_pad
+    ta_min = ta.min(axis=1)
+    ta_max = ta.max(axis=1)
+    vb = np.unique(tb.reshape(-1, 3), axis=0)
+    vb_f = vb[vb[:, 1] <= comp_bmin[1] + (0.35 if upward_only_sup else max(0.35, float(comp_bmax[1] - comp_bmin[1])))]
+    if len(vb_f) == 0:
+        vb_f = vb
+    for p in vb_f:
+        if p[0] < sup_bmin[0] - xz_pad or p[0] > sup_bmax[0] + xz_pad:
+            continue
+        if p[2] < sup_bmin[2] - xz_pad or p[2] > sup_bmax[2] + xz_pad:
+            continue
+        cand = np.flatnonzero(
+            (ta_max[:, 0] >= p[0] - xz_pad) & (ta_min[:, 0] <= p[0] + xz_pad)
+            & (ta_max[:, 2] >= p[2] - xz_pad) & (ta_min[:, 2] <= p[2] + xz_pad)
+            & (ta_max[:, 1] >= p[1] - y_tol) & (ta_min[:, 1] <= p[1] + 0.35)
+        )
+        for ti in cand:
+            q = _pt_tri_closest_3d(p, ta[ti, 0], ta[ti, 1], ta[ti, 2])
+            dy = float(p[1] - q[1])
+            if -0.35 <= dy <= y_tol and ((p[0] - q[0]) ** 2 + (p[2] - q[2]) ** 2) <= xz_pad2:
+                return True
+
+    tb_min = tb.min(axis=1)
+    tb_max = tb.max(axis=1)
+    va = np.unique(ta.reshape(-1, 3), axis=0)
+    va_f = va[(va[:, 1] >= comp_bmin[1] - y_tol) & (va[:, 1] <= comp_bmax[1] + 0.35)]
+    for p in va_f:
+        if p[0] < comp_bmin[0] - xz_pad or p[0] > comp_bmax[0] + xz_pad:
+            continue
+        if p[2] < comp_bmin[2] - xz_pad or p[2] > comp_bmax[2] + xz_pad:
+            continue
+        cand = np.flatnonzero(
+            (tb_max[:, 0] >= p[0] - xz_pad) & (tb_min[:, 0] <= p[0] + xz_pad)
+            & (tb_max[:, 2] >= p[2] - xz_pad) & (tb_min[:, 2] <= p[2] + xz_pad)
+            & (tb_max[:, 1] >= p[1] - 0.35) & (tb_min[:, 1] <= p[1] + y_tol)
+        )
+        for ti in cand:
+            q = _pt_tri_closest_3d(p, tb[ti, 0], tb[ti, 1], tb[ti, 2])
+            dy = float(q[1] - p[1])
+            if -0.35 <= dy <= y_tol and ((p[0] - q[0]) ** 2 + (p[2] - q[2]) ** 2) <= xz_pad2:
+                return True
+    return False
+
+
+def _find_unsupported_roof_comp_tri_groups(
+    non_roof_groups: list[tuple[np.ndarray, np.ndarray, np.ndarray]],
+    roof_zone_tris: list[tuple[int, np.ndarray]],
+    y_tol: float = 0.60,
+    xz_pad: float = 0.55,
+    flat_y_tol: float = 0.35,
+) -> list[tuple[int, np.ndarray]]:
+    """Evaluate roof support PER CONNECTED SUB-COMPONENT (never per packed multi-wing RoofSegment zone).
+
+    Returns list of `(zone_index, tri_idx_arr)` for every disconnected roof sub-component unreachable
+    from non-roof support geometry via vertical/3D eave-buffered BFS. Flat slabs (`dy <= 0.45 m`)
+    must rest on an upward-facing supporting deck/wall-top/pier-top within `flat_y_tol` (default 0.35 m),
+    not merely brush past a vertical wall shaft.
+    """
+    comps: list[dict] = []
+    for rz_idx, tris in roof_zone_tris:
+        if len(tris) == 0:
+            continue
+        for idx_arr in _split_tris_connected_components(tris):
+            ct = tris[idx_arr]
+            pts = ct.reshape(-1, 3)
+            bmin = pts.min(axis=0)
+            bmax = pts.max(axis=0)
+            dy = float(bmax[1] - bmin[1])
+            comps.append({
+                "zone_index": rz_idx,
+                "idx_arr": idx_arr,
+                "tris": ct,
+                "bmin": bmin,
+                "bmax": bmax,
+                "is_flat": dy <= 0.45,
+                "supported": False,
+            })
+    if not comps or not non_roof_groups:
+        return []
+
+    for c in comps:
+        c_ytol = min(y_tol, flat_y_tol) if c["is_flat"] else y_tol
+        for st, sbmin, sbmax in non_roof_groups:
+            if _tris_xz_y_contact(
+                st, sbmin, sbmax, c["tris"], c["bmin"], c["bmax"],
+                xz_pad=xz_pad, y_tol=c_ytol, upward_only_sup=c["is_flat"],
+            ):
+                c["supported"] = True
+                break
+
+    for _ in range(8):
+        sup_list = [c for c in comps if c["supported"]]
+        if not sup_list or len(sup_list) == len(comps):
+            break
+        progressed = False
+        for c in comps:
+            if c["supported"]:
+                continue
+            c_ytol = min(y_tol, flat_y_tol) if c["is_flat"] else y_tol
+            for oc in sup_list:
+                if _tris_xz_y_contact(
+                    oc["tris"], oc["bmin"], oc["bmax"], c["tris"], c["bmin"], c["bmax"],
+                    xz_pad=min(xz_pad, 0.50), y_tol=c_ytol, upward_only_sup=c["is_flat"],
+                ):
+                    c["supported"] = True
+                    progressed = True
+                    break
+        if not progressed:
+            break
+
+    return [(c["zone_index"], c["idx_arr"]) for c in comps if not c["supported"]]
+
+
 def _find_unsupported_roof_zones(
     zones: list[CgaZoneMesh],
     y_tol: float = 0.60,
     xz_pad: float = 0.55,
 ) -> list[int]:
-    """Return indices of ZONE_ROOF_SEGMENT zones unreachable via 3D/eave-buffered support BFS from non-roof zones."""
-    roof_idxs = [z.zone_index for z in zones if z.zone_kind == ZONE_ROOF_SEGMENT]
-    if not roof_idxs:
-        return []
-    supported = {z.zone_index for z in zones if z.zone_kind != ZONE_ROOF_SEGMENT}
-    queue = list(supported)
-    while queue:
-        u = queue.pop(0)
-        zu = zones[u]
-        is_non_roof = zu.zone_kind in (ZONE_FLOOR_SLAB, ZONE_WALL_BAY, ZONE_PLINTH, ZONE_INTERIOR_CORE)
-        for v in roof_idxs:
-            if v in supported:
+    """Return indices of ZONE_ROOF_SEGMENT zones containing ANY disconnected sub-component
+    unreachable via per-component 3D/eave-buffered support BFS from non-roof zones.
+    """
+    roof_zone_tris: list[tuple[int, np.ndarray]] = []
+    non_roof_groups: list[tuple[np.ndarray, np.ndarray, np.ndarray]] = []
+    for z in zones:
+        if z.zone_kind == ZONE_ROOF_SEGMENT:
+            if (z.flags & (ZONE_FLAG_OVERPASS_DECK | ZONE_FLAG_ELEVATED_SPAN)) != 0:
                 continue
-            zv = zones[v]
-            if _zone_min_dist_3d(zu, zv, early_tol=y_tol) <= y_tol or (
-                is_non_roof and xz_pad > 0.0 and _zone_xz_y_within(zu, zv, xz_pad=xz_pad, y_tol=y_tol)
-            ):
-                supported.add(v)
-                queue.append(v)
-    return [v for v in roof_idxs if v not in supported]
+            rt = z.render_tris if len(z.render_tris) > 0 else z.col_tris
+            if len(rt) > 0:
+                roof_zone_tris.append((z.zone_index, rt))
+        elif z.zone_kind in (ZONE_FLOOR_SLAB, ZONE_WALL_BAY, ZONE_PLINTH, ZONE_INTERIOR_CORE):
+            st = z.col_tris if len(z.col_tris) > 0 else z.render_tris
+            if len(st) > 0:
+                non_roof_groups.append((st, z.bounds_min, z.bounds_max))
+    if not roof_zone_tris or not non_roof_groups:
+        return []
+    bad_comps = _find_unsupported_roof_comp_tri_groups(
+        non_roof_groups, roof_zone_tris, y_tol=y_tol, xz_pad=xz_pad, flat_y_tol=0.35,
+    )
+    return sorted({rz_idx for rz_idx, _ in bad_comps})
 
 
 def _concat_parts(parts: list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]]) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
@@ -7856,7 +8038,11 @@ def build_cga_building(
                 max_emitted_wall_y = max(max_emitted_wall_y, plate_hi)
                 for tfp in tier_fps_cur:
                     tier_coverage_layers.append((tfp, float(y0), float(bay_y_top)))
-                    tier_roof_plate_layers.append((tfp, plate_lo, plate_hi))
+                    # Only register a whole-tier roof support deck when wall tops across the tier sit at
+                    # a uniform elevation (<= 0.45 m spread). Multi-wing stepped tiers must prove support
+                    # per local wing elevation instead of smearing [plate_lo, plate_hi] over lower wings.
+                    if plate_hi - plate_lo <= 0.45:
+                        tier_roof_plate_layers.append((tfp, plate_lo, plate_hi))
                     support_surface_layers.append((tfp, plate_lo))
 
             # Horizontal FloorSlab at top of tier t_idx (strictly inset inside plinth_fps, 0 overhang)
@@ -8422,6 +8608,7 @@ def build_cga_building(
     # or outlier residual LiDAR patches) whose underside lacks support within 0.50m below.
     if (
         not is_hero_preserve
+        and micro_zone != MICRO_FORTRESS
         and not is_mauer
         and not is_stade_stand
         and not is_canopy_only
@@ -8450,7 +8637,14 @@ def build_cga_building(
             ltris = np.concatenate(cand_tris_list, axis=0)
             cr = np.cross(ltris[:, 1] - ltris[:, 0], ltris[:, 2] - ltris[:, 0])
             nlen = np.linalg.norm(cr, axis=1)
-            up = ltris[(cr[:, 1] / np.maximum(1e-9, nlen)) > 0.15]
+            t_max_y = ltris[:, :, 1].max(axis=1)
+            t_min_y = ltris[:, :, 1].min(axis=1)
+            up = ltris[
+                ((cr[:, 1] / np.maximum(1e-9, nlen)) > 0.15)
+                & (t_max_y >= float(comp["y0"]) - max_gap)
+                & (t_max_y <= float(comp["y1"]) + 0.35)
+                & (t_min_y >= float(comp["y0"]) - max_gap - 0.55)
+            ]
             if len(up) == 0:
                 return
             ax, az, ay = up[:, 0, 0], up[:, 0, 2], up[:, 0, 1]
@@ -8592,11 +8786,15 @@ def build_cga_building(
                     or sz0 > cz1_c + 0.85
                 ):
                     continue
-                # Partition upward faces by local elevation band so a tall hillside plinth or lower wall
-                # tier cannot pretend its downhill surface reaches an uphill roof at cy0_c.
+                # Partition upward faces by local elevation band so a tall hillside plinth or taller wing
+                # wall passing past cy0_c cannot pretend its surface supports a mid-story hover-lid at cy0_c.
                 st_min_y = st[:, :, 1].min(axis=1)
                 st_max_y = st[:, :, 1].max(axis=1)
-                st_band = st[(st_max_y >= cy0_c - gap_h) & (st_min_y <= cy1_c + 0.30)]
+                st_band = st[
+                    (st_max_y >= cy0_c - gap_h)
+                    & (st_max_y <= cy1_c + 0.30)
+                    & (st_min_y >= cy0_c - gap_h - 0.55)
+                ]
                 if len(st_band) == 0:
                     continue
                 su = _comp_xz_union(st_band, upward_only=True)
@@ -8652,7 +8850,7 @@ def build_cga_building(
             if not has_static_under:
                 continue
             for s_poly, sy0, sy1 in static_layer_polys:
-                if sy0 - flat_gap <= cy0 <= sy1 + flat_gap:
+                if (sy1 - sy0) <= 0.45 and sy0 - flat_gap <= cy0 <= sy1 + flat_gap:
                     sup_ok |= shapely.contains_xy(s_poly, low_xz[:, 0], low_xz[:, 1])
             matching_decks, wall_sup_polys = _matching_decks_for_comp(comp, flat_gap)
             for wp in wall_sup_polys:
@@ -8762,6 +8960,59 @@ def build_cga_building(
                     orphan_sb.add(sz.zone_index)
 
         _prune_zones_by_index(empty_r_idxs | orphan_sb)
+
+        # Final per-component 3D/upward-surface seating sweep matching the export & --verify-rcga gate
+        # so multi-wing packed RoofSegment zones can never smuggle a disconnected hover-lid past pruning.
+        if micro_zone != MICRO_FORTRESS:
+            nr_groups_post = [
+                (
+                    z.col_tris if len(z.col_tris) > 0 else z.render_tris,
+                    z.bounds_min,
+                    z.bounds_max,
+                )
+                for z in zones
+                if z.zone_kind in (ZONE_PLINTH, ZONE_WALL_BAY, ZONE_FLOOR_SLAB, ZONE_INTERIOR_CORE)
+                and (len(z.col_tris) > 0 or len(z.render_tris) > 0)
+            ]
+            rz_tris_post = [
+                (z.zone_index, z.render_tris)
+                for z in zones
+                if z.zone_kind == ZONE_ROOF_SEGMENT
+                and (z.flags & (ZONE_FLAG_OVERPASS_DECK | ZONE_FLAG_ELEVATED_SPAN)) == 0
+                and len(z.render_tris) > 0
+            ]
+            if nr_groups_post and rz_tris_post:
+                bad_post = _find_unsupported_roof_comp_tri_groups(
+                    nr_groups_post, rz_tris_post, y_tol=0.60, xz_pad=0.55, flat_y_tol=0.35,
+                )
+                if bad_post:
+                    bad_by_z: dict[int, list[np.ndarray]] = defaultdict(list)
+                    for bz_i, b_idxs in bad_post:
+                        bad_by_z[bz_i].append(b_idxs)
+                    drop_post_z: set[int] = set()
+                    for bz_i, arrs in bad_by_z.items():
+                        rz = zones[bz_i]
+                        n_rt = len(rz.render_tris)
+                        keep_m = np.ones(n_rt, dtype=bool)
+                        for a in arrs:
+                            keep_m[a] = False
+                        if not np.any(keep_m):
+                            drop_post_z.add(bz_i)
+                            continue
+                        rz.render_tris = rz.render_tris[keep_m]
+                        rz.render_mats = rz.render_mats[keep_m]
+                        rz.render_ao = rz.render_ao[keep_m]
+                        rz.render_uvs = rz.render_uvs[keep_m]
+                        rz.col_tris = rz.render_tris
+                        rz.col_mats = rz.render_mats
+                        pts_p = rz.render_tris.reshape(-1, 3)
+                        rz.bounds_min = pts_p.min(axis=0)
+                        rz.bounds_max = pts_p.max(axis=0)
+                        l2_si = zone_lod2_idx.get(bz_i)
+                        if l2_si is not None:
+                            lod2_solids[l2_si] = (rz.render_tris, pal["roof"])
+                    if drop_post_z:
+                        _prune_zones_by_index(drop_post_z)
 
         # Merge any post-prune leftover sliver RoofSegment (area < 9 m^2 or w_eff < 1.25 m)
         # into its nearest major RoofSegment so no isolated thin fin survives zone trimming.
@@ -10634,9 +10885,11 @@ def export_buildings_cga_bin(
         uint32 slabCount + slabCount * 40B ConstructiveFloorSlabMeta
     Returns (asset_fingerprint_hex, file_bytes).
     """
-    # Build-time structural gate: zero unsupported air-gap roof zones across all buildings
+    # Build-time structural gate: zero unsupported air-gap roof components across all non-fortress buildings
     floating_roof_failures: list[tuple[int, str, list[int]]] = []
     for b in buildings:
+        if b.micro_zone == MICRO_FORTRESS:
+            continue
         bad_rz = _find_unsupported_roof_zones(b.zones, y_tol=0.60, xz_pad=0.55)
         if bad_rz:
             floating_roof_failures.append((b.building_id, b.name, bad_rz))
@@ -11118,6 +11371,8 @@ def verify_rcga_outputs(sion_dir, raw_max_y_by_bid: dict[int, float] | None = No
     roof_containment_bids: list[int] = []
     roof_spike_fin_violations = 0
     roof_spike_fin_bids: list[int] = []
+    floating_roof_components = 0
+    floating_roof_bids: list[int] = []
     acute_wall_needles = 0
     acute_needle_bids: list[int] = []
     valere_corridor_violations = 0
@@ -11175,6 +11430,8 @@ def verify_rcga_outputs(sion_dir, raw_max_y_by_bid: dict[int, float] | None = No
             slab_boxes_xz: list[tuple[float, float, float, float]] = []
             roof_bmax_ys: list[float] = []
             roof_zone_stats: list[tuple[int, float, float, float, float, float, Polygon | MultiPolygon | None]] = []
+            verify_non_roof_groups: list[tuple[np.ndarray, np.ndarray, np.ndarray]] = []
+            verify_roof_zone_tris: list[tuple[int, np.ndarray]] = []
             has_any_wallbay = False
 
             for zi in range(z_cnt):
@@ -11203,6 +11460,12 @@ def verify_rcga_outputs(sion_dir, raw_max_y_by_bid: dict[int, float] | None = No
                 z_flags = zones_meta[first_z + zi][3]
                 is_elevated_or_deck = (z_flags & (ZONE_FLAG_OVERPASS_DECK | ZONE_FLAG_ELEVATED_SPAN)) != 0
                 c_pos = origin[None, :] + cv_arr.astype(np.float64) * scale[None, :]
+                if z_kind in (ZONE_PLINTH, ZONE_WALL_BAY, ZONE_FLOOR_SLAB, ZONE_INTERIOR_CORE) and ci_cnt >= 3:
+                    ct_v = c_pos[ci_arr.reshape(-1, 3)]
+                    verify_non_roof_groups.append((ct_v, c_pos.min(axis=0), c_pos.max(axis=0)))
+                elif z_kind == ZONE_ROOF_SEGMENT and not is_elevated_or_deck and ri_cnt >= 3:
+                    r_pos_v = origin[None, :] + rv_arr.astype(np.float64) * scale[None, :]
+                    verify_roof_zone_tris.append((zi, r_pos_v[ri_arr.reshape(-1, 3)]))
                 if zi == 0 and z_kind == ZONE_PLINTH:
                     plinth_verts_xz = c_pos[:, [0, 2]]
                     plinth_min_y = float(c_pos[:, 1].min())
@@ -11332,6 +11595,21 @@ def verify_rcga_outputs(sion_dir, raw_max_y_by_bid: dict[int, float] | None = No
                         roof_containment_violations += 1
                         roof_containment_bids.append(int(bid))
 
+            # Per-component floating-roof seating audit across all buildings (splits packed multi-wing RoofSegment zones)
+            if verify_roof_zone_tris and verify_non_roof_groups:
+                is_hero_monument = (
+                    (bid < len(buildings_meta) and buildings_meta[bid][4] == MICRO_FORTRESS)
+                    or any(k in b_name_cur for k in ("Valère", "Tourbillon", "Cathédrale", "Majorie", "Stade"))
+                )
+                if not is_hero_monument:
+                    bad_fc = _find_unsupported_roof_comp_tri_groups(
+                        verify_non_roof_groups, verify_roof_zone_tris,
+                        y_tol=0.60, xz_pad=0.55, flat_y_tol=0.35,
+                    )
+                    if bad_fc:
+                        floating_roof_components += len(bad_fc)
+                        floating_roof_bids.append(int(bid))
+
             # Whole-city roof spike / vertical-fin check
             if roof_zone_stats and not b_name_cur and bid < len(buildings_meta) and buildings_meta[bid][4] != MICRO_FORTRESS:
                 max_ys_r = [r[2] for r in roof_zone_stats]
@@ -11379,6 +11657,7 @@ def verify_rcga_outputs(sion_dir, raw_max_y_by_bid: dict[int, float] | None = No
         "roof_overshoot_violations": roof_overshoot_violations,
         "roof_containment_violations": roof_containment_violations,
         "roof_spike_fin_violations": roof_spike_fin_violations,
+        "floating_roof_components": floating_roof_components,
         "acute_wall_needles": acute_wall_needles,
         "valere_corridor_violations": valere_corridor_violations,
         "min_wallbay_height": round(min_wallbay_height, 4) if min_wallbay_height != float("inf") else 0.0,
@@ -11415,6 +11694,7 @@ def verify_rcga_outputs(sion_dir, raw_max_y_by_bid: dict[int, float] | None = No
         or roof_overshoot_violations != 0
         or roof_containment_violations != 0
         or roof_spike_fin_violations != 0
+        or floating_roof_components != 0
         or acute_wall_needles != 0
         or valere_corridor_violations != 0
         or tile_drift_count != 0
@@ -11426,6 +11706,7 @@ def verify_rcga_outputs(sion_dir, raw_max_y_by_bid: dict[int, float] | None = No
             f"open_perimeter_gaps={open_perimeter_gaps}, wallbay_pancakes={wallbay_pancakes}, "
             f"roof_overshoot={roof_overshoot_violations}, roof_containment={roof_containment_violations} (bids={roof_containment_bids[:12]}), "
             f"roof_spike_fins={roof_spike_fin_violations} (bids={roof_spike_fin_bids[:12]}), "
+            f"floating_roof_components={floating_roof_components} (bids={floating_roof_bids[:12]}), "
             f"acute_wall_needles={acute_wall_needles} (bids={acute_needle_bids[:12]}), "
             f"valere_corridor={valere_corridor_violations}, tile_drift={tile_drift_count}, slot_overflows={slot_overflows}"
         )

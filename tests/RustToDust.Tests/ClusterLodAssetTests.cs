@@ -2745,17 +2745,16 @@ namespace RustToDust.Tests
             Assert.InRange(hvacTris, 1, 12);
             Assert.True(hvacGlassArea >= 3.0, $"Expected ronquoz_industrial_roof_hvac glass >= 3.0 m^2, got {hvacGlassArea:F2}.");
 
-            // Non-flat freestanding props / corner loggia must retain -Z faces when scored
+            // Non-flat freestanding props / symmetric corner pilaster must retain -Z faces when scored
             ExportRcgaClodInputCommand.InspectSimplifiedKitProxy(
-                Path.Combine(kitsRoot, "modern_commercial", "modern_commercial_corner_chamfer_loggia.glb"),
+                Path.Combine(kitsRoot, "modern_commercial", "modern_commercial_corner_pilaster.glb"),
                 isFlatWall: false,
-                out int loggiaTris,
-                out double loggiaNegZArea,
-                out double loggiaGlassArea,
+                out int pilasterTris,
+                out double pilasterNegZArea,
+                out _,
                 out _);
-            Assert.InRange(loggiaTris, 1, 12);
-            Assert.True(loggiaNegZArea > 1.0, $"Expected chamfer_loggia -Z area > 1.0 m^2, got {loggiaNegZArea:F2}.");
-            Assert.True(loggiaGlassArea > 3.0, $"Expected chamfer_loggia glass > 3.0 m^2, got {loggiaGlassArea:F2}.");
+            Assert.InRange(pilasterTris, 1, 12);
+            Assert.True(pilasterNegZArea > 0.5, $"Expected modern_commercial_corner_pilaster -Z area > 0.5 m^2, got {pilasterNegZArea:F2}.");
 
             // Flat-wall protruding balconies, entries, and arcades must keep visible protruding side/soffit returns
             (string RelPath, string Label)[] protrudingFlat =

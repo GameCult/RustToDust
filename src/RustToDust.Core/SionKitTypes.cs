@@ -221,7 +221,7 @@ namespace RustToDust.Core
                     SionKitPieceRole.WallWindowB => "modern_commercial_wall_precast_grid",
                     SionKitPieceRole.WallBalcony => "modern_commercial_wall_balcony_curved",
                     SionKitPieceRole.WallSolid => "modern_commercial_wall_precast_grid",
-                    SionKitPieceRole.CornerPilaster => "modern_commercial_corner_chamfer_loggia",
+                    SionKitPieceRole.CornerPilaster => "modern_commercial_corner_pilaster",
                     SionKitPieceRole.CorniceEave => "modern_commercial_roof_parapet_louver",
                     _ => "modern_commercial_wall_precast_grid",
                 };
