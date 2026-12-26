@@ -126,7 +126,7 @@ public sealed partial class SionCuratedPropsRenderer : Node3D
 
     public void Sync(SionMapData sionMap, Godot.Vector3 camPos, SionCuratedPropDestructionState? destruction = null)
     {
-        if (sionMap.Streets.PopulatedTileCount == 0)
+        if (sionMap.Ground.PopulatedTileCount == 0 && sionMap.Streets.PopulatedTileCount == 0)
         {
             HideProps();
             return;
@@ -813,6 +813,55 @@ public sealed partial class SionCuratedPropsRenderer : Node3D
             {
                 groundY = p.RawY.Value;
                 groundNormal = Godot.Vector3.Up;
+            }
+            else if (sionMap.Ground.PopulatedTileCount > 0)
+            {
+                if (string.Equals(p.Grounding, "terrain", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (sionMap.Ground.TrySampleGroundHighest(p.X, p.Z, out float gy, out System.Numerics.Vector3 gn, minNormalY: 0.25f))
+                    {
+                        groundY = gy;
+                        groundNormal = new Godot.Vector3(gn.X, gn.Y, gn.Z);
+                    }
+                    else
+                    {
+                        groundY = p.RawY ?? sionMap.SampleBaseDemBilinear(p.X, p.Z);
+                        groundNormal = Godot.Vector3.Up;
+                    }
+                }
+                else
+                {
+                    bool found = sionMap.Ground.TrySampleGroundHighest(p.X, p.Z, out float gy, out System.Numerics.Vector3 gn, minNormalY: 0.45f);
+                    if (!found)
+                    {
+                        float fx = p.SinYaw;
+                        float fz = p.CosYaw;
+                        for (int step = 1; step <= 2 && !found; step++)
+                        {
+                            float dist = step * 0.6f;
+                            found = sionMap.Ground.TrySampleGroundHighest(
+                                p.X + fx * dist,
+                                p.Z + fz * dist,
+                                out gy,
+                                out gn,
+                                minNormalY: 0.45f);
+                        }
+                    }
+                    if (!found)
+                    {
+                        found = sionMap.Ground.TrySampleGroundHighest(p.X, p.Z, out gy, out gn, minNormalY: 0.25f);
+                    }
+                    if (found)
+                    {
+                        groundY = gy;
+                        groundNormal = new Godot.Vector3(gn.X, gn.Y, gn.Z);
+                    }
+                    else
+                    {
+                        groundY = p.RawY ?? sionMap.SampleBaseDemBilinear(p.X, p.Z);
+                        groundNormal = Godot.Vector3.Up;
+                    }
+                }
             }
             else if (string.Equals(p.Grounding, "terrain", StringComparison.OrdinalIgnoreCase))
             {

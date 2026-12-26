@@ -7,16 +7,16 @@ using RustToDust.Core;
 namespace RustToDust.Client;
 
 /// <summary>
-/// Streams 16x16 curbed Swiss street, plaza, SBB rail, and Stade pitch marking tiles
-/// from <c>streets_sion.rstr</c> (&lt;= 900m render distance, 1 MeshInstance3D per visible tile,
-/// <c>cull_back</c>).
+/// Streams 16x16 unified Sion ground TIN tiles from <c>ground_sion.rsgd</c> (all 16 surface
+/// classes across the +-1536m basin, falling back to <c>streets_sion.rstr</c> only if Ground
+/// is empty in synthetic tests; 1 MeshInstance3D per visible tile, <c>cull_back</c>).
 /// </summary>
 public partial class StreetRenderer : Node3D
 {
-    public const float RenderDistanceM = 460f;
-    public const float PreloadDistanceM = RenderDistanceM + 120f;
-    public const int MaxUploadsPerFrame = 2;
-    public const double MaxUploadBudgetMs = 1.5;
+    public const float RenderDistanceM = 4500f;
+    public const float PreloadDistanceM = 4800f;
+    public const int MaxUploadsPerFrame = 4;
+    public const double MaxUploadBudgetMs = 2.0;
 
     private sealed class StreetTileEntry
     {
@@ -28,11 +28,13 @@ public partial class StreetRenderer : Node3D
         public MeshInstance3D Instance = null!;
         public ShaderMaterial Material = null!;
         public ArrayMesh? Mesh;
-        public Texture? BoundBaseDem;
-        public bool HasBaseDem;
+        public Texture? BoundSurfaceTex;
+        public bool HasSurfaceTex;
+        public Texture? BoundVegTex;
+        public bool HasVegTex;
     }
 
-    private readonly List<StreetTileEntry> _tiles = new(240);
+    private readonly List<StreetTileEntry> _tiles = new(256);
     private readonly Dictionary<int, StreetTileEntry> _tileByIdx = new(256);
     private readonly SionAsyncTileStageQueue _stageQueue = new();
     private readonly Godot.Collections.Array _reusableArrays = CreateSurfaceTemplate();
@@ -40,6 +42,7 @@ public partial class StreetRenderer : Node3D
     private Shader? _shader;
     private TerrainPbrAssets? _pbrAssets;
     private string? _builtForDir;
+    private bool _useGroundCatalog;
     private Vector3 _lastCamPos = new(float.NaN, float.NaN, float.NaN);
     private int _lastSyncedDirtyRebakes = -1;
     private bool _hasUnloadedVisibleTile;
@@ -68,9 +71,12 @@ public partial class StreetRenderer : Node3D
         return arr;
     }
 
+    private static bool HasRenderableGroundOrStreets(SionMapData sionMap) =>
+        sionMap.Ground.PopulatedTileCount > 0 || sionMap.Streets.PopulatedTileCount > 0;
+
     public void Sync(MatchState state, TerrainRenderer terrainRenderer, Vector3 camPos)
     {
-        if (state.MapKind != ArenaMapKind.Sion || state.SionMap is null || state.SionMap.Streets.PopulatedTileCount == 0)
+        if (state.MapKind != ArenaMapKind.Sion || state.SionMap is null || !HasRenderableGroundOrStreets(state.SionMap))
         {
             Visible = false;
             return;
@@ -80,7 +86,7 @@ public partial class StreetRenderer : Node3D
 
     public void SyncBackdrop(SionMapData sionMap, TerrainRenderer terrainRenderer, Vector3 camPos)
     {
-        if (sionMap.Streets.PopulatedTileCount == 0)
+        if (!HasRenderableGroundOrStreets(sionMap))
         {
             Visible = false;
             return;
@@ -90,7 +96,7 @@ public partial class StreetRenderer : Node3D
 
     public void FlushVisibleTilesSync(MatchState state, TerrainRenderer terrainRenderer, Vector3 camPos)
     {
-        if (state.MapKind != ArenaMapKind.Sion || state.SionMap is null || state.SionMap.Streets.PopulatedTileCount == 0)
+        if (state.MapKind != ArenaMapKind.Sion || state.SionMap is null || !HasRenderableGroundOrStreets(state.SionMap))
         {
             Visible = false;
             return;
@@ -100,7 +106,7 @@ public partial class StreetRenderer : Node3D
 
     public void FlushVisibleTilesSync(SionMapData sionMap, TerrainRenderer terrainRenderer, Vector3 camPos)
     {
-        if (sionMap.Streets.PopulatedTileCount == 0)
+        if (!HasRenderableGroundOrStreets(sionMap))
         {
             Visible = false;
             return;
@@ -125,9 +131,12 @@ public partial class StreetRenderer : Node3D
         _pbrAssets ??= TerrainPbrLibrary.LoadOrFallback();
 
         Visible = true;
-        if (!IsBuilt || !string.Equals(_builtForDir, sionMap.DirectoryPath, StringComparison.OrdinalIgnoreCase))
+        bool wantGround = sionMap.Ground.PopulatedTileCount > 0;
+        if (!IsBuilt ||
+            _useGroundCatalog != wantGround ||
+            !string.Equals(_builtForDir, sionMap.DirectoryPath, StringComparison.OrdinalIgnoreCase))
         {
-            BuildTileEntries(sionMap);
+            BuildTileEntries(sionMap, wantGround);
             _lastCamPos = new Vector3(float.NaN, float.NaN, float.NaN);
             _lastSyncedDirtyRebakes = -1;
             _hasUnloadedVisibleTile = true;
@@ -180,7 +189,14 @@ public partial class StreetRenderer : Node3D
             float d2 = DistanceSqXzToTile(camPos.X, camPos.Z, t.Tx, t.Tz);
             if (!SynchronousStreaming && d2 <= preloadSq && t.Mesh is null)
             {
-                _stageQueue.EnqueueStreet(sionMap.Streets, t.Tx, t.Tz, t.TileIdx, d2);
+                if (_useGroundCatalog)
+                {
+                    _stageQueue.EnqueueGround(sionMap.Ground, t.Tx, t.Tz, t.TileIdx, d2);
+                }
+                else
+                {
+                    _stageQueue.EnqueueStreet(sionMap.Streets, t.Tx, t.Tz, t.TileIdx, d2);
+                }
             }
 
             // Never rear-cone cull street tiles inside RenderDistanceM: 192m tiles have a 136m half-diagonal
@@ -199,7 +215,9 @@ public partial class StreetRenderer : Node3D
             {
                 if (SynchronousStreaming)
                 {
-                    var staged = SionTileMeshStaging.BuildStreetTile(sionMap.Streets, t.Tx, t.Tz);
+                    var staged = _useGroundCatalog
+                        ? SionTileMeshStaging.BuildGroundTile(sionMap.Ground, t.Tx, t.Tz)
+                        : SionTileMeshStaging.BuildStreetTile(sionMap.Streets, t.Tx, t.Tz);
                     if (staged.IsEmpty)
                     {
                         t.Instance.Visible = false;
@@ -209,7 +227,14 @@ public partial class StreetRenderer : Node3D
                 }
                 else
                 {
-                    _stageQueue.EnqueueStreet(sionMap.Streets, t.Tx, t.Tz, t.TileIdx, d2 * 0.25f);
+                    if (_useGroundCatalog)
+                    {
+                        _stageQueue.EnqueueGround(sionMap.Ground, t.Tx, t.Tz, t.TileIdx, d2 * 0.25f);
+                    }
+                    else
+                    {
+                        _stageQueue.EnqueueStreet(sionMap.Streets, t.Tx, t.Tz, t.TileIdx, d2 * 0.25f);
+                    }
                     if (t.Instance.Visible)
                     {
                         t.Instance.Visible = false;
@@ -225,22 +250,31 @@ public partial class StreetRenderer : Node3D
                 continue;
             }
 
-            Texture? demTex = terrainRenderer.SionDemTex;
-            bool hasBaseDem = demTex is not null && terrainRenderer.SionDemGridRes > 1.5f && terrainRenderer.SionDemScaleSpan > 0f;
-            Texture effectiveDem = demTex ?? terrainRenderer.ZeroDemTex;
-            if (!ReferenceEquals(t.BoundBaseDem, effectiveDem) || t.HasBaseDem != hasBaseDem)
+            Texture? surfTex = terrainRenderer.SionSurfaceTex;
+            bool hasSurfTex = surfTex is not null;
+            if (!ReferenceEquals(t.BoundSurfaceTex, surfTex) || t.HasSurfaceTex != hasSurfTex)
             {
-                t.Material.SetShaderParameter("base_dem_tex", effectiveDem);
-                t.Material.SetShaderParameter("has_base_dem", hasBaseDem ? 1f : 0f);
-                if (hasBaseDem)
+                if (surfTex is not null)
                 {
-                    t.Material.SetShaderParameter("dem_min_y", terrainRenderer.SionDemMinY);
-                    t.Material.SetShaderParameter("dem_scale_span", terrainRenderer.SionDemScaleSpan);
-                    t.Material.SetShaderParameter("dem_grid_res", terrainRenderer.SionDemGridRes);
-                    t.Material.SetShaderParameter("map_size", terrainRenderer.MapSizeMeters);
+                    t.Material.SetShaderParameter("base_surface_tex", surfTex);
                 }
-                t.BoundBaseDem = effectiveDem;
-                t.HasBaseDem = hasBaseDem;
+                t.Material.SetShaderParameter("has_surface_tex", hasSurfTex ? 1f : 0f);
+                t.Material.SetShaderParameter("map_size", terrainRenderer.MapSizeMeters);
+                t.BoundSurfaceTex = surfTex;
+                t.HasSurfaceTex = hasSurfTex;
+            }
+
+            Texture? vegTex = terrainRenderer.SionVegDensityTex;
+            bool hasVegTex = vegTex is not null;
+            if (!ReferenceEquals(t.BoundVegTex, vegTex) || t.HasVegTex != hasVegTex)
+            {
+                if (vegTex is not null)
+                {
+                    t.Material.SetShaderParameter("veg_density_tex", vegTex);
+                }
+                t.Material.SetShaderParameter("has_veg_density", hasVegTex ? 1f : 0f);
+                t.BoundVegTex = vegTex;
+                t.HasVegTex = hasVegTex;
             }
 
             if (!t.Instance.Visible)
@@ -254,7 +288,7 @@ public partial class StreetRenderer : Node3D
         ActiveTileCount = active;
     }
 
-    private void BuildTileEntries(SionMapData sionMap)
+    private void BuildTileEntries(SionMapData sionMap, bool useGroundCatalog)
     {
         _stagingGeneration = _stageQueue.CancelAndBumpGeneration();
         for (int i = 0; i < _tiles.Count; i++)
@@ -267,16 +301,20 @@ public partial class StreetRenderer : Node3D
         _tiles.Clear();
         _tileByIdx.Clear();
 
-        var streets = sionMap.Streets;
-        for (int tz = 0; tz < SionStreetCatalog.TileGrid; tz++)
+        _useGroundCatalog = useGroundCatalog;
+        int tileGrid = useGroundCatalog ? SionGroundCatalog.TileGrid : SionStreetCatalog.TileGrid;
+        for (int tz = 0; tz < tileGrid; tz++)
         {
-            for (int tx = 0; tx < SionStreetCatalog.TileGrid; tx++)
+            for (int tx = 0; tx < tileGrid; tx++)
             {
-                if (!streets.HasTile(tx, tz))
+                bool hasTile = useGroundCatalog
+                    ? sionMap.Ground.HasTile(tx, tz)
+                    : sionMap.Streets.HasTile(tx, tz);
+                if (!hasTile)
                 {
                     continue;
                 }
-                int tileIdx = tz * SionStreetCatalog.TileGrid + tx;
+                int tileIdx = tz * tileGrid + tx;
                 var mat = new ShaderMaterial { Shader = _shader };
                 ApplyTerrainPbrParams(mat);
                 var mi = new MeshInstance3D
@@ -308,7 +346,8 @@ public partial class StreetRenderer : Node3D
 
     private void CommitStagedStreet(SionTileStageResult res)
     {
-        if (res.Generation != _stagingGeneration || res.Kind != SionTileStageKind.StreetRstr)
+        if (res.Generation != _stagingGeneration ||
+            (res.Kind != SionTileStageKind.GroundRsgd && res.Kind != SionTileStageKind.StreetRstr))
         {
             return;
         }
@@ -374,10 +413,10 @@ public partial class StreetRenderer : Node3D
 
     private static float DistanceSqXzToTile(float x, float z, int tx, int tz)
     {
-        float minX = -SionStreetCatalog.ArenaHalfExtent + tx * SionStreetCatalog.TileSizeMeters;
-        float maxX = minX + SionStreetCatalog.TileSizeMeters;
-        float minZ = -SionStreetCatalog.ArenaHalfExtent + tz * SionStreetCatalog.TileSizeMeters;
-        float maxZ = minZ + SionStreetCatalog.TileSizeMeters;
+        float minX = -SionGroundCatalog.ArenaHalfExtent + tx * SionGroundCatalog.TileSizeMeters;
+        float maxX = minX + SionGroundCatalog.TileSizeMeters;
+        float minZ = -SionGroundCatalog.ArenaHalfExtent + tz * SionGroundCatalog.TileSizeMeters;
+        float maxZ = minZ + SionGroundCatalog.TileSizeMeters;
         float dx = x < minX ? minX - x : (x > maxX ? x - maxX : 0f);
         float dz = z < minZ ? minZ - z : (z > maxZ ? z - maxZ : 0f);
         return dx * dx + dz * dz;

@@ -2271,6 +2271,16 @@ public partial class Main : Node3D
 
     private static TerrainField BuildMenuSionTerrain(SionMapData sionData)
     {
+        if (sionData.Ground.PopulatedTileCount > 0)
+        {
+            return TerrainField.LoadGroundCatalog(
+                sionData.Ground,
+                sionData.Metadata.SizeMeters,
+                sionData.Metadata.MinY,
+                sionData.Metadata.MaxY,
+                42UL);
+        }
+
         var terrain = TerrainField.LoadSharedHeightmap(
             sionData.Metadata.SizeMeters,
             sionData.Metadata.GridRes,

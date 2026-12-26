@@ -60,6 +60,7 @@ uniform float inner_span = 384.0;
 uniform float tex_size = 388.0;
 uniform float gutter_center = 2.5;
 uniform float is_sion = 0.0;
+uniform float is_sion_tin = 0.0;
 uniform vec2 desert_seed_offset = vec2(0.0, 0.0);
 uniform float tile_quads = 192.0;
 uniform vec4 neighbor_quads = vec4(192.0, 192.0, 192.0, 192.0); // (-X, +X, -Z, +Z)
@@ -362,6 +363,9 @@ float sample_world_height(vec2 world_xz, float has_delta) {
 	float border_dist = length(over);
 
 	if (is_sion > 0.5) {
+		if (is_sion_tin > 0.5 && has_outer_dem > 0.5) {
+			return clamp(sample_sion_outer_dem(world_xz), outer_height_min, outer_height_max);
+		}
 		if (border_dist <= 0.0) {
 			float base_h = sample_sion_inner_dem_fast(world_xz);
 			float edge_dist = half_arena - max(abs(world_xz.x), abs(world_xz.y));
@@ -957,14 +961,14 @@ void vertex() {
 	v_desert_mesa_w = 0.0;
 	if (is_sion > 0.5) {
 		float v_bdist = length(max(abs(v_world_pos.xz) - vec2(half_arena), vec2(0.0)));
-		if (has_outer_dem > 0.5 && (v_bdist > 0.0 || !is_inner_sion)) {
+		if (has_outer_dem > 0.5 && (is_sion_tin > 0.5 || v_bdist > 0.0 || !is_inner_sion)) {
 			float outer_step = max(16.0, outer_size / max(1.0, outer_dem_grid_res - 1.0));
 			float hC_out = sample_sion_outer_dem(v_world_pos.xz);
 			float hR_out = sample_sion_outer_dem(v_world_pos.xz + vec2(outer_step, 0.0));
 			float hU_out = sample_sion_outer_dem(v_world_pos.xz + vec2(0.0, outer_step));
 			vec3 n_out = normalize(vec3(hC_out - hR_out, outer_step, hC_out - hU_out));
 			float nw = smoothstep(0.0, 32.0, v_bdist);
-			if (nw < 0.999) {
+			if (is_sion_tin <= 0.5 && nw < 0.999) {
 				float inner_step = 1.0;
 				float hC_in = sample_sion_inner_dem_fast(v_world_pos.xz);
 				float hR_in = sample_sion_inner_dem_fast(v_world_pos.xz + vec2(inner_step, 0.0));

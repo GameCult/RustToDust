@@ -1,12 +1,11 @@
 shader_type spatial;
 render_mode cull_back, depth_draw_opaque;
 
-uniform sampler2D base_dem_tex : filter_linear, repeat_disable;
-uniform float dem_min_y = 0.0;
-uniform float dem_scale_span = 0.0;
-uniform float dem_grid_res = 1.0;
+uniform sampler2D base_surface_tex : source_color, filter_linear_mipmap, repeat_disable;
+uniform sampler2D veg_density_tex : filter_linear_mipmap, repeat_disable;
+uniform float has_surface_tex = 0.0;
+uniform float has_veg_density = 0.0;
 uniform float map_size = 3072.0;
-uniform float has_base_dem = 0.0;
 
 // 8-layer compressed TerrainPbrLibrary Texture2DArrays (shared with TerrainRenderer, 0 extra disk bytes)
 // 0=00_valais_cliff, 1=01_alpine_turf, 2=02_scree_rubble, 3=03_urban_paver,
@@ -19,6 +18,7 @@ uniform float pbr_layer_scales[8];
 uniform float has_pbr_array = 0.0;
 
 global uniform vec4 rtd_weather_surface;
+global uniform vec4 rtd_weather_wind;
 
 #include "res://sky_visibility_common.gdshaderinc"
 
@@ -204,53 +204,70 @@ void fragment() {
 
 	float cam_dist = length(CAMERA_POSITION_WORLD - wp);
 	float normal_fade = 1.0 - smoothstep(65.0, 185.0, cam_dist);
+	float px_m_y = max(0.008, fwidth(wp.y));
+	vec2 world_uv = clamp((wp.xz + map_size * 0.5) / max(1.0, map_size), vec2(0.0), vec2(1.0));
+	vec3 macro_ortho = (has_surface_tex > 0.5) ? texture(base_surface_tex, world_uv).rgb : vec3(0.11, 0.13, 0.07);
 
-	// Stadium pitch chalk lines overlay (surfaceClass == 7)
+	vec3 alb = vec3(0.06, 0.062, 0.068);
+	float rough = 0.84;
+	float metal = 0.02;
+	float spec_val = 0.44;
+	float pbr_ao = 1.0;
+	float surf_h = 0.5;
+	vec3 world_normal = wn;
+
+	// Low-frequency rotated asphalt ORMH sample breaks up long-avenue tiling and feeds puddle pooling
+	vec3 macro_alb;
+	vec2 macro_n;
+	vec4 macro_ormh;
+	sample_street_pbr(4, macro_uv, dpx_macro, dpy_macro, 4.3, macro_alb, macro_n, macro_ormh);
+	float macro_h = macro_ormh.a;
+
 	if (v_surf == 7) {
+		// Opaque mowed FC Sion Stade de Tourbillon turf + crisp white chalk pitch markings (zero discard hole)
+		vec3 t_alb;
+		vec2 t_n_rg;
+		vec4 t_ormh;
+		sample_street_pbr(1, wp.xz, dpx_xz, dpy_xz, 0.90, t_alb, t_n_rg, t_ormh);
+
+		float stripe_id = floor(u_m / 5.5);
+		float stripe_band = mod(stripe_id, 2.0);
+		vec3 pitch_base = vec3(0.066, 0.142, 0.040) * mix(0.91, 1.09, stripe_band) * mix(0.94, 1.06, macro_h);
+		alb = anchor_pbr_albedo(pitch_base, t_alb, 1, 0.36);
+		rough = clamp(mix(0.84, t_ormh.g, 0.65), 0.72, 0.95);
+		metal = 0.0;
+		spec_val = mix(0.32, t_ormh.b, 0.50);
+		pbr_ao = t_ormh.r;
+		surf_h = t_ormh.a;
+		world_normal = apply_xz_tangent_normal(wn, t_n_rg, 0.72 * normal_fade);
+
 		float half_l = 52.5;
 		float u_rel = u_m - half_l;
 		float lw = 0.14;
+		float aa_l = clamp(max(aa_u, aa_v), 0.015, 0.12);
 		float line = 0.0;
-		line = max(line, 1.0 - step(lw, abs(abs(u_rel) - half_l)));
-		line = max(line, 1.0 - step(lw, abs(abs(v_m) - w_road)));
-		line = max(line, 1.0 - step(lw, abs(u_rel)));
+		line = max(line, 1.0 - smoothstep(lw - aa_l, lw + aa_l, abs(abs(u_rel) - half_l)));
+		line = max(line, 1.0 - smoothstep(lw - aa_l, lw + aa_l, abs(abs(v_m) - w_road)));
+		line = max(line, 1.0 - smoothstep(lw - aa_l, lw + aa_l, abs(u_rel)));
 		float r_c = length(vec2(u_rel, v_m));
-		line = max(line, 1.0 - step(lw, abs(r_c - 9.15)));
-		line = max(line, 1.0 - step(0.32, r_c));
+		line = max(line, 1.0 - smoothstep(lw - aa_l, lw + aa_l, abs(r_c - 9.15)));
+		line = max(line, 1.0 - smoothstep(0.30 - aa_l, 0.34 + aa_l, r_c));
 		float au = abs(u_rel);
 		float av = abs(v_m);
-		if (au >= half_l - 16.5 - lw && au <= half_l && av <= 20.15 + lw) {
-			line = max(line, 1.0 - step(lw, abs(au - (half_l - 16.5))));
-			line = max(line, 1.0 - step(lw, abs(av - 20.15)));
+		if (au >= half_l - 16.5 - lw - aa_l && au <= half_l + aa_l && av <= 20.15 + lw + aa_l) {
+			line = max(line, 1.0 - smoothstep(lw - aa_l, lw + aa_l, abs(au - (half_l - 16.5))));
+			line = max(line, 1.0 - smoothstep(lw - aa_l, lw + aa_l, abs(av - 20.15)));
 		}
-		if (au >= half_l - 5.5 - lw && au <= half_l && av <= 9.15 + lw) {
-			line = max(line, 1.0 - step(lw, abs(au - (half_l - 5.5))));
-			line = max(line, 1.0 - step(lw, abs(av - 9.15)));
+		if (au >= half_l - 5.5 - lw - aa_l && au <= half_l + aa_l && av <= 9.15 + lw + aa_l) {
+			line = max(line, 1.0 - smoothstep(lw - aa_l, lw + aa_l, abs(au - (half_l - 5.5))));
+			line = max(line, 1.0 - smoothstep(lw - aa_l, lw + aa_l, abs(av - 9.15)));
 		}
-		if (line < 0.5) {
-			discard;
+		if (line > 0.005) {
+			alb = mix(alb, vec3(0.86, 0.86, 0.83), line * 0.92);
+			rough = mix(rough, 0.90, line);
+			world_normal = normalize(mix(world_normal, wn, line * 0.45));
 		}
-		NORMAL = normalize((VIEW_MATRIX * vec4(wn, 0.0)).xyz);
-		ALBEDO = vec3(0.86, 0.86, 0.83);
-		ROUGHNESS = 0.90;
-		METALLIC = 0.0;
-	} else {
-		vec3 alb = vec3(0.06, 0.062, 0.068);
-		float rough = 0.84;
-		float metal = 0.02;
-		float spec_val = 0.44;
-		float pbr_ao = 1.0;
-		float surf_h = 0.5;
-		vec3 world_normal = wn;
-
-		// Low-frequency rotated asphalt ORMH sample breaks up long-avenue tiling and feeds puddle pooling
-		vec3 macro_alb;
-		vec2 macro_n;
-		vec4 macro_ormh;
-		sample_street_pbr(4, macro_uv, dpx_macro, dpy_macro, 4.3, macro_alb, macro_n, macro_ormh);
-		float macro_h = macro_ormh.a;
-
-		if (v_surf == 0) {
+	} else if (v_surf == 0) {
 			// Dry Weathered Mineral-Grey Swiss Asphalt (layer 4: 04_asphalt)
 			vec3 p_alb;
 			vec2 p_n_rg;
@@ -541,6 +558,243 @@ void fragment() {
 			surf_h = mix(turf_ormh.a, grav_ormh.a, gravel_w);
 			vec2 mix_n = mix(turf_n_rg, grav_n_rg, gravel_w);
 			world_normal = apply_xz_tangent_normal(wn, mix_n, 0.88 * normal_fade);
+		} else if (v_surf == 9) {
+			// MeadowTurf (layer 1 anti-tiled + base_surface_tex macro anchor + wind gust ripple + hill limestone scree)
+			vec3 t1_alb;
+			vec2 t1_n_rg;
+			vec4 t1_ormh;
+			sample_street_pbr(1, wp.xz, dpx_xz, dpy_xz, 1.0, t1_alb, t1_n_rg, t1_ormh);
+			vec3 t2_alb;
+			vec2 t2_n_rg;
+			vec4 t2_ormh;
+			sample_street_pbr(1, macro_uv, dpx_macro, dpy_macro, 3.1, t2_alb, t2_n_rg, t2_ormh);
+
+			float anti_w = smoothstep(0.28, 0.72, vnoise2(wp.xz * 0.045 + vec2(2.3, -6.1)));
+			vec3 turf_pbr = mix(t1_alb, t2_alb, anti_w * 0.48);
+			vec2 turf_n = mix(t1_n_rg, t2_n_rg, anti_w * 0.45);
+			vec4 turf_ormh = mix(t1_ormh, t2_ormh, anti_w * 0.45);
+
+			vec3 target_meadow = (has_surface_tex > 0.5)
+				? mix(vec3(0.088, 0.124, 0.052), macro_ortho, 0.72)
+				: vec3(0.088, 0.124, 0.052);
+			float wind_spd = max(0.0, rtd_weather_wind.w);
+			vec2 wind_dir = (length(rtd_weather_wind.xz) > 0.01) ? normalize(rtd_weather_wind.xz) : vec2(0.8, 0.6);
+			float gust = sin(dot(wp.xz, wind_dir) * 0.24 - TIME * (1.2 + wind_spd * 0.22) + vnoise2(wp.xz * 0.08) * 3.5);
+			float gust_fade = (1.0 - smoothstep(140.0, 380.0, cam_dist)) * clamp(wind_spd * 0.12, 0.0, 0.55);
+			target_meadow *= (1.0 + gust * 0.055 * gust_fade);
+
+			alb = anchor_pbr_albedo(target_meadow, turf_pbr, 1, 0.42);
+			rough = clamp(turf_ormh.g, 0.76, 0.96);
+			metal = 0.0;
+			spec_val = turf_ormh.b;
+			pbr_ao = turf_ormh.r;
+			surf_h = turf_ormh.a;
+			world_normal = apply_xz_tangent_normal(wn, turf_n, 0.82 * normal_fade);
+
+			// Valere / Tourbillon limestone scree blend on elevated slopes
+			float slope = clamp(1.0 - wn.y, 0.0, 1.0);
+			float scree_w = smoothstep(0.24, 0.58, slope) * smoothstep(22.0, 58.0, wp.y);
+			if (scree_w > 0.01) {
+				vec3 sc_alb;
+				vec2 sc_n_rg;
+				vec4 sc_ormh;
+				sample_street_pbr(2, wp.xz, dpx_xz, dpy_xz, 0.85, sc_alb, sc_n_rg, sc_ormh);
+				vec3 scree_col = anchor_pbr_albedo(vec3(0.24, 0.23, 0.21) * mix(0.88, 1.12, macro_h), sc_alb, 2, 0.46);
+				alb = mix(alb, scree_col, scree_w);
+				rough = mix(rough, clamp(sc_ormh.g, 0.80, 0.96), scree_w);
+				pbr_ao = mix(pbr_ao, sc_ormh.r, scree_w);
+				surf_h = mix(surf_h, sc_ormh.a, scree_w);
+				world_normal = normalize(mix(world_normal, apply_xz_tangent_normal(wn, sc_n_rg, 0.95 * normal_fade), scree_w));
+			}
+		} else if (v_surf == 10) {
+			// VineyardSoil: Clavau terraced dry-stone retaining walls & vine-row canopy ribbing
+			vec3 t_alb;
+			vec2 t_n_rg;
+			vec4 t_ormh;
+			sample_street_pbr(1, wp.xz, dpx_xz, dpy_xz, 1.1, t_alb, t_n_rg, t_ormh);
+			vec3 s_alb;
+			vec2 s_n_rg;
+			vec4 s_ormh;
+			sample_street_pbr(2, wp.xz, dpx_xz, dpy_xz, 0.78, s_alb, s_n_rg, s_ormh);
+
+			float v_mac = vnoise2(wp.xz * 0.0055 + vec2(3.1, 7.7));
+			float v_mid = vnoise2(wp.xz * 0.019 + vec2(11.4, 2.9));
+			float v_mic = vnoise2(wp.xz * 0.052 + vec2(5.3, 19.1));
+			vec2 v_rot = vec2(wp.x * 0.92 + wp.z * 0.39, -wp.x * 0.39 + wp.z * 0.92);
+			vec2 p_cell = floor((v_rot + vec2((v_mac - 0.5) * 44.0, (v_mid - 0.5) * 38.0)) / 88.0);
+			float p_id = hash21(p_cell);
+			float p_space = mix(6.5, 10.5, fract(p_id * 3.7));
+			float p_coord = wp.y + (v_mac - 0.5) * 7.5 + (v_mid - 0.5) * 2.5 + v_rot.x * (p_id - 0.5) * 0.10;
+			float p_phase = fract(p_coord / p_space);
+			float p_fw = max(px_m_y, aa_xz * 0.14) / max(1.0, p_space);
+			float p_aa = clamp(p_fw * 1.35, 0.04, 0.42);
+			float p_aa_keep = 1.0 - smoothstep(0.30, 0.72, p_fw);
+			float p_wall = smoothstep(0.78 - p_aa, 0.86, p_phase) * (1.0 - smoothstep(0.89, 0.95 + p_aa, p_phase)) * p_aa_keep;
+			float p_shd = smoothstep(0.70 - p_aa, 0.78, p_phase) * (1.0 - smoothstep(0.78, 0.84 + p_aa, p_phase)) * p_aa_keep;
+			float p_break = smoothstep(0.30, 0.72, vnoise2(v_rot * 0.022 + p_id * 11.3));
+			float v_det_fade = 1.0 - smoothstep(1100.0, 1900.0, cam_dist);
+
+			vec3 v_olive = mix(vec3(0.072, 0.112, 0.044), vec3(0.112, 0.138, 0.054), v_mic);
+			vec3 v_emerald = mix(vec3(0.064, 0.118, 0.042), vec3(0.098, 0.144, 0.052), v_mid);
+			vec3 v_russet = mix(vec3(0.142, 0.104, 0.052), vec3(0.116, 0.114, 0.054), v_mic);
+			vec3 v_parcel = mix(mix(v_olive, v_emerald, smoothstep(0.20, 0.76, p_id)), v_russet, smoothstep(0.48, 0.88, fract(p_id * 7.3) * 0.65 + v_mac * 0.35));
+			float vine_row_rib = (0.5 + 0.5 * sin(p_phase * 25.1327 + v_mic * 2.4)) * p_aa_keep;
+			v_parcel *= mix(0.84, 1.14, vine_row_rib);
+			vec3 v_coh = mix(v_emerald, v_olive, smoothstep(0.32, 0.78, v_mac * 0.65 + v_mid * 0.35));
+			vec3 v_stone = vec3(0.34, 0.325, 0.295) * mix(0.86, 1.12, v_mic);
+			float wall_w = p_wall * p_break * 0.72 * v_det_fade;
+			vec3 v_det = mix(v_parcel, v_stone, p_wall * p_break * 0.68) * (1.0 - p_shd * p_break * 0.36);
+			vec3 v_target = mix(v_coh, v_det, v_det_fade);
+
+			vec3 vine_col = anchor_pbr_albedo(v_target, t_alb, 1, 0.32);
+			vec3 stone_col = anchor_pbr_albedo(v_stone, s_alb, 2, 0.42);
+			alb = mix(vine_col, stone_col, wall_w);
+			rough = clamp(mix(t_ormh.g, max(0.84, s_ormh.g), wall_w), 0.76, 0.96);
+			metal = 0.0;
+			spec_val = mix(t_ormh.b, s_ormh.b, wall_w);
+			pbr_ao = mix(t_ormh.r, s_ormh.r, wall_w) * (1.0 - p_shd * p_break * 0.24 * v_det_fade);
+			surf_h = mix(t_ormh.a, s_ormh.a, wall_w);
+			vec2 mix_n = mix(t_n_rg, s_n_rg, wall_w);
+			world_normal = apply_xz_tangent_normal(wn, mix_n, 0.86 * normal_fade);
+		} else if (v_surf == 11) {
+			// ForestFloor (layer 1/2 woodland floor + veg_density_tex canopy shade)
+			vec3 t_alb;
+			vec2 t_n_rg;
+			vec4 t_ormh;
+			sample_street_pbr(1, wp.xz, dpx_xz, dpy_xz, 1.15, t_alb, t_n_rg, t_ormh);
+			vec3 s_alb;
+			vec2 s_n_rg;
+			vec4 s_ormh;
+			sample_street_pbr(2, wp.xz, dpx_xz, dpy_xz, 0.90, s_alb, s_n_rg, s_ormh);
+
+			float litter_w = smoothstep(0.32, 0.74, vnoise2(wp.xz * 0.16 + vec2(-5.4, 3.8)));
+			vec3 veg_d = (has_veg_density > 0.5) ? texture(veg_density_tex, world_uv).rgb : vec3(0.45);
+			float canopy_shade = clamp(max(veg_d.r, veg_d.g), 0.0, 1.0);
+			vec3 humus_target = mix(vec3(0.062, 0.082, 0.040), vec3(0.074, 0.058, 0.040), litter_w);
+			if (has_surface_tex > 0.5) {
+				humus_target = mix(humus_target, macro_ortho * 0.85, 0.45);
+			}
+			humus_target *= mix(1.0, 0.64, canopy_shade * 0.72);
+			vec3 pbr_mix = mix(t_alb, s_alb, litter_w * 0.55);
+			alb = anchor_pbr_albedo(humus_target, pbr_mix, 1, 0.36);
+			rough = clamp(mix(t_ormh.g, s_ormh.g, litter_w * 0.55), 0.82, 0.97);
+			metal = 0.0;
+			spec_val = mix(t_ormh.b, s_ormh.b, litter_w * 0.55);
+			pbr_ao = mix(t_ormh.r, s_ormh.r, litter_w * 0.55) * mix(1.0, 0.72, canopy_shade);
+			surf_h = mix(t_ormh.a, s_ormh.a, litter_w * 0.55);
+			world_normal = apply_xz_tangent_normal(wn, mix(t_n_rg, s_n_rg, litter_w * 0.55), 0.88 * normal_fade);
+		} else if (v_surf == 12) {
+			// AlpineRock (biplanar layer 0 Valais limestone strata + layer 2 scree pockets)
+			bool use_side = wn.y < 0.65;
+			vec2 rock_uv = use_side ? side_uv : wp.xz;
+			vec2 rock_ddx = use_side ? dpx_side : dpx_xz;
+			vec2 rock_ddy = use_side ? dpy_side : dpy_xz;
+
+			vec3 r_alb;
+			vec2 r_n_rg;
+			vec4 r_ormh;
+			sample_street_pbr(0, rock_uv, rock_ddx, rock_ddy, 1.05, r_alb, r_n_rg, r_ormh);
+
+			float strata = 0.5 + 0.5 * sin(wp.y * 1.45 + vnoise2(wp.xz * 0.04) * 5.2);
+			vec3 rock_target = mix(vec3(0.185, 0.180, 0.174), vec3(0.275, 0.268, 0.256), strata) * mix(0.88, 1.12, macro_h);
+			if (has_surface_tex > 0.5) {
+				rock_target = mix(rock_target, macro_ortho * 1.05, 0.28);
+			}
+			alb = anchor_pbr_albedo(rock_target, r_alb, 0, 0.44);
+			rough = clamp(r_ormh.g, 0.74, 0.96);
+			metal = 0.0;
+			spec_val = r_ormh.b;
+			pbr_ao = r_ormh.r;
+			surf_h = r_ormh.a;
+			world_normal = use_side
+				? apply_side_tangent_normal(wn, side_t, side_b, r_n_rg, 0.95 * normal_fade)
+				: apply_xz_tangent_normal(wn, r_n_rg, 0.95 * normal_fade);
+
+			float ledge_w = smoothstep(0.68, 0.90, wn.y) * smoothstep(0.35, 0.72, macro_h);
+			if (ledge_w > 0.01) {
+				vec3 sc_alb;
+				vec2 sc_n_rg;
+				vec4 sc_ormh;
+				sample_street_pbr(2, wp.xz, dpx_xz, dpy_xz, 0.85, sc_alb, sc_n_rg, sc_ormh);
+				alb = mix(alb, anchor_pbr_albedo(vec3(0.21, 0.20, 0.19), sc_alb, 2, 0.48), ledge_w * 0.65);
+				rough = mix(rough, clamp(sc_ormh.g, 0.82, 0.96), ledge_w * 0.65);
+			}
+		} else if (v_surf == 13) {
+			// RiverShingle (layer 5 damp Rhone / La Sionne river cobble & bank shingle + base_surface_tex)
+			vec3 sh_alb;
+			vec2 sh_n_rg;
+			vec4 sh_ormh;
+			sample_street_pbr(5, wp.xz, dpx_xz, dpy_xz, 0.90, sh_alb, sh_n_rg, sh_ormh);
+
+			vec3 sh_target = (has_surface_tex > 0.5)
+				? mix(vec3(0.165, 0.162, 0.156), macro_ortho, 0.55)
+				: vec3(0.165, 0.162, 0.156);
+			sh_target *= mix(0.86, 1.12, macro_h);
+			alb = anchor_pbr_albedo(sh_target, sh_alb, 5, 0.52);
+			float damp_w = smoothstep(0.86, 0.98, wn.y) * (1.0 - smoothstep(0.55, 0.95, v_ao));
+			alb *= mix(1.0, 0.72, damp_w * 0.65);
+			rough = clamp(mix(sh_ormh.g, 0.34, damp_w * 0.55), 0.28, 0.95);
+			metal = 0.0;
+			spec_val = mix(sh_ormh.b, 0.68, damp_w * 0.50);
+			pbr_ao = sh_ormh.r;
+			surf_h = sh_ormh.a;
+			world_normal = apply_xz_tangent_normal(wn, sh_n_rg, 0.92 * normal_fade);
+		} else if (v_surf == 14) {
+			// CanalWall (biplanar layer 0 coursed Valais stone masonry + horizontal block joints + waterline darkening)
+			bool use_side = wn.y < 0.65;
+			vec2 wall_uv = use_side ? side_uv : wp.xz;
+			vec2 wall_ddx = use_side ? dpx_side : dpx_xz;
+			vec2 wall_ddy = use_side ? dpy_side : dpy_xz;
+
+			vec3 w_alb;
+			vec2 w_n_rg;
+			vec4 w_ormh;
+			sample_street_pbr(0, wall_uv, wall_ddx, wall_ddy, 0.58, w_alb, w_n_rg, w_ormh);
+
+			float course_h = 0.38;
+			float block_w = 0.78;
+			float course_idx = floor(wall_uv.y / course_h);
+			float stagger = mod(course_idx, 2.0) * 0.5;
+			float fy = fract(wall_uv.y / course_h);
+			float fx = fract(wall_uv.x / block_w + stagger);
+			float jy = min(fy, 1.0 - fy) * course_h;
+			float jx = min(fx, 1.0 - fx) * block_w;
+			float aa_j = clamp(max(aa_xz, px_m_y), 0.008, 0.05);
+			float joint_h = smoothstep(0.010, 0.018 + aa_j, jy);
+			float joint_v = smoothstep(0.010, 0.018 + aa_j, jx);
+			float stone_mask = use_side ? (joint_h * joint_v) : smoothstep(0.010, 0.018 + aa_j, min(fract(u_m), 1.0 - fract(u_m)));
+			float block_tint = mix(0.86, 1.12, hash21(vec2(floor(wall_uv.x / block_w + stagger), course_idx)));
+
+			vec3 masonry_target = vec3(0.245, 0.238, 0.226) * block_tint;
+			alb = anchor_pbr_albedo(masonry_target, w_alb, 0, 0.30);
+			alb = mix(vec3(0.095, 0.088, 0.078), alb, stone_mask);
+
+			// Waterline algae/damp darkening near canal floor (v_ao drops toward wall base)
+			float wl_damp = (1.0 - smoothstep(0.42, 0.86, v_ao)) * (use_side ? 1.0 : 0.25);
+			alb = mix(alb, alb * vec3(0.56, 0.62, 0.50), wl_damp * 0.72);
+			rough = clamp(mix(mix(0.94, w_ormh.g, stone_mask), 0.42, wl_damp * 0.55), 0.38, 0.96);
+			metal = 0.0;
+			spec_val = mix(w_ormh.b, 0.58, wl_damp * 0.45);
+			pbr_ao = mix(0.54, w_ormh.r, stone_mask);
+			surf_h = mix(0.16, w_ormh.a, stone_mask);
+			world_normal = use_side
+				? apply_side_tangent_normal(wn, side_t, side_b, w_n_rg, 0.85 * normal_fade)
+				: apply_xz_tangent_normal(wn, w_n_rg, 0.75 * normal_fade);
+		} else if (v_surf == 15) {
+			// SetbackGravel (layer 2 compacted alpine courtyard gravel, zero markings)
+			vec3 g_alb;
+			vec2 g_n_rg;
+			vec4 g_ormh;
+			sample_street_pbr(2, wp.xz, dpx_xz, dpy_xz, 0.62, g_alb, g_n_rg, g_ormh);
+
+			vec3 gravel_target = vec3(0.205, 0.198, 0.188) * mix(0.88, 1.12, macro_h);
+			alb = anchor_pbr_albedo(gravel_target, g_alb, 2, 0.48);
+			rough = clamp(max(0.84, g_ormh.g), 0.80, 0.97);
+			metal = 0.0;
+			spec_val = g_ormh.b;
+			pbr_ao = g_ormh.r;
+			surf_h = g_ormh.a;
+			world_normal = apply_xz_tangent_normal(wn, g_n_rg, 0.86 * normal_fade);
 		}
 
 		// Weathered Swiss Road Markings (strictly on SURF_ASPHALT == 0, never on Old Town cobble or civic plazas)
@@ -643,9 +897,13 @@ void fragment() {
 		// Rain wetness, crevice puddles, and Alpine snow via rtd_weather_surface
 		if (rtd_weather_surface.x + rtd_weather_surface.y > 0.002) {
 			float snow_in = clamp(rtd_weather_surface.y, 0.0, 1.0);
-			float snow_surf = (v_surf == 2 || v_surf == 3 || v_surf == 4 || v_surf == 8)
-				? 0.90
-				: ((v_surf == 0) ? (1.0 - smoothstep(0.25, 0.75, abs(v_m / max(1.5, w_road))) * 0.65) * 0.35 : 0.45);
+			float snow_surf = (v_surf == 9 || v_surf == 10 || v_surf == 11 || v_surf == 15 || v_surf == 7)
+				? 0.95
+				: ((v_surf == 12 || v_surf == 13 || v_surf == 14)
+					? smoothstep(0.45, 0.85, wn.y) * 0.85
+					: ((v_surf == 2 || v_surf == 3 || v_surf == 4 || v_surf == 8)
+						? 0.90
+						: ((v_surf == 0) ? (1.0 - smoothstep(0.25, 0.75, abs(v_m / max(1.5, w_road))) * 0.65) * 0.35 : 0.45)));
 			float crevice_fill = mix(0.68, 1.25, 1.0 - surf_h);
 			float snow_amt = clamp(snow_in * snow_surf * smoothstep(0.20, 0.72, macro_h * 0.45 + snow_in * 0.55) * crevice_fill, 0.0, 1.0);
 
@@ -675,20 +933,13 @@ void fragment() {
 		NORMAL = normalize((VIEW_MATRIX * vec4(world_normal, 0.0)).xyz);
 		float gutter_ao = pow(max(clamp(v_ao, 0.0, 1.0), 0.0001), 1.45);
 		ALBEDO = clamp(alb * mix(0.50, 1.02, gutter_ao), 0.0, 1.0);
-		float street_terrain_y = wp.y;
-		if (has_base_dem > 0.5 && rtd_sky_vis_params.w > 0.001) {
-			float max_idx = dem_grid_res - 1.0;
-			vec2 dem_uv = ((wp.xz + map_size * 0.5) / map_size * max_idx + 0.5) / dem_grid_res;
-			street_terrain_y = dem_min_y + textureLod(base_dem_tex, clamp(dem_uv, vec2(0.0), vec2(1.0)), 0.0).r * dem_scale_span;
-		}
 		vec3 bounce_gi;
 		apply_sky_visibility_and_bounce(
-			wp, world_normal, ALBEDO, street_terrain_y,
+			wp, world_normal, ALBEDO, wp.y,
 			clamp(pbr_ao * mix(0.45, 1.0, gutter_ao), 0.12, 1.0), 0.48,
 			AO, AO_LIGHT_AFFECT, bounce_gi);
 		EMISSION = bounce_gi;
 		ROUGHNESS = clamp(rough, 0.12, 1.0);
 		METALLIC = clamp(metal, 0.0, 1.0);
 		SPECULAR = clamp(spec_val, 0.0, 1.0);
-	}
 }
