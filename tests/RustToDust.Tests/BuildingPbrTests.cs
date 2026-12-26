@@ -154,6 +154,42 @@ public sealed class BuildingPbrTests
     }
 
     [Fact]
+    public void ClodBuildingShaders_PreserveEarlyZAndAnalyticalInteriorMappingContracts()
+    {
+        string repoRoot = FindRepoRoot();
+        string rcgaPath = Path.Combine(repoRoot, "client", "shaders", "clod_cluster_rcga.gdshader");
+        string kitPath = Path.Combine(repoRoot, "client", "shaders", "clod_cluster_kit.gdshader");
+        string commonPath = Path.Combine(repoRoot, "client", "sion_building_common.gdshaderinc");
+
+        string rcga = File.ReadAllText(rcgaPath);
+        string kit = File.ReadAllText(kitPath);
+        string common = File.ReadAllText(commonPath);
+
+        // Hard Pascal GTX 1070 Early-Z invariant: ZERO discard statements in RCGA or shared common include
+        Assert.DoesNotContain("discard;", rcga, StringComparison.Ordinal);
+        Assert.DoesNotContain("discard;", common, StringComparison.Ordinal);
+
+        // Single reflection & interior-mapping authority in sion_building_common (no duplicated far_glass_w override)
+        Assert.DoesNotContain("far_glass_w", rcga, StringComparison.Ordinal);
+        Assert.DoesNotContain("far_glass_w", kit, StringComparison.Ordinal);
+
+        // Continuous per-bay room coordinates + true building ID passed from CityKit & CityRcga
+        Assert.Contains("v_bldg_id", rcga, StringComparison.Ordinal);
+        Assert.Contains("v_bldg_id", kit, StringComparison.Ordinal);
+        Assert.Contains("v_bay_uv", kit, StringComparison.Ordinal);
+        Assert.Contains("v_bay_center_w", kit, StringComparison.Ordinal);
+
+        // Analytical 1/dir ray-box intersection, world room-cell hash, and 600-year Valais weathering contracts
+        Assert.Contains("eval_valais_glass_reflection", common, StringComparison.Ordinal);
+        Assert.Contains("cell_key", common, StringComparison.Ordinal);
+        Assert.Contains("inv_x", common, StringComparison.Ordinal);
+        Assert.Contains("inv_z", common, StringComparison.Ordinal);
+        Assert.Contains("windward_nw", common, StringComparison.Ordinal);
+        Assert.Contains("efflor_band", common, StringComparison.Ordinal);
+        Assert.Contains("bldg_age", common, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void MultiStoryWallBay_545cmHeightEmitsTwoNormalizedFullStoryApertureRows()
     {
         // A 5.45m WallBay (e.g. OldTown bldg=180 z[5], 4 window cols) normalizes to

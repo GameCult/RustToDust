@@ -50,10 +50,13 @@ varying flat int v_zone_idx;
 varying flat int v_pal_id;
 varying flat int v_facade_style;
 varying flat int v_bldg_slot;
+varying flat int v_bldg_id;
 varying flat int v_kit_slot;
 varying flat int v_is_civic;
 varying flat float v_kit_fade;
 varying float v_edge_ao;
+varying vec2 v_bay_uv;
+varying flat vec3 v_bay_center_w;
 
 #include "res://sky_visibility_common.gdshaderinc"
 #include "res://sion_building_common.gdshaderinc"
@@ -114,6 +117,7 @@ void vertex() {
 	vec3 world_pos = vec3(0.0);
 	int zone_idx = 0;
 	int local_slot = 0;
+	int bldg_id_out = 0;
 	int pal_id = 0;
 	int facade_style = 0;
 	int kit_slot = 0;
@@ -122,6 +126,8 @@ void vertex() {
 	float dmg = 0.0;
 	int strat_id = 1;
 	float kit_fade = 0.0;
+	vec2 bay_uv = vec2(0.5);
+	vec3 bay_center_w = vec3(0.0);
 
 	if (!hidden) {
 		if (ccw_winding && corner != 0u) {
@@ -206,6 +212,11 @@ void vertex() {
 
 			facade_style = (inst_wall_raw >> 6) & 3;
 			is_civic = (inst_wall_raw >> 5) & 1;
+			bldg_id_out = bldg_id_int;
+			float bay_w = (facade_style == 3) ? 5.0 : 2.50;
+			float bay_h = (facade_style == 3) ? 4.0 : 3.10;
+			bay_uv = clamp(vec2(pos.x / bay_w + 0.5, pos.y / bay_h), vec2(0.0), vec2(1.0));
+			bay_center_w = (MODEL_MATRIX * vec4(0.0, bay_h * 0.5, 0.0, 1.0)).xyz;
 			kit_fade = zone_decomposed
 				? 0.0
 				: clamp((bldg_dist - u_kit_fade_start_m) / max(u_kit_fade_end_m - u_kit_fade_start_m, 1e-4), 0.0, 1.0);
@@ -224,10 +235,13 @@ void vertex() {
 	v_pal_id = pal_id;
 	v_facade_style = facade_style;
 	v_bldg_slot = local_slot;
+	v_bldg_id = bldg_id_out;
 	v_kit_slot = kit_slot;
 	v_is_civic = is_civic;
 	v_kit_fade = kit_fade;
 	v_edge_ao = edge_ao;
+	v_bay_uv = bay_uv;
+	v_bay_center_w = bay_center_w;
 }
 
 void fragment() {
@@ -260,6 +274,10 @@ void fragment() {
 		v_edge_ao,
 		v_zone_idx,
 		v_bldg_slot,
+		v_bldg_id,
+		v_bay_uv,
+		v_bay_center_w,
+		true,
 		v_dmg,
 		v_strat_id,
 		true,
@@ -283,26 +301,6 @@ void fragment() {
 
 	vec3 final_wn = custom_normal ? surf_world_normal : wn_geo;
 	NORMAL = normalize((VIEW_MATRIX * vec4(final_wn, 0.0)).xyz);
-
-	if (v_pal_id == 11) {
-		vec3 to_cam = CAMERA_POSITION_WORLD - v_world_pos;
-		float cam_dist = length(to_cam);
-		float far_glass_w = smoothstep(55.0, 75.0, cam_dist) * clamp(1.0 - v_dmg, 0.0, 1.0);
-		if (far_glass_w > 0.001) {
-			vec3 vd = to_cam / max(cam_dist, 1e-4);
-			float ndv = clamp(dot(final_wn, vd), 0.0, 1.0);
-			float fres = 0.06 + 0.94 * pow(1.0 - ndv, 4.0);
-			vec3 rdir = reflect(-vd, final_wn);
-			float sky_g = smoothstep(-0.15, 0.45, rdir.y);
-			float night_f = clamp(rtd_lighting_env.x, 0.0, 1.0);
-			float overcast_dim = clamp(rtd_lighting_env.y, 0.15, 1.0);
-			vec3 sky_tint = mix(vec3(0.11, 0.145, 0.185), vec3(0.22, 0.285, 0.365), sky_g) * mix(0.55, 1.0, overcast_dim);
-			rough = mix(rough, min(rough, 0.12), far_glass_w);
-			spec = mix(spec, max(spec, 0.72), far_glass_w);
-			float refl_w = clamp(0.18 + fres * 0.65, 0.18, 0.78);
-			emiss = max(emiss, sky_tint * refl_w * (1.0 - night_f) * far_glass_w);
-		}
-	}
 
 	ALBEDO = albedo;
 	METALLIC = metal;
