@@ -992,7 +992,7 @@ namespace RustToDust.Tests
             const float cx = -178.0f;
             const float cz = -260.0f;
             session.TileSync.EnsureTileRegion(session.World, session.State.Terrain, cx, cz, halfTileRadius: 1);
-            session.TileSync.EnsureStreetTileResidentForWorldPos(session.World, streets, cx, cz, session.State.Terrain);
+            session.TileSync.EnsureStreetTileResidentForWorldPos(session.World, session.State.SionMap!.Ground, cx, cz, session.State.Terrain);
 
             float preStreetMaxY = streets.SampleStreetMaxY(cx, cz);
             Assert.True(float.IsFinite(preStreetMaxY), "Expected Rue du Grand-Pont street deck at (-177.5, -278.0)");

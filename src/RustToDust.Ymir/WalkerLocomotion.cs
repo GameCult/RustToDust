@@ -757,15 +757,9 @@ namespace RustToDust.Ymir
         private static bool IsDesertFloorSlab(TerrainField terrain, ulong stableId) =>
             !terrain.IsHeightmapMode && !terrain.IsTinMode && stableId == ArenaSession.GroundStableId;
 
-        private static bool IsHeightfieldStableId(ulong stableId) =>
+        private static bool IsTerrainGroundStableId(TerrainField? terrain, ulong stableId) =>
             stableId == ArenaSession.GroundStableId ||
-            Box3DPhysicsTileSync.IsHeightfieldTileStableId(stableId);
-
-        private static bool IsBuildingOrCoverStableId(ulong stableId) =>
-            (stableId >= ArenaSession.StaticBoxStableIdBase && stableId < ArenaSession.ContenderStableIdBase) ||
-            (stableId >= Box3DPhysicsTileSync.BuildingTileStableIdBase &&
-             stableId < Box3DPhysicsTileSync.TreeTileStableIdBase) ||
-            Box3DPhysicsTileSync.IsStreetTileStableId(stableId);
+            Box3DPhysicsTileSync.IsTerrainGroundStableId(terrain, stableId);
 
         public static float ComputeSwingEnvelope(float uSwing)
         {
@@ -847,13 +841,13 @@ namespace RustToDust.Ymir
 
             Vector3 hitN = new(hit.Normal.X, hit.Normal.Y, hit.Normal.Z);
             hitN = hitN.LengthSquared() > 1e-6f ? Vector3.Normalize(hitN) : Vector3.UnitY;
-            bool isStaticObstacle = !IsHeightfieldStableId(hit.StableId);
+            bool isStaticObstacle = !IsTerrainGroundStableId(terrain, hit.StableId);
             if (isStaticObstacle && hit.Point.Y >= terrY - 0.05f)
             {
                 return new WalkableSurfaceHit(true, hit.Point.Y, hitN, true);
             }
 
-            if (IsHeightfieldStableId(hit.StableId))
+            if (IsTerrainGroundStableId(terrain, hit.StableId))
             {
                 if (terrY < hit.Point.Y - 0.05f)
                 {
@@ -907,7 +901,7 @@ namespace RustToDust.Ymir
                 var rayHit = world.CastRayClosest((sole.X, rayTop, sole.Z), (0f, -0.55f, 0f));
                 if (rayHit.Hit &&
                     ArenaSession.IsStaticWorldStableId(rayHit.StableId) &&
-                    !IsHeightfieldStableId(rayHit.StableId) &&
+                    !IsTerrainGroundStableId(terrain, rayHit.StableId) &&
                     !IsDesertFloorSlab(terrain, rayHit.StableId) &&
                     !Box3DPhysicsTileSync.IsTreeTileStableId(rayHit.StableId) &&
                     MathF.Abs(sole.Y - rayHit.Point.Y) <= maxGapM)
@@ -924,7 +918,7 @@ namespace RustToDust.Ymir
                         ignoreLane: -1,
                         Box3DSoaQueryMask.Static);
                     if (capHit.Hit &&
-                        !IsHeightfieldStableId(capHit.StableId) &&
+                        !IsTerrainGroundStableId(terrain, capHit.StableId) &&
                         !IsDesertFloorSlab(terrain, capHit.StableId) &&
                         !Box3DPhysicsTileSync.IsTreeTileStableId(capHit.StableId) &&
                         MathF.Abs(sole.Y - capHit.Point.Y) <= maxGapM)
@@ -962,7 +956,7 @@ namespace RustToDust.Ymir
                 ignoreLane: lane,
                 Box3DSoaQueryMask.Static);
             if (!hit.Hit ||
-                (!includeHeightfield && (IsDesertFloorSlab(terrain, hit.StableId) || IsHeightfieldStableId(hit.StableId))) ||
+                (!includeHeightfield && (IsDesertFloorSlab(terrain, hit.StableId) || IsTerrainGroundStableId(terrain, hit.StableId))) ||
                 Box3DPhysicsTileSync.IsTreeTileStableId(hit.StableId))
             {
                 return false;
@@ -4575,7 +4569,7 @@ namespace RustToDust.Ymir
                         Box3DSoaQueryMask.Static);
                     if (wallHit.Hit &&
                         !IsDesertFloorSlab(terrain, wallHit.StableId) &&
-                        !IsHeightfieldStableId(wallHit.StableId) &&
+                        !IsTerrainGroundStableId(terrain, wallHit.StableId) &&
                         !Box3DPhysicsTileSync.IsTreeTileStableId(wallHit.StableId) &&
                         wallHit.Normal.Y < WalkerState.MaxWalkableNormalY)
                     {

@@ -1492,7 +1492,7 @@ namespace RustToDust.Ymir
                     break;
                 }
                 var hitPt = new Vector3(hit.Point.X, hit.Point.Y, hit.Point.Z);
-                if (IsStaticBuildingOrCoverStableId(hit.StableId) || Box3DPhysicsTileSync.IsHeightfieldTileStableId(hit.StableId))
+                if (IsStaticBuildingOrCoverStableId(hit.StableId) || Box3DPhysicsTileSync.IsTerrainGroundStableId(State.Terrain, hit.StableId))
                 {
                     hitDist = Vector3.Distance(origin, hitPt);
                     return true;
@@ -1927,7 +1927,14 @@ namespace RustToDust.Ymir
                         _tileSync.EnsureBuildingTileResidentForWorldPos(_world, State.SionCity, c.X, c.Z, rebuildDirtyResident: false);
                         if (State.SionMap?.Ground is { PopulatedTileCount: > 0 } ground)
                         {
-                            _tileSync.EnsureStreetTileResidentForWorldPos(_world, ground, c.X, c.Z, State.Terrain);
+                            State.Terrain.MapWorldToTile(c.X, c.Z, out int cx, out int cz);
+                            for (int tz = Math.Max(0, cz - 1); tz <= Math.Min(SionGroundCatalog.TileGrid - 1, cz + 1); tz++)
+                            {
+                                for (int tx = Math.Max(0, cx - 1); tx <= Math.Min(SionGroundCatalog.TileGrid - 1, cx + 1); tx++)
+                                {
+                                    _tileSync.EnsureStreetTileResident(_world, ground, tx, tz, State.Terrain);
+                                }
+                            }
                         }
                         else
                         {
@@ -2121,6 +2128,14 @@ namespace RustToDust.Ymir
                 if (c.IsGroundedActive)
                 {
                     Box3DPhysicsTileSync.MarkTileFootprint(terrain, streetNeeded, c.X, c.Z, marginMeters: 48f);
+                }
+            }
+            for (int i = 0; i < state.Spectators.Spectators.Count; i++)
+            {
+                var s = state.Spectators.Spectators[i];
+                if (s.Alive && s.Stance != SpectatorStance.Neutral)
+                {
+                    Box3DPhysicsTileSync.MarkTileFootprint(terrain, streetNeeded, s.X, s.Z, marginMeters: 8f);
                 }
             }
             for (int i = 0; i < state.OrbitalDrop.ActivePods.Count; i++)
@@ -4838,6 +4853,11 @@ namespace RustToDust.Ymir
                 else
                 {
                     checkRoofSupport = false;
+                    if (centerUnderOverpass)
+                    {
+                        ghCenterRaw = float.NegativeInfinity;
+                        centerGap = float.PositiveInfinity;
+                    }
                 }
             }
             if (!isTin && !checkRoofSupport && isSion && streets is not null && centerGap <= 1.5f)
@@ -4901,9 +4921,10 @@ namespace RustToDust.Ymir
                 Vector3 r = Vector3.Transform(corners[k], q);
                 Vector3 wp = pos + r;
                 float gh = isTin ? terrain.SampleHeight(wp.X, wp.Z) : (terrain.SampleHeight(wp.X, wp.Z) + streetLift);
-                if (checkRoofSupport)
+                bool cornerUnderOverpass = isTin && gh > pos.Y + 0.5f;
+                if (world is not null && (checkRoofSupport || cornerUnderOverpass))
                 {
-                    var cornerRoof = world!.CastCapsuleClosest(
+                    var cornerRoof = world.CastCapsuleClosest(
                         (wp.X, pos.Y + 0.5f, wp.Z),
                         0.12f,
                         0f,
@@ -4914,7 +4935,11 @@ namespace RustToDust.Ymir
                         !cornerRoof.StartedSolid &&
                         IsStaticDriveSurfaceStableId(cornerRoof.StableId))
                     {
-                        gh = centerUnderOverpass ? cornerRoof.Point.Y : MathF.Max(gh, cornerRoof.Point.Y);
+                        gh = (centerUnderOverpass || cornerUnderOverpass) ? cornerRoof.Point.Y : MathF.Max(gh, cornerRoof.Point.Y);
+                    }
+                    else if (cornerUnderOverpass)
+                    {
+                        gh = float.NegativeInfinity;
                     }
                 }
                 float pen = (gh + restTravel) - wp.Y;
@@ -4946,9 +4971,10 @@ namespace RustToDust.Ymir
                 Vector3 r = Vector3.Transform(edgeMidpoints[k], q);
                 Vector3 wp = pos + r;
                 float gh = isTin ? terrain.SampleHeight(wp.X, wp.Z) : (terrain.SampleHeight(wp.X, wp.Z) + streetLift);
-                if (checkRoofSupport)
+                bool midUnderOverpass = isTin && gh > pos.Y + 0.5f;
+                if (world is not null && (checkRoofSupport || midUnderOverpass))
                 {
-                    var midRoof = world!.CastCapsuleClosest(
+                    var midRoof = world.CastCapsuleClosest(
                         (wp.X, pos.Y + 0.5f, wp.Z),
                         0.12f,
                         0f,
@@ -4959,7 +4985,11 @@ namespace RustToDust.Ymir
                         !midRoof.StartedSolid &&
                         IsStaticDriveSurfaceStableId(midRoof.StableId))
                     {
-                        gh = centerUnderOverpass ? midRoof.Point.Y : MathF.Max(gh, midRoof.Point.Y);
+                        gh = (centerUnderOverpass || midUnderOverpass) ? midRoof.Point.Y : MathF.Max(gh, midRoof.Point.Y);
+                    }
+                    else if (midUnderOverpass)
+                    {
+                        gh = float.NegativeInfinity;
                     }
                 }
                 float pen = (gh + 0.14f) - wp.Y;
@@ -5054,7 +5084,7 @@ namespace RustToDust.Ymir
                                 }
                                 if (groundedCorners == 0 &&
                                     bn.Y >= 0.45f &&
-                                    !Box3DPhysicsTileSync.IsHeightfieldTileStableId(bellyHit.StableId))
+                                    !Box3DPhysicsTileSync.IsTerrainGroundStableId(terrain, bellyHit.StableId))
                                 {
                                     float boxPen = (bellyHit.Point.Y + restTravel * 0.75f) - pBottom.Y;
                                     if (boxPen > bestStaticBoxPen)

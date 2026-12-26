@@ -1055,7 +1055,7 @@ namespace RustToDust.Ymir
                         return !inst.Active;
                     }
 
-                    bool isTerrainTile = Box3DPhysicsTileSync.IsHeightfieldTileStableId(hitStableId);
+                    bool isTerrainTile = Box3DPhysicsTileSync.IsTerrainGroundStableId(_sink.State.Terrain, hitStableId);
                     inst.Pos = boxPoint;
                     HandleProjectileImpact(
                         slotIndex,
@@ -1751,7 +1751,7 @@ namespace RustToDust.Ymir
                     continue;
                 }
 
-                if (Box3DPhysicsTileSync.IsHeightfieldTileStableId(effectiveStableId))
+                if (Box3DPhysicsTileSync.IsTerrainGroundStableId(_sink.State.Terrain, effectiveStableId))
                 {
                     hitTerrain = true;
                     terrainHitX = effectivePoint.X;

@@ -1644,5 +1644,163 @@ namespace RustToDust.Tests
             Assert.InRange(player.Y, expectedGroundY + rideH - 0.35f, expectedGroundY + rideH + 0.55f);
             Assert.Equal(0, session.TileSync.ResidentTileCount);
         }
+
+        private sealed class RecordingOrdnanceSink : IOrdnanceTargetSink
+        {
+            private readonly IOrdnanceTargetSink _inner;
+            public readonly List<HitTargetKind> NonActorKinds = new();
+            public int SplashCalls;
+            public int StampCalls;
+
+            public RecordingOrdnanceSink(IOrdnanceTargetSink inner) => _inner = inner;
+
+            public Box3DSoaWorld World => _inner.World;
+            public MatchState State => _inner.State;
+            public bool HasLineOfSight(float x0, float y0, float z0, float x1, float y1, float z1) => _inner.HasLineOfSight(x0, y0, z0, x1, y1, z1);
+            public bool TryResolveActor(ulong stableId, out bool isContender, out int index) => _inner.TryResolveActor(stableId, out isContender, out index);
+            public Vector3 GetActorAimPosition(bool isContender, int index) => _inner.GetActorAimPosition(isContender, index);
+            public void ApplyDirectHit(ulong targetStableId, (float X, float Y, float Z) hitPoint, Vector3 shotDir, Vector3 shooterPos, WeaponVisualClass weaponClass, string weaponId, bool isAirburst, float damage, float heatTransfer, ContenderState? shooterContender, string shooterLabel, bool isSpectatorShooter, int shooterEntityId) =>
+                _inner.ApplyDirectHit(targetStableId, hitPoint, shotDir, shooterPos, weaponClass, weaponId, isAirburst, damage, heatTransfer, shooterContender, shooterLabel, isSpectatorShooter, shooterEntityId);
+            public void ApplySplashDamage(Vector3 center, float radius, float splashDamage, float heatTransfer, WeaponVisualClass weaponClass, string weaponId, ContenderState? shooterContender, string shooterLabel, bool isSpectatorShooter, int shooterEntityId, ulong ignoreStableId)
+            {
+                SplashCalls++;
+                _inner.ApplySplashDamage(center, radius, splashDamage, heatTransfer, weaponClass, weaponId, shooterContender, shooterLabel, isSpectatorShooter, shooterEntityId, ignoreStableId);
+            }
+            public void EmitTracer(Vector3 start, Vector3 end, uint colorRgba, float ttl, WeaponVisualClass weaponClass, string weaponId, bool isSpectatorShooter, int shooterEntityId) =>
+                _inner.EmitTracer(start, end, colorRgba, ttl, weaponClass, weaponId, isSpectatorShooter, shooterEntityId);
+            public void EmitNonActorHit(HitTargetKind targetKind, int targetId, Vector3 hitPoint, Vector3 normal, Vector3 shooterPos, WeaponVisualClass weaponClass, string weaponId, bool isAirburst, bool isSpectatorShooter, int shooterEntityId)
+            {
+                NonActorKinds.Add(targetKind);
+                _inner.EmitNonActorHit(targetKind, targetId, hitPoint, normal, shooterPos, weaponClass, weaponId, isAirburst, isSpectatorShooter, shooterEntityId);
+            }
+            public void StampTerrainImpact(float x, float z, float craterRadius, float craterDepth, float scorchRadius)
+            {
+                StampCalls++;
+                _inner.StampTerrainImpact(x, z, craterRadius, craterDepth, scorchRadius);
+            }
+            public void PrewarmBuildingRayTiles(Vector3 origin, Vector3 dir, float distance) => _inner.PrewarmBuildingRayTiles(origin, dir, distance);
+            public bool TryRaycastNonResidentStatic(Vector3 origin, Vector3 dir, float maxDistance, out ulong stableId, out Vector3 point, out Vector3 normal, out float distance) =>
+                _inner.TryRaycastNonResidentStatic(origin, dir, maxDistance, out stableId, out point, out normal, out distance);
+            public void ApplyBuildingImpact(ulong targetStableId, Vector3 hitPoint, float splashRadius, float damage) => _inner.ApplyBuildingImpact(targetStableId, hitPoint, splashRadius, damage);
+            public void PrewarmTreeRayTiles(Vector3 origin, Vector3 dir, float distance) => _inner.PrewarmTreeRayTiles(origin, dir, distance);
+            public void ApplyTreeImpact(ulong targetStableId, Vector3 hitPoint, float splashRadius, float damage) => _inner.ApplyTreeImpact(targetStableId, hitPoint, splashRadius, damage);
+            public void PrewarmFloodlightRayTiles(Vector3 origin, Vector3 dir, float distance) => _inner.PrewarmFloodlightRayTiles(origin, dir, distance);
+            public void ApplyFloodlightImpact(ulong targetStableId, Vector3 hitPoint, float splashRadius, float damage) => _inner.ApplyFloodlightImpact(targetStableId, hitPoint, splashRadius, damage);
+            public void ApplyCuratedPropImpact(ulong targetStableId, Vector3 hitPoint, float splashRadius, float damage) => _inner.ApplyCuratedPropImpact(targetStableId, hitPoint, splashRadius, damage);
+            public bool TryHitAirborneTarget(Vector3 origin, Vector3 dir, float maxDist, ulong shooterStableId, out ulong targetStableId, out float hitDist, out Vector3 hitPoint, out Vector3 hitNormal) =>
+                _inner.TryHitAirborneTarget(origin, dir, maxDist, shooterStableId, out targetStableId, out hitDist, out hitPoint, out hitNormal);
+            public void ApplyAirborneTargetImpact(ulong targetStableId, Vector3 hitPoint, Vector3 shotDir, float damage, ContenderState? shooterContender, bool isSpectatorShooter, int shooterEntityId) =>
+                _inner.ApplyAirborneTargetImpact(targetStableId, hitPoint, shotDir, damage, shooterContender, isSpectatorShooter, shooterEntityId);
+        }
+
+        [Fact]
+        public void SionGroundCut3a_OrdnanceHitOnRsgdTile_ClassifiesAsTerrainAndLegacyStreetsRejected()
+        {
+            using var session = new ArenaSession(seed: 42, ArenaMapKind.Sion, slot0Human: true, skipInitialDrop: true);
+            var terrain = session.State.Terrain;
+            var sion = session.State.SionMap!;
+            Assert.True(terrain.IsTinMode);
+
+            // Single-authority helper pins TIN street tiles as terrain ground
+            Assert.True(Box3DPhysicsTileSync.IsTerrainGroundStableId(terrain, Box3DPhysicsTileSync.StreetTileStableIdBase + 7));
+            Assert.True(Box3DPhysicsTileSync.IsTerrainGroundStableId(terrain, Box3DPhysicsTileSync.HeightfieldTileStableIdBase + 3));
+            Assert.False(Box3DPhysicsTileSync.IsTerrainGroundStableId(terrain, Box3DPhysicsTileSync.BuildingTileStableIdBase + 1));
+
+            // Legacy SionStreetCatalog mount overloads refuse to mount in IsTinMode
+            Assert.False(session.TileSync.EnsureStreetTileResident(session.World, sion.Streets, 0, 0, terrain));
+            Assert.False(session.TileSync.EnsureStreetTileResidentForWorldPos(session.World, sion.Streets, -178f, -260f, terrain));
+
+            // Ensure an RSGD tile is mounted on open Sion ground and verify Box3D hits StreetTileStableIdBase
+            const float wx = -178f;
+            const float wz = -260f;
+            session.TileSync.EnsureStreetTileResidentForWorldPos(session.World, sion.Ground, wx, wz, terrain);
+            float groundY = terrain.SampleHeight(wx, wz);
+            var ray = session.CastStaticWorldRayClosest(new Vector3(wx, groundY + 4f, wz), new Vector3(0f, -8f, 0f));
+            Assert.True(ray.Hit && Box3DPhysicsTileSync.IsStreetTileStableId(ray.StableId));
+
+            var sink = new RecordingOrdnanceSink((IOrdnanceTargetSink)session);
+            var ordnance = new OrdnanceRuntime(sink);
+            var player = session.State.Contenders[0];
+            var baseWeapon = ProceduralWeaponGenerator.CreateDreamWeapon(WeaponArchetypeKind.RotaryAutocannon);
+            var dummyModule = new MountedModule(baseWeapon.Module, "hp.weapon.main", baseWeapon.Module.OptimalTemp);
+            var muzzle = new Vector3(wx, ray.Point.Y + 3.0f, wz);
+
+            // 1. Hitscan shot straight down into RSGD tile
+            var hitscanDef = new OrdnanceNodeDef
+            {
+                Motion = OrdnanceMotion.HitscanBeam,
+                VisualClass = WeaponVisualClass.KineticLight,
+                DirectDamage = 25f,
+                SplashDamage = 18f,
+                SplashRadius = 4.5f,
+                CraterRadius = 2.0f,
+                CraterDepth = 0.5f,
+                ScorchRadius = 2.5f,
+                Range = 60f
+            };
+            ordnance.FireWeapon(new OrdnanceFireRequest(
+                dummyModule,
+                ArenaSession.ContenderStableIdBase + (ulong)player.Id,
+                player,
+                "TEST",
+                false,
+                player.Id,
+                muzzle,
+                muzzle,
+                -Vector3.UnitY,
+                3.0f,
+                0f,
+                0UL,
+                hitscanDef,
+                baseWeapon.Key));
+
+            Assert.Contains(HitTargetKind.Terrain, sink.NonActorKinds);
+            Assert.DoesNotContain(HitTargetKind.StaticCover, sink.NonActorKinds);
+            Assert.True(sink.SplashCalls >= 1, $"Expected hitscan splash on RSGD terrain, got {sink.SplashCalls}");
+            Assert.True(sink.StampCalls >= 1, $"Expected hitscan terrain impact stamp on RSGD terrain, got {sink.StampCalls}");
+
+            // 2. Projectile shot straight down into RSGD tile
+            sink.NonActorKinds.Clear();
+            sink.SplashCalls = 0;
+            sink.StampCalls = 0;
+            var projDef = new OrdnanceNodeDef
+            {
+                Motion = OrdnanceMotion.Ballistic,
+                VisualClass = WeaponVisualClass.KineticLight,
+                InitialSpeed = 120f,
+                DirectDamage = 25f,
+                SplashDamage = 18f,
+                SplashRadius = 4.5f,
+                CraterRadius = 2.0f,
+                CraterDepth = 0.5f,
+                ScorchRadius = 2.5f,
+                Range = 60f,
+                MaxLifetime = 2.0f
+            };
+            ordnance.FireWeapon(new OrdnanceFireRequest(
+                dummyModule,
+                ArenaSession.ContenderStableIdBase + (ulong)player.Id,
+                player,
+                "TEST",
+                false,
+                player.Id,
+                muzzle,
+                muzzle,
+                -Vector3.UnitY,
+                3.0f,
+                0f,
+                0UL,
+                projDef,
+                baseWeapon.Key));
+            for (int step = 0; step < 10 && sink.NonActorKinds.Count == 0; step++)
+            {
+                ordnance.Step(0.05f);
+            }
+
+            Assert.Contains(HitTargetKind.Terrain, sink.NonActorKinds);
+            Assert.DoesNotContain(HitTargetKind.StaticCover, sink.NonActorKinds);
+            Assert.True(sink.SplashCalls >= 1, $"Expected projectile splash on RSGD terrain, got {sink.SplashCalls}");
+            Assert.True(sink.StampCalls >= 1, $"Expected projectile terrain impact stamp on RSGD terrain, got {sink.StampCalls}");
+        }
     }
 }

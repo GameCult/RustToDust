@@ -147,6 +147,10 @@ namespace RustToDust.Ymir
         public static bool IsHeightfieldTileStableId(ulong stableId) =>
             stableId >= HeightfieldTileStableIdBase && stableId < HeightfieldTileStableIdBase + MaxTiles;
 
+        public static bool IsTerrainGroundStableId(TerrainField? terrain, ulong stableId) =>
+            IsHeightfieldTileStableId(stableId) ||
+            (terrain is { IsTinMode: true } && IsStreetTileStableId(stableId));
+
         public static bool IsBuildingTileStableId(ulong stableId) =>
             stableId >= BuildingTileStableIdBase && stableId < BuildingTileStableIdBase + MaxTiles;
 
@@ -3374,7 +3378,7 @@ namespace RustToDust.Ymir
             ReadOnlySpan<(float X, float Z)> focusPoints = default,
             bool asyncPrefetchFallback = false)
         {
-            if (streets is null || streets.PopulatedTileCount == 0)
+            if (terrain is { IsTinMode: true } || streets is null || streets.PopulatedTileCount == 0)
             {
                 return;
             }
@@ -3491,7 +3495,7 @@ namespace RustToDust.Ymir
 
         public bool EnsureStreetTileResident(Box3DSoaWorld world, SionStreetCatalog? streets, int tx, int tz, TerrainField? terrain = null)
         {
-            if (streets is null || streets.PopulatedTileCount == 0)
+            if (terrain is { IsTinMode: true } || streets is null || streets.PopulatedTileCount == 0)
             {
                 return false;
             }
@@ -3595,7 +3599,7 @@ namespace RustToDust.Ymir
 
         public bool EnsureStreetTileResidentForWorldPos(Box3DSoaWorld world, SionStreetCatalog? streets, float worldX, float worldZ, TerrainField? terrain = null)
         {
-            if (streets is null || streets.PopulatedTileCount == 0)
+            if (terrain is { IsTinMode: true } || streets is null || streets.PopulatedTileCount == 0)
             {
                 return false;
             }
