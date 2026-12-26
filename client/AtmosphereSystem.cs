@@ -226,7 +226,8 @@ public partial class AtmosphereSystem : Node
             _compositor = new Compositor
             {
                 // Order: ClusterHiZ (PostOpaque Hi-Z build + Phase 2 disocclusion)
-                // -> GroundCover (depth-tests & shadows against cliffs) -> ContactShadows -> Volumetric (PostSky).
+                // -> GroundCover (depth-tests & shadows against cliffs) -> ContactShadows
+                // -> Transparent (PomDecalPool, SionWater w/ depth_draw_always) -> Volumetric (PostTransparent).
                 CompositorEffects = new Godot.Collections.Array<CompositorEffect> { _clusterHiZEffect, _groundCoverEffect, _contactShadowsEffect, _volumetricEffect }
             };
             _worldEnv.Compositor = _compositor;

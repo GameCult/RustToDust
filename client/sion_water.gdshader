@@ -1,5 +1,5 @@
 shader_type spatial;
-render_mode blend_mix, depth_draw_never, cull_back, specular_schlick_ggx;
+render_mode blend_mix, depth_draw_always, cull_back, specular_schlick_ggx;
 
 // Sion Alpine river water (Rhone, La Sionne canal, bisses).
 // Optical absorption / internal surface return polynomial, two-sample inverse-depth ray-bed

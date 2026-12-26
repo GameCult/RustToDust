@@ -2530,7 +2530,15 @@ public sealed partial class SionCuratedPropsRenderer : Node3D
             }
             else if (string.Equals(mode, "BLEND", StringComparison.OrdinalIgnoreCase))
             {
-                mat.Transparency = BaseMaterial3D.TransparencyEnum.Alpha;
+                if (isFoliage)
+                {
+                    mat.Transparency = BaseMaterial3D.TransparencyEnum.AlphaScissor;
+                    mat.AlphaScissorThreshold = 0.42f;
+                }
+                else
+                {
+                    mat.Transparency = BaseMaterial3D.TransparencyEnum.Alpha;
+                }
             }
         }
 

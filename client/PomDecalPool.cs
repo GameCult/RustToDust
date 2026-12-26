@@ -7,14 +7,16 @@ using RustToDust.Core;
 namespace RustToDust.Client;
 
 /// <summary>
-/// Live 4x4 Parallax Occlusion Mapping (POM) combat decal pool rendered in 1 draw call
-/// using <c>decal_pom.gdshader</c> and <c>assets/decals/decal_atlas_*.png</c>.
+/// Live 4x4 Parallax Occlusion Mapping (POM) screen-space depth-projected decal pool rendered in 1 draw call
+/// using unit boxes (<c>[-0.5, 0.5]^3</c>), <c>decal_pom.gdshader</c>, and <c>assets/decals/decal_atlas_*.png</c>.
 /// Supports terrain impacts, static cover impacts, and vehicle-cell-attached scars
-/// that cool smoothly over 3.5s, ride with moving limbs/turrets, and fade when armor detaches.
+/// that cool smoothly over 3.5s, ride with moving limbs/turrets, discard cleanly if geometry
+/// disappears beneath them, and fade when armor detaches.
 /// </summary>
 public partial class PomDecalPool : Node3D
 {
     public const int MaxDecals = 256;
+    public const float DefaultProjectionDepthM = 0.42f;
     private const float HeatCoolTauHeavy = 0.95f;
     private const float HeatCoolTauLight = 0.50f;
     private const float DetachFadeDuration = 0.35f;
@@ -67,13 +69,16 @@ public partial class PomDecalPool : Node3D
         _normalTex = LoadTextureWithMips(Path.Combine(decalsDir, "decal_atlas_normal.png"));
         _ormhTex = LoadTextureWithMips(Path.Combine(decalsDir, "decal_atlas_ormh.png"));
 
-        _material = new ShaderMaterial { Shader = shader };
+        _material = new ShaderMaterial
+        {
+            Shader = shader,
+            RenderPriority = -10
+        };
         _material.SetShaderParameter("albedo_tex", _albedoTex);
         _material.SetShaderParameter("normal_tex", _normalTex);
         _material.SetShaderParameter("ormh_tex", _ormhTex);
         _material.SetShaderParameter("use_instance_custom", true);
         _material.SetShaderParameter("default_depth_scale", 0.06f);
-        _material.SetShaderParameter("normal_offset", 0.012f);
         _material.SetShaderParameter("heat_emission_energy", 2.8f);
 
         _multiMesh = new MultiMesh
@@ -81,7 +86,7 @@ public partial class PomDecalPool : Node3D
             TransformFormat = MultiMesh.TransformFormatEnum.Transform3D,
             UseColors = false,
             UseCustomData = true,
-            Mesh = new QuadMesh { Size = Vector2.One },
+            Mesh = new BoxMesh { Size = Vector3.One },
             InstanceCount = MaxDecals,
             VisibleInstanceCount = 0
         };
@@ -151,7 +156,8 @@ public partial class PomDecalPool : Node3D
                         Vector3 nrm = new(dpe.NormalX, dpe.NormalY, dpe.NormalZ);
                         if (nrm.LengthSquared() < 1e-4f) nrm = Vector3.Up;
                         nrm = nrm.Normalized();
-                        Transform3D xf = BuildSurfaceTransform(pos + nrm * 0.05f, nrm, isContender ? 6.2f : 3.8f, dpe.PodId * 1.13f);
+                        float podSize = isContender ? 6.2f : 3.8f;
+                        Transform3D xf = BuildSurfaceTransform(pos, nrm, podSize, dpe.PodId * 1.13f, Math.Clamp(podSize * 0.18f, DefaultProjectionDepthM, 1.0f));
                         AllocateSlot(new DecalSlot
                         {
                             Active = true,
@@ -186,9 +192,9 @@ public partial class PomDecalPool : Node3D
             Lifetime = 0.04f,
             TileIndex = 11f,
             InitialHeat = 0f,
-            BaseOpacity = 0.03f,
+            BaseOpacity = 0.01f,
             DepthScale = 0.02f,
-            WorldXform = BuildSurfaceTransform(nearPos, Vector3.Up, 0.05f, 0f),
+            WorldXform = BuildSurfaceTransform(nearPos, Vector3.Up, 0.25f, 0f),
             DetachedFadeRemaining = -1f
         });
         UpdateAndCommit(0f);
@@ -222,7 +228,8 @@ public partial class PomDecalPool : Node3D
     public void StampBuildingCollapseDecal(Vector3 worldPos, float size)
     {
         EnsureInitialized();
-        Transform3D xf = BuildSurfaceTransform(worldPos + Vector3.Up * 0.06f, Vector3.Up, Math.Clamp(size, 2.4f, 9.5f), (float)_writeCursor * 0.91f);
+        float clampedSize = Math.Clamp(size, 2.4f, 9.5f);
+        Transform3D xf = BuildSurfaceTransform(worldPos, Vector3.Up, clampedSize, (float)_writeCursor * 0.91f, Math.Clamp(clampedSize * 0.18f, DefaultProjectionDepthM, 1.1f));
         AllocateSlot(new DecalSlot
         {
             Active = true,
@@ -384,7 +391,7 @@ public partial class PomDecalPool : Node3D
         }
 
         // Terrain or StaticCover decal
-        Transform3D groundXf = BuildSurfaceTransform(hitPos + normal * 0.045f, normal, size, ev.EventId * 1.13f);
+        Transform3D groundXf = BuildSurfaceTransform(hitPos, normal, size, ev.EventId * 1.13f);
         AllocateSlot(new DecalSlot
         {
             Active = true,
@@ -487,7 +494,7 @@ public partial class PomDecalPool : Node3D
         _writeCursor = (_writeCursor + 1) % MaxDecals;
     }
 
-    private static Transform3D BuildSurfaceTransform(Vector3 worldPos, Vector3 worldNormal, float size, float spinRad)
+    private static Transform3D BuildSurfaceTransform(Vector3 worldPos, Vector3 worldNormal, float size, float spinRad, float depth = DefaultProjectionDepthM)
     {
         Vector3 n = worldNormal.LengthSquared() > 1e-6f ? worldNormal.Normalized() : Vector3.Up;
         Vector3 upRef = MathF.Abs(n.Y) > 0.92f ? Vector3.Forward : Vector3.Up;
@@ -496,7 +503,7 @@ public partial class PomDecalPool : Node3D
         Basis spin = new(n, spinRad);
         right = spin * right;
         up = spin * up;
-        return new Transform3D(new Basis(right * size, up * size, n), worldPos);
+        return new Transform3D(new Basis(right * size, up * size, n * depth), worldPos);
     }
 
     private static ImageTexture LoadTextureWithMips(string path)

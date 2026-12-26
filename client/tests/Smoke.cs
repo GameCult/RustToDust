@@ -3605,7 +3605,7 @@ public partial class Smoke : Node
                     && ReferenceEquals(effects[1], _main.Atmosphere.GroundCoverEffect)
                     && ReferenceEquals(effects[2], _main.Atmosphere.ContactShadowsEffect)
                     && ReferenceEquals(effects[3], _main.Atmosphere.VolumetricEffect),
-                    "Expected AtmosphereSystem CompositorEffects ordered [ClusterHiZCompositorEffect (PostOpaque), GroundCoverCompositorEffect (PostOpaque), ContactShadowsCompositorEffect (PostOpaque), VolumetricCompositorEffect (PostSky)]");
+                    "Expected AtmosphereSystem CompositorEffects ordered [ClusterHiZCompositorEffect (PostOpaque), GroundCoverCompositorEffect (PostOpaque), ContactShadowsCompositorEffect (PostOpaque), VolumetricCompositorEffect (PostTransparent)]");
                 Check(!Godot.FileAccess.FileExists("res://shaders/hero_cliff_tess_vert.glsl"),
                     "Expected retired hero_cliff_tess_vert.glsl to be deleted");
             }
@@ -5085,7 +5085,7 @@ public partial class Smoke : Node
         if (isHeadless)
         {
             using var headlessEffect = new VolumetricCompositorEffect(new Texture3Drd(), pool);
-            headlessEffect._RenderCallback((int)CompositorEffect.EffectCallbackTypeEnum.PostSky, null!);
+            headlessEffect._RenderCallback((int)CompositorEffect.EffectCallbackTypeEnum.PostTransparent, null!);
             headlessEffect.DisposeRdResources();
             GD.Print("SMOKE INFO: Cut 15a headless VolumetricCompositorEffect rd==null & Mixwell pool verified");
             return;

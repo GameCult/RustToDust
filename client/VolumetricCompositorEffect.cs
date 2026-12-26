@@ -6,7 +6,7 @@ using Godot;
 namespace RustToDust.Client;
 
 /// <summary>
-/// Forward+ Vulkan compute pipeline (<c>PostSky</c>) owning:
+/// Forward+ Vulkan compute pipeline (<c>PostTransparent</c>) owning:
 /// Pass 0: <c>flow_field_step.glsl</c> (camera-snapped 3m 64x24x64 RGBA16F ping-pong -> <see cref="Texture3Drd"/>)
 /// Pass 0b: <c>smoke_mboit_splat.glsl</c> (512x512 light-space 4-moment MBOIT shadow splat)
 /// Pass 1: <c>volumetric_tile_cull.glsl</c> (16x16 half-res tiles + 128-element Bitonic sort)
@@ -203,7 +203,7 @@ public sealed partial class VolumetricCompositorEffect : CompositorEffect
     {
         _flowTexRd = flowTexRd;
         _emitterPool = emitterPool;
-        EffectCallbackType = EffectCallbackTypeEnum.PostSky;
+        EffectCallbackType = EffectCallbackTypeEnum.PostTransparent;
         AccessResolvedColor = true;
         AccessResolvedDepth = true;
         Enabled = true;
@@ -325,7 +325,7 @@ public sealed partial class VolumetricCompositorEffect : CompositorEffect
 
     public override void _RenderCallback(int effectCallbackType, RenderData renderData)
     {
-        if (effectCallbackType != (int)EffectCallbackTypeEnum.PostSky || _rdFailed)
+        if (effectCallbackType != (int)EffectCallbackTypeEnum.PostTransparent || _rdFailed)
         {
             return;
         }

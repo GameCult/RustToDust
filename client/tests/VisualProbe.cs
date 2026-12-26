@@ -54,6 +54,12 @@ public partial class VisualProbe : Node3D
             await RunSionNightProbeAsync();
             return;
         }
+        if (Main.HasCmdlineFlag("--projected-decals") ||
+            string.Equals(System.Environment.GetEnvironmentVariable("RTD_PROJECTED_DECAL_PROBE"), "1", StringComparison.Ordinal))
+        {
+            await RunProjectedDecalsProbeAsync();
+            return;
+        }
 
         int exitCode = 0;
         try
@@ -154,13 +160,16 @@ public partial class VisualProbe : Node3D
             AddChild(slabMmi);
 
             // Build 1 single MultiMeshInstance3D batch of POM decals across Paladin, Jackal, and the Showcase Slab
-            var decalMat = new ShaderMaterial { Shader = decalShader };
+            var decalMat = new ShaderMaterial
+            {
+                Shader = decalShader,
+                RenderPriority = -10
+            };
             decalMat.SetShaderParameter("albedo_tex", albedoTex);
             decalMat.SetShaderParameter("normal_tex", normalTex);
             decalMat.SetShaderParameter("ormh_tex", ormhTex);
             decalMat.SetShaderParameter("use_instance_custom", true);
             decalMat.SetShaderParameter("default_depth_scale", 0.06f);
-            decalMat.SetShaderParameter("normal_offset", 0.004f);
 
             var decalPlacements = new List<(Transform3D Xform, Color Custom)>();
 
@@ -187,12 +196,12 @@ public partial class VisualProbe : Node3D
             TryAddRayDecal(decalPlacements, jackalMesh, jackalXf, new Vector3(3.4f, 3.0f, 1.5f), new Vector3(0f, -1f, 0.1f), 0.55f, tile: 9, heat: 0.0f, opacity: 0.95f, depth: 0.03f);
             TryAddRayDecal(decalPlacements, jackalMesh, jackalXf, new Vector3(3.1f, 2.5f, 2.1f), new Vector3(0.2f, -0.8f, -0.5f), 0.50f, tile: 14, heat: 0.85f, opacity: 1.0f, depth: 0.08f);
 
-            var decalQuad = new QuadMesh { Size = Vector2.One };
+            var decalBox = new BoxMesh { Size = Vector3.One };
             var decalMm = new MultiMesh
             {
                 TransformFormat = MultiMesh.TransformFormatEnum.Transform3D,
                 UseCustomData = true,
-                Mesh = decalQuad,
+                Mesh = decalBox,
                 InstanceCount = decalPlacements.Count
             };
             for (int i = 0; i < decalPlacements.Count; i++)
@@ -616,6 +625,205 @@ public partial class VisualProbe : Node3D
         Finish(exitCode);
     }
 
+    private async Task RunProjectedDecalsProbeAsync()
+    {
+        int exitCode = 0;
+        try
+        {
+            int masterBus = AudioServer.GetBusIndex("Master");
+            if (masterBus >= 0)
+            {
+                AudioServer.SetBusMute(masterBus, true);
+            }
+
+            var main = GD.Load<PackedScene>("res://Main.tscn").Instantiate<Main>();
+            main.InitialMapKindOverride = ArenaMapKind.Sion;
+            main.InitialSkipDropOverride = true;
+            main.InitialSkipMenuOverride = true;
+            AddChild(main);
+
+            for (int f = 0; f < 4; f++)
+            {
+                await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            }
+
+            Check(main.Failure is null, $"Main Sion init failed: {main.Failure}");
+            main.SetPhysicsProcess(false);
+            main.SetProcess(false);
+            main.Hud.Visible = false;
+
+            var localSession = (LocalArenaSession)main.Session;
+            MatchState sionState = localSession.ViewState;
+            TerrainField terr = sionState.Terrain;
+            SionMapData sionMap = sionState.SionMap!;
+            SionCityDestructionState sionCity = sionState.SionCity!;
+
+            // Park local mech far away so it never blocks the camera
+            localSession.Inner.SetContenderPose(sionState.Contenders[0].Id, -480f, -480f, 0f);
+
+            // Stand in open OldTown street/plaza and raycast outward to an unobstructed wide facade
+            float openX = -224.5f;
+            float openZ = -109.5f;
+            float openY = terr.SampleHeight(openX, openZ);
+            Vector3 probeOrigin = new(openX, openY + 6.5f, openZ);
+            Vector3 wallHit = Vector3.Zero;
+            Vector3 wallHitLeft = Vector3.Zero;
+            Vector3 wallHitRight = Vector3.Zero;
+            Vector3 wallNormal = Vector3.Forward;
+            float bestRayDist = float.PositiveInfinity;
+            for (int deg = 0; deg < 360; deg += 5)
+            {
+                float yaw = Mathf.DegToRad(deg);
+                Vector3 dir = new(MathF.Sin(yaw), 0f, MathF.Cos(yaw));
+                Vector3 side = Vector3.Up.Cross(dir).Normalized();
+                if (sionCity.TryRaycastBuildings(probeOrigin.X, probeOrigin.Y, probeOrigin.Z, dir.X, dir.Y, dir.Z, 45f, out float hitD, decodeColdTiles: true) &&
+                    hitD is >= 14f and <= 32f &&
+                    hitD < bestRayDist)
+                {
+                    // Ensure +/- 2.5m lateral rays hit the same facade at a similar depth (flat wall, not a corner)
+                    Vector3 oL = probeOrigin - side * 2.5f + Vector3.Up * 0.6f;
+                    Vector3 oR = probeOrigin + side * 2.5f - Vector3.Up * 0.6f;
+                    if (sionCity.TryRaycastBuildings(oL.X, oL.Y, oL.Z, dir.X, dir.Y, dir.Z, 45f, out float hitL, decodeColdTiles: true) &&
+                        sionCity.TryRaycastBuildings(oR.X, oR.Y, oR.Z, dir.X, dir.Y, dir.Z, 45f, out float hitR, decodeColdTiles: true) &&
+                        MathF.Abs(hitL - hitD) < 1.5f && MathF.Abs(hitR - hitD) < 1.5f)
+                    {
+                        bestRayDist = hitD;
+                        wallHit = probeOrigin + dir * hitD;
+                        wallHitLeft = oL + dir * hitL;
+                        wallHitRight = oR + dir * hitR;
+                        wallNormal = (wallHitLeft - wallHit).Cross(wallHitRight - wallHit);
+                        if (wallNormal.LengthSquared() < 1e-4f)
+                        {
+                            wallNormal = -dir;
+                        }
+                        else
+                        {
+                            wallNormal = wallNormal.Normalized();
+                            if (wallNormal.Dot(-dir) < 0f) wallNormal = -wallNormal;
+                        }
+                    }
+                }
+            }
+            Check(float.IsFinite(bestRayDist), "Expected unobstructed wide OldTown facade raycast from open plaza");
+            Vector3 tangent = Vector3.Up.Cross(wallNormal).Normalized();
+            Vector3 camPos = probeOrigin;
+            Vector3 lookPt = wallHit;
+
+            void SyncScene(Vector3 cPos, Vector3 lPt, WeatherState weather)
+            {
+                localSession.ApplyAuthoritativeWeather(weather);
+                main.Atmosphere.SnapWeather(weather);
+                main.Arena.SetAtmosphereLighting(main.Atmosphere.NightFactor, main.Atmosphere.CurrentVisualWeather);
+                main.Camera.GlobalPosition = cPos;
+                main.Camera.LookAt(lPt, Vector3.Up);
+                main.Terrain.UpdateTileLod(cPos);
+                main.Terrain.Sync(terr, sionMap);
+                main.WorldCity.SetDemContext(main.Terrain.SionDemTex, main.Terrain.SionDemMinY, main.Terrain.SionDemScaleSpan, main.Terrain.SionDemGridRes, main.Terrain.MapSizeMeters);
+                main.WorldCity.FlushPendingTilesSync(sionState, cPos);
+                main.Streets.FlushVisibleTilesSync(sionState, main.Terrain, cPos);
+                main.Foliage.Sync(sionState, cPos);
+                main.Props.Sync(sionState, cPos);
+                main.GroundCover.Sync(main.Terrain, sionMap, main.Atmosphere, cPos, 1.0f);
+                main.Arena.Sync(localSession, 1.0f, 1f / 60f, 1.0f);
+                main.SionWater.Sync(sionState, cPos);
+            }
+
+            SyncScene(camPos, lookPt, WeatherPresets.ClearAlpine);
+
+            // Stamp 3 bold impact decals directly onto the intact wall + 1 decoy decal in empty air in front of the camera
+            main.Arena.PomDecals.ClearAll();
+            main.Arena.PomDecals.StampTestDecal(wallHit, wallNormal, 2.2f, tileIndex: 15, heat: 0.9f);
+            main.Arena.PomDecals.StampTestDecal(wallHitLeft, wallNormal, 1.9f, tileIndex: 11, heat: 0.2f);
+            main.Arena.PomDecals.StampTestDecal(wallHitRight, wallNormal, 2.0f, tileIndex: 14, heat: 0.95f);
+            main.Arena.PomDecals.StampTestDecal(wallHit + wallNormal * 6.0f + Vector3.Up * 2.4f, wallNormal, 2.6f, tileIndex: 15, heat: 0.95f);
+
+            string outDir = Path.Combine(Path.GetTempPath(), "rtd_projected_decal_probe");
+            Directory.CreateDirectory(outDir);
+
+            async Task CaptureAsync(string name, int frames = 4)
+            {
+                for (int f = 0; f < frames; f++)
+                {
+                    main.Arena.Volumetrics.Step(0.016f);
+                    await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+                }
+                if (DisplayServer.GetName() != "headless")
+                {
+                    Image? cap = GetViewport().GetTexture()?.GetImage();
+                    if (cap is not null)
+                    {
+                        string p = Path.Combine(outDir, name);
+                        cap.SavePng(p);
+                        GD.Print($"PROJECTED_DECAL_CAPTURE: {p}");
+                    }
+                }
+            }
+
+            // 1. Intact wall decals (plus empty-air decoy that must be invisible)
+            await CaptureAsync("01_intact_wall_decals.png", 6);
+
+            // 2. Dense MBOIT smoke cloud directly in front of the left/center wall decals (right decal stays partly visible for A/B comparison)
+            Vector3 smokeCenter = wallHit + wallNormal * 4.5f - tangent * 1.4f;
+            for (int si = 0; si < 4; si++)
+            {
+                Vector3 off = tangent * ((si - 1.5f) * 1.3f) + Vector3.Up * 0.4f;
+                main.Arena.Volumetrics.SpawnEmitter(
+                    VolumetricEmitterPool.EmitterSmoke,
+                    smokeCenter + off,
+                    smokeCenter + off + Vector3.Up * 2.5f,
+                    Vector3.Zero,
+                    Vector3.Up * 0.3f,
+                    radiusA0: 3.8f, radiusA1: 4.4f,
+                    radiusB0: 4.0f, radiusB1: 4.8f,
+                    density0: 3.2f, density1: 2.8f,
+                    temp0: 0.0f, temp1: 0.0f,
+                    tint0: new Color(0.84f, 0.84f, 0.86f),
+                    tint1: new Color(0.74f, 0.75f, 0.78f),
+                    lifetime: 12.0f,
+                    flowSpeed: 0.1f,
+                    softness: 0.25f,
+                    drag: 2.0f,
+                    buoyancy: 0.0f,
+                    priority: 10);
+            }
+            await CaptureAsync("02_wall_decals_behind_smoke.png", 10);
+
+            // 3. Breach/collapse the wall behind the decals -> 0% floating decals in empty air!
+            main.Arena.Volumetrics.ClearAll();
+            var fracs = new List<BuildingFractureEvent>();
+            var rubbles = new List<TerrainStampEvent>();
+            var sysHit = new System.Numerics.Vector3(wallHit.X, wallHit.Y, wallHit.Z);
+            for (int k = 0; k < 8; k++)
+            {
+                sionCity.ApplyBlastDamage(sysHit, 16f, 1200f, fracs, rubbles);
+            }
+            foreach (var r in rubbles)
+            {
+                sionState.ApplyTerrainStamp(r, recordInLedger: true);
+            }
+            SyncScene(camPos, lookPt, WeatherPresets.ClearAlpine);
+            Check(fracs.Count > 0, "Expected ApplyBlastDamage to fracture the targeted Sion wall");
+            await CaptureAsync("03_breached_wall_zero_float.png", 6);
+
+            // 4. High-altitude foggy view over Rhone -> river smoothly obscured by valley fog
+            WeatherState fogWeather = WeatherPresets.ForMode(WeatherMode.OvercastFog, ArenaMapKind.Sion);
+            Vector3 fogCam = new(42f, terr.SampleHeight(42f, 965f) + 210.0f, 965f);
+            Vector3 fogLook = new(210f, terr.SampleHeight(210f, 790f) + 2.0f, 790f);
+            SyncScene(fogCam, fogLook, fogWeather);
+            await CaptureAsync("04_rhone_fog_altitude.png", 8);
+
+            Check(_failures.Count == 0, $"Encountered {_failures.Count} failures");
+        }
+        catch (Exception ex)
+        {
+            Check(false, ex.ToString());
+        }
+
+        exitCode = _failures.Count == 0 ? 0 : 1;
+        GD.Print(exitCode == 0 ? "PROJECTED_DECAL_PROBE RESULT: PASS" : $"PROJECTED_DECAL_PROBE RESULT: FAIL ({_failures.Count})");
+        Finish(exitCode);
+    }
+
     private void SetupEnvironment()
     {
         GetViewport().UseTaa = true;
@@ -800,7 +1008,7 @@ public partial class VisualProbe : Node3D
         float opacity,
         float depth)
     {
-        var localXf = new Transform3D(Basis.FromScale(new Vector3(size, size, 1f)), new Vector3(lx, ly, lz));
+        var localXf = new Transform3D(Basis.FromScale(new Vector3(size, size, 0.24f)), new Vector3(lx, ly, lz));
         list.Add((slabXf * localXf, new Color(tile, heat, opacity, depth)));
     }
 
@@ -865,7 +1073,7 @@ public partial class VisualProbe : Node3D
         Vector3 upRef = MathF.Abs(worldN.Y) > 0.92f ? Vector3.Forward : Vector3.Up;
         Vector3 right = upRef.Cross(worldN).Normalized();
         Vector3 up = worldN.Cross(right).Normalized();
-        var basis = new Basis(right * size, up * size, worldN);
+        var basis = new Basis(right * size, up * size, worldN * PomDecalPool.DefaultProjectionDepthM);
         list.Add((new Transform3D(basis, worldHit), new Color(tile, heat, opacity, depth)));
     }
 

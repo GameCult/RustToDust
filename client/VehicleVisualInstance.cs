@@ -1359,7 +1359,7 @@ public sealed class VehicleVisualInstance
         Vector3 upRef = MathF.Abs(normalWorld.Y) > 0.92f ? Vector3.Forward : Vector3.Up;
         Vector3 right = upRef.Cross(normalWorld).Normalized();
         Vector3 up = normalWorld.Cross(right).Normalized();
-        Transform3D worldDecalXf = new(new Basis(right * decalSize, up * decalSize, normalWorld), hitWorld);
+        Transform3D worldDecalXf = new(new Basis(right * decalSize, up * decalSize, normalWorld * PomDecalPool.DefaultProjectionDepthM), hitWorld);
 
         hitPivot = ModelRoot;
         decalLocalToPivot = inv * worldDecalXf;
