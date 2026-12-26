@@ -190,6 +190,7 @@ namespace RustToDust.Core
         public const uint InvalidGroupIndex = 0xFFFFFFFFu;
 
         private readonly ClodPageDesc[] _pages;
+        private readonly ClodPageBounds[] _pageBounds;
         private readonly ClodCluster[] _clusters;
         private readonly ClodTileBounds[] _tileBounds;
         private readonly byte[][] _pinnedPages;
@@ -266,6 +267,7 @@ namespace RustToDust.Core
         private ClusterLodAsset(
             ClodHeader header,
             ClodPageDesc[] pages,
+            ClodPageBounds[] pageBounds,
             ClodCluster[] clusters,
             ClodTileBounds[] tileBounds,
             byte[][] pinnedPages,
@@ -277,6 +279,7 @@ namespace RustToDust.Core
         {
             Header = header;
             _pages = pages;
+            _pageBounds = pageBounds;
             _clusters = clusters;
             _tileBounds = tileBounds;
             _pinnedPages = pinnedPages;
@@ -289,6 +292,7 @@ namespace RustToDust.Core
 
         public ClodHeader Header { get; }
         public ReadOnlySpan<ClodPageDesc> Pages => _pages;
+        public ReadOnlySpan<ClodPageBounds> PageBounds => _pageBounds;
         public ReadOnlySpan<ClodCluster> Clusters => _clusters;
         public ReadOnlySpan<ClodTileBounds> TileBounds => _tileBounds;
         public int PageCount => _pages.Length;
@@ -302,6 +306,8 @@ namespace RustToDust.Core
         public string? SourcePath => _sourcePath;
 
         public ref readonly ClodPageDesc GetPageDesc(int pageId) => ref _pages[pageId];
+        public ref readonly ClodPageBounds GetPageBounds(int pageId) => ref _pageBounds[pageId];
+        public float GetPageDistanceToCamera(int pageId, Vector3 camPos) => _pageBounds[pageId].DistanceToCamera(camPos);
         public ref readonly ClodCluster GetCluster(int clusterIndex) => ref _clusters[clusterIndex];
 
         public ReadOnlySpan<byte> GetPinnedPageBytes(ushort pageId)
@@ -611,10 +617,12 @@ namespace RustToDust.Core
                 }
 
                 DagGroup[] groupsTopDown = BuildDagGroups(clusters, out uint[] clusterParentGroupIdx, out uint[] clusterOwnGroupIdx);
+                ClodPageBounds[] pageBounds = ComputePageBounds(pages.Length, clusters);
 
                 return new ClusterLodAsset(
                     header,
                     pages,
+                    pageBounds,
                     clusters,
                     tileBounds,
                     pinnedPages,
@@ -1432,6 +1440,64 @@ namespace RustToDust.Core
             }
 
             return raw;
+        }
+
+        private static ClodPageBounds[] ComputePageBounds(int pageCount, ClodCluster[] clusters)
+        {
+            var bounds = new ClodPageBounds[pageCount];
+            var minExt = new Vector3[pageCount];
+            var maxExt = new Vector3[pageCount];
+            var hasCluster = new bool[pageCount];
+            var maxRadius = new float[pageCount];
+
+            for (int i = 0; i < clusters.Length; i++)
+            {
+                ref readonly ClodCluster c = ref clusters[i];
+                int pid = c.PageId;
+                Vector3 rVec = new(c.SphereRadius);
+                Vector3 cMin = c.SphereCenter - rVec;
+                Vector3 cMax = c.SphereCenter + rVec;
+                if (!hasCluster[pid])
+                {
+                    hasCluster[pid] = true;
+                    minExt[pid] = cMin;
+                    maxExt[pid] = cMax;
+                }
+                else
+                {
+                    minExt[pid] = Vector3.Min(minExt[pid], cMin);
+                    maxExt[pid] = Vector3.Max(maxExt[pid], cMax);
+                }
+            }
+
+            for (int p = 0; p < pageCount; p++)
+            {
+                if (hasCluster[p])
+                {
+                    bounds[p] = new ClodPageBounds((minExt[p] + maxExt[p]) * 0.5f, 0f);
+                }
+            }
+
+            for (int i = 0; i < clusters.Length; i++)
+            {
+                ref readonly ClodCluster c = ref clusters[i];
+                int pid = c.PageId;
+                float r = Vector3.Distance(bounds[pid].SphereCenter, c.SphereCenter) + c.SphereRadius;
+                if (r > maxRadius[pid])
+                {
+                    maxRadius[pid] = r;
+                }
+            }
+
+            for (int p = 0; p < pageCount; p++)
+            {
+                if (hasCluster[p])
+                {
+                    bounds[p] = new ClodPageBounds(bounds[p].SphereCenter, maxRadius[p]);
+                }
+            }
+
+            return bounds;
         }
 
         private static Vector3 ReadVec3(ReadOnlySpan<byte> s) =>

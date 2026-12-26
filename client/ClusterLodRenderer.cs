@@ -19,7 +19,7 @@ public enum ClusterStreamId
 /// <summary>
 /// Multi-stream runtime GPU-driven cluster-LOD renderer (cut-vg3 / cut-vg4a / cut-vg4b2):
 /// Stock Godot 4.9 Indirect MultiMesh + shared <see cref="Texture2Drd"/> vertex pulling from a single
-/// 96 MiB <see cref="ClusterPageCache"/> + 2-phase Reverse-Z Hi-Z via <see cref="ClusterHiZCompositorEffect"/>
+/// 256 MiB <see cref="ClusterPageCache"/> + 2-phase Reverse-Z Hi-Z via <see cref="ClusterHiZCompositorEffect"/>
 /// (for <see cref="ClusterStreamId.ValereCliffs"/>) + native 4-cascade <see cref="DirectionalLight3D"/> shadows.
 /// </summary>
 public sealed partial class ClusterLodRenderer : Node3D
@@ -585,12 +585,47 @@ public sealed partial class ClusterLodRenderer : Node3D
         _hiZEffect = hiZEffect;
     }
 
+    public bool ReadDiagnosticStreamCountsSync(out int rcgaMainCmd, out int kitMainCmd, out int cliffsMainCmd)
+    {
+        int r = 0, k = 0, c = 0;
+        bool ok = false;
+        if (_isHeadless || _rdFailed || RenderingServer.GetRenderingDevice() is null)
+        {
+            rcgaMainCmd = 0;
+            kitMainCmd = 0;
+            cliffsMainCmd = 0;
+            return false;
+        }
+        RenderingServer.CallOnRenderThread(Callable.From(() =>
+        {
+            if (!_rdInitialized || _rdFailed || _rd is null)
+            {
+                return;
+            }
+            static int ReadCount(RenderingDevice rd, Rid cmdRd)
+            {
+                if (!cmdRd.IsValid) return 0;
+                byte[] data = rd.BufferGetData(cmdRd, 0u, 8u);
+                return data is { Length: >= 8 } ? BitConverter.ToInt32(data, 4) : 0;
+            }
+            r = ReadCount(_rd, _streams[(int)ClusterStreamId.CityRcga].MainCmdRd);
+            k = ReadCount(_rd, _streams[(int)ClusterStreamId.CityKit].MainCmdRd);
+            c = ReadCount(_rd, _streams[(int)ClusterStreamId.ValereCliffs].MainCmdRd);
+            ok = true;
+        }));
+        RenderingServer.ForceSync();
+        rcgaMainCmd = r;
+        kitMainCmd = k;
+        cliffsMainCmd = c;
+        return ok;
+    }
+
     public void ApplyGraphicsSettings(GraphicsSettings settings)
     {
         ArgumentNullException.ThrowIfNull(settings);
         _mainErrorBudgetPx = settings.TerrainQuality switch
         {
-            TerrainQuality.Medium => 1.5f,
+            TerrainQuality.Medium => 1.0f,
             TerrainQuality.Ultra => 0.75f,
             _ => 1.0f
         };
@@ -2199,6 +2234,7 @@ public sealed partial class ClusterLodRenderer : Node3D
 
             // Phase 0 (all active streams): perform ALL page uploads & cross-stream LRU evictions
             // and flush dirty residency SSBOs ONCE before ANY stream dispatches Phase 1 compute culling.
+            var camPosNum = new System.Numerics.Vector3(frameParams.CamPos.X, frameParams.CamPos.Y, frameParams.CamPos.Z);
             if (SynchronousStreaming)
             {
                 ReadOnlySpan<System.Numerics.Vector4> syncFrustum = stackalloc System.Numerics.Vector4[6]
@@ -2212,24 +2248,24 @@ public sealed partial class ClusterLodRenderer : Node3D
                 };
                 _pageCache.FlushAllStreamsForCameraSync(
                     _rd,
-                    new System.Numerics.Vector3(frameParams.CamPos.X, frameParams.CamPos.Y, frameParams.CamPos.Z),
+                    camPosNum,
                     frameParams.PxPerMeterAtUnitDist,
                     frameParams.NearM,
                     frameParams.MainErrorBudgetPx,
                     syncFrustum);
             }
-            _pageCache.AdvanceFrame();
+            _pageCache.AdvanceFrame(camPosNum);
             if (activeCliffs)
             {
-                _pageCache.DrainPendingUploadsForStream(_rd, (int)ClusterStreamId.ValereCliffs);
+                _pageCache.DrainPendingUploadsForStream(_rd, (int)ClusterStreamId.ValereCliffs, camPosNum);
             }
             if (activeRcga)
             {
-                _pageCache.DrainPendingUploadsForStream(_rd, (int)ClusterStreamId.CityRcga);
+                _pageCache.DrainPendingUploadsForStream(_rd, (int)ClusterStreamId.CityRcga, camPosNum);
             }
             if (activeRigid && !_rigidPinAllPages)
             {
-                _pageCache.DrainPendingUploadsForStream(_rd, (int)ClusterStreamId.RigidSections);
+                _pageCache.DrainPendingUploadsForStream(_rd, (int)ClusterStreamId.RigidSections, camPosNum);
             }
             _pageCache.FlushAllDirtyResidency(_rd);
 
@@ -3106,9 +3142,7 @@ public sealed partial class ClusterLodRenderer : Node3D
             prevCamPos = candCamPos;
         }
 
-        float mainErrPx = stream.Id == ClusterStreamId.CityRcga
-            ? p.MainErrorBudgetPx * 2.0f
-            : p.MainErrorBudgetPx;
+        float mainErrPx = p.MainErrorBudgetPx;
         float shadowErrPx = stream.Id == ClusterStreamId.CityRcga
             ? MathF.Max(p.ShadowErrorBudgetPx * 1.5f, 6.0f)
             : p.ShadowErrorBudgetPx;

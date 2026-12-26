@@ -459,6 +459,7 @@ public partial class Main : Node3D
         if (int.TryParse(System.Environment.GetEnvironmentVariable("RTD_MENU_EXIT_FRAMES"), out int menuExitFrames) && menuExitFrames > 0)
         {
             _menuPreviewTargetFrames = menuExitFrames;
+            RenderingServer.ViewportSetMeasureRenderTime(PerfViewportRid, true);
         }
         _menuPreviewOut = System.Environment.GetEnvironmentVariable("RTD_MENU_PREVIEW_OUT");
 
@@ -851,7 +852,9 @@ public partial class Main : Node3D
 
         // Smoke.tscn and --showcase/--ref-pose/--map-tour/--geotag-pose flush Sion tiles synchronously for deterministic captures;
         // live play and RTD_PERF_FRAMES without --showcase exercise budgeted async streaming.
-        bool useSyncStreaming = IsAutomatedRun && (_perfTargetFrames == 0 || !string.IsNullOrEmpty(_showcaseShot) || HasTourRun);
+        bool useSyncStreaming = IsAutomatedRun
+            && !string.Equals(System.Environment.GetEnvironmentVariable("RTD_MENU_ASYNC"), "1", StringComparison.Ordinal)
+            && (_perfTargetFrames == 0 || !string.IsNullOrEmpty(_showcaseShot) || HasTourRun);
         _worldCity.SynchronousStreaming = useSyncStreaming;
         _streets.SynchronousStreaming = useSyncStreaming;
         _rig.ClusterLod.SynchronousStreaming = useSyncStreaming;
@@ -5345,6 +5348,31 @@ public partial class Main : Node3D
 
     private void SaveMenuPreviewAndQuit()
     {
+        double vpGpuMs = RenderingServer.ViewportGetMeasuredRenderTimeGpu(PerfViewportRid);
+        if (_rig?.ClusterLod is { } clod)
+        {
+            int freeSlots = clod.MaxAtlasSlots - clod.ResidentPageCount;
+            clod.ReadDiagnosticStreamCountsSync(out int rcgaMainCmd, out int kitMainCmd, out int cliffsMainCmd);
+            GD.Print(string.Format(
+                CultureInfo.InvariantCulture,
+                "MENU_CLOD_STATS frames={0} cam={1} vpGpuMs={2:F2} rcgaActive={3} kitActive={4} rcgaMainCmd={5}/{6} kitMainCmd={7} cliffsMainCmd={8} kitBays={9} resident={10} pinned={11} maxSlots={12} freeSlots={13} evictions={14} pendingIo={15}",
+                _menuPreviewFrames,
+                _camera?.GlobalPosition ?? Vector3.Zero,
+                vpGpuMs,
+                clod.IsStreamActive(ClusterStreamId.CityRcga),
+                clod.IsStreamActive(ClusterStreamId.CityKit),
+                rcgaMainCmd,
+                ClusterLodRenderer.RcgaMaxMainVisibleClusters,
+                kitMainCmd,
+                cliffsMainCmd,
+                clod.MountedCityKitBayCount,
+                clod.ResidentPageCount,
+                clod.PinnedPageCount,
+                clod.MaxAtlasSlots,
+                freeSlots,
+                clod.EvictionCount,
+                clod.PendingIoCount));
+        }
         if (!string.IsNullOrWhiteSpace(_menuPreviewOut) && DisplayServer.GetName() != "headless")
         {
             var img = GetViewport().GetTexture()?.GetImage();

@@ -12,29 +12,21 @@ using RustToDust.Core;
 namespace RustToDust.Client;
 
 /// <summary>
-/// Shared fixed-budget multi-stream GPU LRU page cache (default 96 MiB: 8192 x 1536 RGBA16UI = 1536 x 64 KiB pages)
-/// with dynamic pinned root residency across concurrent streams, 4-frame eviction grace window, single-row
-/// <c>TextureCopy</c> uploads, per-stream 2-frame <c>BufferGetDataAsync</c> feedback rings, and background
-/// <c>.clod</c> page decompression.
+/// Shared fixed-budget multi-stream GPU LRU page cache (default 256 MiB: 8192 x 4096 RGBA16UI = 4096 x 64 KiB pages)
+/// with dynamic pinned root residency across concurrent streams, 4-frame eviction grace window, distance-prioritized
+/// missing-page streaming and eviction, single-row <c>TextureCopy</c> uploads, per-stream 2-frame
+/// <c>BufferGetDataAsync</c> feedback rings, and background <c>.clod</c> page decompression.
 /// </summary>
 public sealed class ClusterPageCache
 {
     public const int PageAtlasWidthTexels = 8192;
     public const int PageByteSize = PageAtlasWidthTexels * 8; // 65,536 bytes (64 KiB)
-    public const int DefaultMaxAtlasSlots = 1536;             // 1536 * 64 KiB = 96 MiB
+    public const int DefaultMaxAtlasSlots = 4096;             // 4096 * 64 KiB = 256 MiB
     public const uint NonResidentSlot = 0xFFFFFFFFu;
     public const int EvictionGraceFrames = 4;
-    public const int DefaultMaxUploadsPerFrame = 8;           // 512 KiB/frame cap per stream
+    public const int DefaultMaxUploadsPerFrame = 32;          // 2 MiB/frame cap per stream
     public const int FeedbackRingSize = 2;
-
-    private struct SlotEntry
-    {
-        public int StreamId;
-        public ushort PageId;
-        public bool Occupied;
-        public bool Pinned;
-        public ulong LastUsedFrame;
-    }
+    public const int IoChannelCapacity = 512;
 
     private readonly struct CompletedPage
     {
@@ -96,7 +88,7 @@ public sealed class ClusterPageCache
     private Rid _stagingRowTexRd;
     private int _allocatedAtlasSlots;
 
-    private SlotEntry[] _slots = Array.Empty<SlotEntry>();
+    private ClusterCacheSlotState[] _slots = Array.Empty<ClusterCacheSlotState>();
     private int _maxAtlasSlots = DefaultMaxAtlasSlots;
     private int _maxUploadsPerFrame = DefaultMaxUploadsPerFrame;
     private int _pinnedPageCount;
@@ -104,6 +96,8 @@ public sealed class ClusterPageCache
     private int _pendingIoCount;
     private int _evictionCount;
     private ulong _frameIndex;
+    private System.Numerics.Vector3 _lastCamPos;
+    private bool _hasCamPos;
     private bool _disposed;
 
     public Rid PageAtlasTexRd => _pageAtlasTexRd;
@@ -329,7 +323,7 @@ public sealed class ClusterPageCache
         {
             if (needAtlasRealloc)
             {
-                _slots = new SlotEntry[targetSlots];
+                _slots = new ClusterCacheSlotState[targetSlots];
                 _pinnedPageCount = 0;
                 _residentPageCount = 0;
 
@@ -356,13 +350,16 @@ public sealed class ClusterPageCache
                             ? peer.Asset.GetPinnedPageBytes((ushort)p)
                             : peer.Asset.ReadPage((ushort)p);
                         UploadPageRow(rd, pSlot, peerBytes);
-                        _slots[pSlot] = new SlotEntry
+                        ref readonly ClodPageBounds peerBounds = ref peer.Asset.GetPageBounds(p);
+                        _slots[pSlot] = new ClusterCacheSlotState
                         {
                             StreamId = peer.StreamId,
                             PageId = (ushort)p,
                             Occupied = true,
                             Pinned = true,
-                            LastUsedFrame = _frameIndex
+                            LastUsedFrame = _frameIndex,
+                            PageCenter = peerBounds.SphereCenter,
+                            PageRadius = peerBounds.SphereRadius
                         };
                         peer.PageToSlot[p] = (uint)pSlot;
                         peer.PageResident[p] = true;
@@ -399,13 +396,16 @@ public sealed class ClusterPageCache
                     ? asset.GetPinnedPageBytes((ushort)p)
                     : asset.ReadPage((ushort)p);
                 UploadPageRow(rd, slot, pinnedBytes);
-                _slots[slot] = new SlotEntry
+                ref readonly ClodPageBounds pinBounds = ref asset.GetPageBounds(p);
+                _slots[slot] = new ClusterCacheSlotState
                 {
                     StreamId = streamId,
                     PageId = (ushort)p,
                     Occupied = true,
                     Pinned = true,
-                    LastUsedFrame = _frameIndex
+                    LastUsedFrame = _frameIndex,
+                    PageCenter = pinBounds.SphereCenter,
+                    PageRadius = pinBounds.SphereRadius
                 };
                 stream.PageToSlot[p] = (uint)slot;
                 stream.PageResident[p] = true;
@@ -489,9 +489,20 @@ public sealed class ClusterPageCache
         }
     }
 
+    public void AdvanceFrame(System.Numerics.Vector3 camPos)
+    {
+        lock (_stateLock)
+        {
+            _frameIndex++;
+            _lastCamPos = camPos;
+            _hasCamPos = true;
+        }
+    }
+
     /// <summary>
     /// Phase 0 (per-stream upload drain): drains completed background-decompressed pages for
-    /// <paramref name="streamId"/> into free or grace-aged LRU slots (capped at <see cref="MaxUploadsPerFrame"/>).
+    /// <paramref name="streamId"/> into free, grace-aged, or farther-distance dynamic LRU slots
+    /// (capped at <see cref="MaxUploadsPerFrame"/>), prioritized nearest-to-camera first.
     /// Must be called for ALL active streams BEFORE <see cref="FlushAllDirtyResidency"/> and before
     /// ANY stream dispatches Phase 1 compute culling, preventing cross-stream eviction-after-cull hazards.
     /// </summary>
@@ -499,73 +510,96 @@ public sealed class ClusterPageCache
     {
         lock (_stateLock)
         {
-            if (_disposed || !_pageAtlasTexRd.IsValid
-                || !_streams.TryGetValue(streamId, out StreamState? stream)
-                || stream.Asset is null
-                || stream.PinAllPages
-                || !stream.PageResidentSsboRd.IsValid)
+            DrainPendingUploadsForStreamLocked(rd, streamId);
+        }
+    }
+
+    public void DrainPendingUploadsForStream(RenderingDevice rd, int streamId, System.Numerics.Vector3 camPos)
+    {
+        lock (_stateLock)
+        {
+            _lastCamPos = camPos;
+            _hasCamPos = true;
+            DrainPendingUploadsForStreamLocked(rd, streamId);
+        }
+    }
+
+    private void DrainPendingUploadsForStreamLocked(RenderingDevice rd, int streamId)
+    {
+        if (_disposed || !_pageAtlasTexRd.IsValid
+            || !_streams.TryGetValue(streamId, out StreamState? stream)
+            || stream.Asset is null
+            || stream.PinAllPages
+            || !stream.PageResidentSsboRd.IsValid)
+        {
+            return;
+        }
+
+        // Drain newly completed pages into DeferredUploads so we can upload strictly nearest-to-camera first
+        while (stream.CompletedPages.TryDequeue(out CompletedPage completed))
+        {
+            if (completed.Generation != stream.MountGeneration)
             {
-                return;
+                continue;
+            }
+            if (stream.PageResident[completed.PageId])
+            {
+                stream.PageQueued[completed.PageId] = false;
+                continue;
+            }
+            stream.DeferredUploads.Add(completed);
+        }
+
+        if (stream.DeferredUploads.Count == 0)
+        {
+            return;
+        }
+
+        if (_hasCamPos && stream.DeferredUploads.Count > 1)
+        {
+            ClusterLodAsset asset = stream.Asset;
+            System.Numerics.Vector3 camPos = _lastCamPos;
+            stream.DeferredUploads.Sort((a, b) =>
+            {
+                float da = asset.GetPageDistanceToCamera(a.PageId, camPos);
+                float db = asset.GetPageDistanceToCamera(b.PageId, camPos);
+                int cmp = da.CompareTo(db);
+                return cmp != 0 ? cmp : a.PageId.CompareTo(b.PageId);
+            });
+        }
+
+        int uploadsThisFrame = 0;
+        int writeIdx = 0;
+        for (int i = 0; i < stream.DeferredUploads.Count; i++)
+        {
+            CompletedPage item = stream.DeferredUploads[i];
+            if (item.Generation != stream.MountGeneration)
+            {
+                continue;
+            }
+            if (stream.PageResident[item.PageId])
+            {
+                stream.PageQueued[item.PageId] = false;
+                continue;
             }
 
-            int uploadsThisFrame = 0;
+            float reqDist = _hasCamPos
+                ? stream.Asset.GetPageDistanceToCamera(item.PageId, _lastCamPos)
+                : float.PositiveInfinity;
 
-            // 1. Retry deferred pages from previous frame(s) first
-            if (stream.DeferredUploads.Count > 0)
+            if (uploadsThisFrame < _maxUploadsPerFrame && TryAllocateSlotLocked(allowForceEvict: false, reqDist, out int slot))
             {
-                int writeIdx = 0;
-                for (int i = 0; i < stream.DeferredUploads.Count; i++)
-                {
-                    CompletedPage item = stream.DeferredUploads[i];
-                    if (item.Generation != stream.MountGeneration)
-                    {
-                        continue;
-                    }
-                    if (stream.PageResident[item.PageId])
-                    {
-                        stream.PageQueued[item.PageId] = false;
-                        continue;
-                    }
-                    if (uploadsThisFrame < _maxUploadsPerFrame && TryAllocateSlotLocked(allowForceEvict: false, out int slot))
-                    {
-                        InstallPageInSlotLocked(rd, stream, slot, item.PageId, item.Bytes);
-                        uploadsThisFrame++;
-                    }
-                    else
-                    {
-                        stream.DeferredUploads[writeIdx++] = item;
-                    }
-                }
-                if (writeIdx < stream.DeferredUploads.Count)
-                {
-                    stream.DeferredUploads.RemoveRange(writeIdx, stream.DeferredUploads.Count - writeIdx);
-                }
+                InstallPageInSlotLocked(rd, stream, slot, item.PageId, item.Bytes);
+                uploadsThisFrame++;
             }
-
-            // 2. Drain newly completed pages from background worker
-            while (uploadsThisFrame < _maxUploadsPerFrame && stream.CompletedPages.TryDequeue(out CompletedPage item))
+            else
             {
-                if (item.Generation != stream.MountGeneration)
-                {
-                    continue;
-                }
-                if (stream.PageResident[item.PageId])
-                {
-                    stream.PageQueued[item.PageId] = false;
-                    continue;
-                }
-
-                if (TryAllocateSlotLocked(allowForceEvict: false, out int slot))
-                {
-                    InstallPageInSlotLocked(rd, stream, slot, item.PageId, item.Bytes);
-                    uploadsThisFrame++;
-                }
-                else
-                {
-                    stream.DeferredUploads.Add(item);
-                    break;
-                }
+                stream.DeferredUploads[writeIdx++] = item;
             }
+        }
+        if (writeIdx < stream.DeferredUploads.Count)
+        {
+            stream.DeferredUploads.RemoveRange(writeIdx, stream.DeferredUploads.Count - writeIdx);
         }
     }
 
@@ -700,6 +734,8 @@ public sealed class ClusterPageCache
             {
                 return;
             }
+            _lastCamPos = camPos;
+            _hasCamPos = true;
 
             // Progressive distance-ring refinement (foreground -> midground -> horizon):
             // guarantees foreground buildings/cliffs within 160m converge to 100% LOD 0
@@ -775,7 +811,8 @@ public sealed class ClusterPageCache
                                 continue;
                             }
 
-                            if (!TryAllocateSlotLocked(allowForceEvict: true, out int slot))
+                            float reqDist = stream.Asset!.GetPageDistanceToCamera(pid, camPos);
+                            if (!TryAllocateSlotLocked(allowForceEvict: true, reqDist, out int slot))
                             {
                                 break;
                             }
@@ -828,7 +865,7 @@ public sealed class ClusterPageCache
             _residentPageCount = 0;
             _pinnedPageCount = 0;
             _pendingIoCount = 0;
-            _slots = Array.Empty<SlotEntry>();
+            _slots = Array.Empty<ClusterCacheSlotState>();
         }
 
         if (rd is null)
@@ -913,8 +950,12 @@ public sealed class ClusterPageCache
                 System.Buffers.ArrayPool<uint>.Shared.Return(expandedUsed, clearArray: false);
             }
 
-            // 2. Enqueue missing pages for requested DAG refinement groups
+            // 2. Enqueue missing pages for requested DAG refinement groups, sorted nearest-to-camera first
             stream.Asset.CollectMissingPagesForRequestedGroups(groupReqMask, stream.PageResident, _tmpMissingPages);
+            if (_hasCamPos && _tmpMissingPages.Count > 1)
+            {
+                ClusterPageCachePolicy.SortPagesByCameraDistance(_tmpMissingPages, stream.Asset.PageBounds, _lastCamPos);
+            }
             ChannelWriter<ushort>? writer = stream.IoChannel?.Writer;
             if (writer is not null)
             {
@@ -941,7 +982,7 @@ public sealed class ClusterPageCache
     private void StartStreamWorker(StreamState stream, ClusterLodAsset asset, uint generation)
     {
         var cts = new CancellationTokenSource();
-        var channel = Channel.CreateBounded<ushort>(new BoundedChannelOptions(256)
+        var channel = Channel.CreateBounded<ushort>(new BoundedChannelOptions(IoChannelCapacity)
         {
             SingleReader = true,
             SingleWriter = false,
@@ -1061,54 +1102,17 @@ public sealed class ClusterPageCache
         return bestSlot >= 0;
     }
 
-    private bool TryAllocateSlotLocked(bool allowForceEvict, out int outSlot)
+    private bool TryAllocateSlotLocked(bool allowForceEvict, float requestedPageDist, out int outSlot)
     {
-        // 1. Prefer any unoccupied dynamic slot
-        for (int s = 0; s < _slots.Length; s++)
-        {
-            if (!_slots[s].Occupied)
-            {
-                outSlot = s;
-                return true;
-            }
-        }
-
-        // 2. Otherwise pick the least-recently-used non-pinned slot respecting the 4-frame grace window
-        int bestSlot = -1;
-        ulong bestFrame = ulong.MaxValue;
-        for (int s = 0; s < _slots.Length; s++)
-        {
-            if (_slots[s].Pinned)
-            {
-                continue;
-            }
-            ulong age = _frameIndex >= _slots[s].LastUsedFrame ? (_frameIndex - _slots[s].LastUsedFrame) : 0UL;
-            if (allowForceEvict)
-            {
-                if (_slots[s].LastUsedFrame >= _frameIndex)
-                {
-                    continue;
-                }
-            }
-            else if (age < EvictionGraceFrames)
-            {
-                continue;
-            }
-            if (_slots[s].LastUsedFrame < bestFrame)
-            {
-                bestFrame = _slots[s].LastUsedFrame;
-                bestSlot = s;
-            }
-        }
-
-        if (bestSlot >= 0)
-        {
-            outSlot = bestSlot;
-            return true;
-        }
-
-        outSlot = -1;
-        return false;
+        return ClusterPageCachePolicy.SelectSlotForAllocation(
+            _slots,
+            _frameIndex,
+            EvictionGraceFrames,
+            allowForceEvict,
+            _hasCamPos,
+            _lastCamPos,
+            requestedPageDist,
+            out outSlot);
     }
 
     private void EvictSlotIfOccupiedLocked(int slot)
@@ -1146,13 +1150,16 @@ public sealed class ClusterPageCache
 
         UploadPageRow(rd, slot, pageBytes);
 
-        _slots[slot] = new SlotEntry
+        ref readonly ClodPageBounds bounds = ref stream.Asset!.GetPageBounds(pageId);
+        _slots[slot] = new ClusterCacheSlotState
         {
             StreamId = stream.StreamId,
             PageId = pageId,
             Occupied = true,
             Pinned = false,
-            LastUsedFrame = _frameIndex
+            LastUsedFrame = _frameIndex,
+            PageCenter = bounds.SphereCenter,
+            PageRadius = bounds.SphereRadius
         };
         stream.PageToSlot[pageId] = (uint)slot;
         stream.PageResident[pageId] = true;
