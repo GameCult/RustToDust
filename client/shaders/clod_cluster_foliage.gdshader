@@ -729,12 +729,20 @@ void fragment() {
 		albedo = mix(albedo, vec3(0.010, 0.010, 0.011), is_leaf ? 0.82 : 0.72);
 	}
 
+	// ProcThreeTree botanical leaf underside tint: broadleaf abaxial surfaces are slightly paler/cooler
+	// than sunlit upper blades (skipped on conifer needle tufts per ProcThreeTree's bothFaces rule).
+	if (is_leaf && !is_conifer && !is_bare && !FRONT_FACING && charred < 0.5) {
+		float luma = dot(albedo, vec3(0.2126, 0.7152, 0.0722));
+		vec3 under_col = mix(albedo * vec3(1.16, 1.18, 1.12), vec3(luma) * vec3(1.12, 1.16, 1.06), 0.35);
+		albedo = mix(albedo, under_col, 0.24);
+		rough_out = min(1.0, rough_out + 0.08);
+	}
+
 	ALBEDO = albedo;
 	ALPHA = alpha_out;
 	ALPHA_SCISSOR_THRESHOLD = 0.5;
 	METALLIC = 0.0;
 	ROUGHNESS = rough_out;
-	SPECULAR = spec_out;
 
 	vec3 n = normalize(FRONT_FACING ? NORMAL : -NORMAL);
 	// Singularity-safe Mikkelsen surface-gradient bump perturbation for close bark ridges & leaf veins
@@ -755,6 +763,13 @@ void fragment() {
 		}
 	}
 	NORMAL = n;
+
+	// ProcThreeTree NdotV horizon specular fade: smoothed crown-radial normals can tilt past
+	// the viewer grazing horizon; fade direct specular smoothly while keeping BACKLIGHT intact.
+	if (is_leaf) {
+		spec_out *= smoothstep(0.0, 0.5, max(dot(n, VIEW), 0.0));
+	}
+	SPECULAR = spec_out;
 
 	AO = mix(ao_floor, 1.0, canopy_ao);
 	AO_LIGHT_AFFECT = ao_light_affect;
