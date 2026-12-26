@@ -338,7 +338,20 @@ namespace RustToDust.Core
             out float y,
             out Vector3 normal,
             float minNormalY = 0.45f) =>
-            RaycastVerticalHighestCore(x, z, maxY, out y, out normal, minNormalY);
+            RaycastVerticalCore(x, z, maxY, minNormalY, pickHighest: true, out y, out normal);
+
+        /// <summary>
+        /// Iterative vertical raycast at <c>(x, z)</c>, returning the lowest upward-facing
+        /// triangle intersection whose normalized face normal satisfies <c>normal.Y >= minNormalY</c>
+        /// (for riverbed/canal bed lookup underneath overhead bridges).
+        /// </summary>
+        public bool RaycastVerticalLowest(
+            float x,
+            float z,
+            out float y,
+            out Vector3 normal,
+            float minNormalY = 0.25f) =>
+            RaycastVerticalCore(x, z, float.PositiveInfinity, minNormalY, pickHighest: false, out y, out normal);
 
         private bool RaycastVerticalHighestCore(
             float x,
@@ -346,7 +359,17 @@ namespace RustToDust.Core
             float maxY,
             out float y,
             out Vector3 normal,
-            float minNormalY)
+            float minNormalY) =>
+            RaycastVerticalCore(x, z, maxY, minNormalY, pickHighest: true, out y, out normal);
+
+        private bool RaycastVerticalCore(
+            float x,
+            float z,
+            float maxY,
+            float minNormalY,
+            bool pickHighest,
+            out float y,
+            out Vector3 normal)
         {
             if (_nodes.Length == 0 || !float.IsFinite(x) || !float.IsFinite(z) || float.IsNaN(maxY))
             {
@@ -365,7 +388,7 @@ namespace RustToDust.Core
                 return false;
             }
 
-            float bestY = float.NegativeInfinity;
+            float bestY = pickHighest ? float.NegativeInfinity : float.PositiveInfinity;
             Vector3 bestNormal = Vector3.UnitY;
             bool hit = false;
 
@@ -376,7 +399,7 @@ namespace RustToDust.Core
             while (sp > 0)
             {
                 ref readonly BvhNode node = ref _nodes[stack[--sp]];
-                if (node.Max.Y <= bestY || node.Min.Y > maxY)
+                if (node.Min.Y > maxY || (pickHighest ? node.Max.Y <= bestY : node.Min.Y >= bestY))
                 {
                     continue;
                 }
@@ -436,7 +459,7 @@ namespace RustToDust.Core
                         }
 
                         float hitY = p0.Y + u * e1.Y + v * e2.Y;
-                        if (hitY <= maxY && hitY > bestY)
+                        if (hitY <= maxY && (pickHighest ? hitY > bestY : hitY < bestY))
                         {
                             bestY = hitY;
                             bestNormal = n;
@@ -453,15 +476,15 @@ namespace RustToDust.Core
 
                 bool hitLeft = x >= left.Min.X - AabbSlack && x <= left.Max.X + AabbSlack &&
                                z >= left.Min.Z - AabbSlack && z <= left.Max.Z + AabbSlack &&
-                               left.Max.Y > bestY && left.Min.Y <= maxY;
+                               left.Min.Y <= maxY && (pickHighest ? left.Max.Y > bestY : left.Min.Y < bestY);
                 bool hitRight = x >= right.Min.X - AabbSlack && x <= right.Max.X + AabbSlack &&
                                 z >= right.Min.Z - AabbSlack && z <= right.Max.Z + AabbSlack &&
-                                right.Max.Y > bestY && right.Min.Y <= maxY;
+                                right.Min.Y <= maxY && (pickHighest ? right.Max.Y > bestY : right.Min.Y < bestY);
 
                 if (hitLeft && hitRight)
                 {
-                    // Push lower Max.Y first so higher Max.Y is popped first for tighter Y pruning
-                    if (left.Max.Y >= right.Max.Y)
+                    bool pushRightFirst = pickHighest ? (left.Max.Y >= right.Max.Y) : (left.Min.Y <= right.Min.Y);
+                    if (pushRightFirst)
                     {
                         stack[sp++] = rightIdx;
                         stack[sp++] = leftIdx;
@@ -482,7 +505,7 @@ namespace RustToDust.Core
                 }
             }
 
-            y = bestY;
+            y = hit ? bestY : float.NegativeInfinity;
             normal = bestNormal;
             return hit;
         }

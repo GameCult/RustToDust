@@ -801,9 +801,29 @@ namespace RustToDust.Core
                 return false;
             }
 
+            if (sionMap.Ground.PopulatedTileCount > 0)
+            {
+                if (!sionMap.Ground.TrySampleGroundLowest(x, z, out float bedY, out _, minNormalY: 0.25f))
+                {
+                    return false;
+                }
+                float footY = y - MatchRules.GetRideHeight(spec);
+                if (footY - bedY > MatchRules.WaterWadingMaxAglMeters)
+                {
+                    return false;
+                }
+                if (sionMap.Ground.TrySampleGroundHighest(x, z, out float topY, out _, minNormalY: 0.25f) &&
+                    topY > bedY + 0.25f &&
+                    footY >= topY - MatchRules.WaterBridgeDeckClearanceMeters)
+                {
+                    return false;
+                }
+                return true;
+            }
+
             float terrainY = terrain.SampleHeight(x, z);
-            float footY = y - MatchRules.GetRideHeight(spec);
-            if (footY - terrainY > MatchRules.WaterWadingMaxAglMeters)
+            float legacyFootY = y - MatchRules.GetRideHeight(spec);
+            if (legacyFootY - terrainY > MatchRules.WaterWadingMaxAglMeters)
             {
                 return false;
             }
@@ -811,7 +831,7 @@ namespace RustToDust.Core
             float streetY = sionMap.Streets.SampleStreetMaxY(x, z);
             if (float.IsFinite(streetY) &&
                 streetY > terrainY + 0.25f &&
-                footY >= streetY - MatchRules.WaterBridgeDeckClearanceMeters)
+                legacyFootY >= streetY - MatchRules.WaterBridgeDeckClearanceMeters)
             {
                 return false;
             }
@@ -864,21 +884,28 @@ namespace RustToDust.Core
                 {
                     SionTrees = new SionTreeDestructionState(SionMap.Trees);
                 }
-                Terrain = TerrainField.LoadSharedHeightmap(
-                    SionMap.Metadata.SizeMeters,
-                    SionMap.Metadata.GridRes,
-                    SionMap.Metadata.TileGrid,
-                    SionMap.BaseDem,
-                    SionMap.BaseDemMinY,
-                    SionMap.BaseDemScale,
-                    SionMap.Metadata.MinY,
-                    SionMap.Metadata.MaxY,
-                    (ulong)seed);
+                Terrain = SionMap.Ground.PopulatedTileCount > 0
+                    ? TerrainField.LoadGroundCatalog(
+                        SionMap.Ground,
+                        SionMap.Metadata.SizeMeters,
+                        SionMap.Metadata.MinY,
+                        SionMap.Metadata.MaxY,
+                        (ulong)seed)
+                    : TerrainField.LoadSharedHeightmap(
+                        SionMap.Metadata.SizeMeters,
+                        SionMap.Metadata.GridRes,
+                        SionMap.Metadata.TileGrid,
+                        SionMap.BaseDem,
+                        SionMap.BaseDemMinY,
+                        SionMap.BaseDemScale,
+                        SionMap.Metadata.MinY,
+                        SionMap.Metadata.MaxY,
+                        (ulong)seed);
                 if (SionMap.CityCatalog is not null)
                 {
                     SionCity = new SionCityDestructionState(SionMap.CityCatalog, Terrain);
                 }
-                if (SionMap.Tracks.Count > 0 || SionMap.Crossings.Count > 0)
+                if (!Terrain.IsTinMode && (SionMap.Tracks.Count > 0 || SionMap.Crossings.Count > 0))
                 {
                     var staticBrushes = new List<TerrainBrush>(SionMap.Tracks.Count + SionMap.Crossings.Count);
                     staticBrushes.AddRange(SionMap.Tracks.Brushes);
@@ -3502,10 +3529,22 @@ namespace RustToDust.Core
                 }
                 if (SionMap is not null && SionMap.IsWaterAt(cx, cz, padMeters: pad))
                 {
-                    float streetY = SionMap.Streets.SampleStreetMaxY(cx, cz);
-                    if (!(float.IsFinite(streetY) && streetY > Terrain.SampleHeight(cx, cz) + 0.25f))
+                    if (SionMap.Ground.PopulatedTileCount > 0)
                     {
-                        return false;
+                        if (!(SionMap.Ground.TrySampleGroundLowest(cx, cz, out float bedY, out _, minNormalY: 0.25f) &&
+                              SionMap.Ground.TrySampleGroundHighest(cx, cz, out float topY, out _, minNormalY: 0.25f) &&
+                              topY > bedY + 0.25f))
+                        {
+                            return false;
+                        }
+                    }
+                    else
+                    {
+                        float streetY = SionMap.Streets.SampleStreetMaxY(cx, cz);
+                        if (!(float.IsFinite(streetY) && streetY > Terrain.SampleHeight(cx, cz) + 0.25f))
+                        {
+                            return false;
+                        }
                     }
                 }
                 if (minNy > 0f && Terrain.SampleNormal(cx, cz).Ny < minNy)

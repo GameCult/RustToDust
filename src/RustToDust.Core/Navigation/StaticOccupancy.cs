@@ -456,17 +456,24 @@ namespace RustToDust.Core.Navigation
 
             SionCityCatalog.PrewarmSionSimulationJit();
 
-            var terrain = TerrainField.LoadSharedHeightmap(
-                sionMap.Metadata.SizeMeters,
-                sionMap.Metadata.GridRes,
-                sionMap.Metadata.TileGrid,
-                sionMap.BaseDem,
-                sionMap.BaseDemMinY,
-                sionMap.BaseDemScale,
-                sionMap.Metadata.MinY,
-                sionMap.Metadata.MaxY,
-                42UL);
-            if (sionMap.Tracks.Count > 0 || sionMap.Crossings.Count > 0)
+            var terrain = sionMap.Ground.PopulatedTileCount > 0
+                ? TerrainField.LoadGroundCatalog(
+                    sionMap.Ground,
+                    sionMap.Metadata.SizeMeters,
+                    sionMap.Metadata.MinY,
+                    sionMap.Metadata.MaxY,
+                    42UL)
+                : TerrainField.LoadSharedHeightmap(
+                    sionMap.Metadata.SizeMeters,
+                    sionMap.Metadata.GridRes,
+                    sionMap.Metadata.TileGrid,
+                    sionMap.BaseDem,
+                    sionMap.BaseDemMinY,
+                    sionMap.BaseDemScale,
+                    sionMap.Metadata.MinY,
+                    sionMap.Metadata.MaxY,
+                    42UL);
+            if (!terrain.IsTinMode && (sionMap.Tracks.Count > 0 || sionMap.Crossings.Count > 0))
             {
                 var staticBrushes = new List<TerrainBrush>(sionMap.Tracks.Count + sionMap.Crossings.Count);
                 staticBrushes.AddRange(sionMap.Tracks.Brushes);

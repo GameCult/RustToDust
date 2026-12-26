@@ -89,6 +89,7 @@ namespace RustToDust.Core
         private readonly Queue<int> _scorchDecalSlots = new();
         private float[]? _heightmap;
         private ushort[]? _sharedU16Heights;
+        private SionGroundCatalog? _groundCatalog;
         private float _baseMinY;
         private float _baseScale;
         private bool _desertProceduralBase;
@@ -135,6 +136,8 @@ namespace RustToDust.Core
         public ulong Seed { get; }
         public int TileGridCount { get; }
         public bool IsHeightmapMode { get; private set; }
+        public bool IsTinMode { get; private set; }
+        public SionGroundCatalog? GroundCatalog => _groundCatalog;
         public float MapSize { get; private set; } = ArenaSize;
         public float MapHalfExtent { get; private set; } = HalfExtent;
         public float MapTileSize { get; private set; } = TileSize;
@@ -236,6 +239,49 @@ namespace RustToDust.Core
             };
 
             field.InitializeAccelGridFromHeightmap(gridRes);
+            return field;
+        }
+
+        public static TerrainField LoadGroundCatalog(
+            SionGroundCatalog ground,
+            float sizeMeters,
+            float minY,
+            float maxY,
+            ulong seed = 0UL)
+        {
+            ArgumentNullException.ThrowIfNull(ground);
+            if (sizeMeters <= 0f || !float.IsFinite(sizeMeters))
+            {
+                throw new ArgumentOutOfRangeException(nameof(sizeMeters));
+            }
+
+            const int tileGridCount = SionGroundCatalog.TileGrid;
+            var field = new TerrainField(seed, tileGridCount)
+            {
+                IsTinMode = true,
+                IsHeightmapMode = false,
+                MapSize = sizeMeters,
+                MapHalfExtent = sizeMeters * 0.5f,
+                MapTileSize = sizeMeters / tileGridCount,
+                MapMinHeight = minY - 8f,
+                MapMaxHeight = maxY + 4f,
+                _groundCatalog = ground
+            };
+
+            float cellMax = field.MapMaxHeight;
+            for (int c = 0; c < AccelCellCount; c++)
+            {
+                field._cellBaseMaxHeight[c] = cellMax;
+                field._cellMaxHeight[c] = cellMax;
+            }
+            for (int tz = 0; tz < tileGridCount; tz++)
+            {
+                for (int tx = 0; tx < tileGridCount; tx++)
+                {
+                    field.StructuralTileVersions[tx, tz] = 1;
+                    field.VisualTileVersions[tx, tz] = 1;
+                }
+            }
             return field;
         }
 
@@ -967,6 +1013,13 @@ namespace RustToDust.Core
             float cx = Math.Clamp(x, -half, half);
             float cz = Math.Clamp(z, -half, half);
 
+            if (_groundCatalog is not null)
+            {
+                return _groundCatalog.TrySampleGroundHighest(cx, cz, out float y, out _, minNormalY: 0.25f)
+                    ? y
+                    : MapMinHeight;
+            }
+
             if (_sharedU16Heights is not null)
             {
                 int res = HeightmapRes;
@@ -1013,7 +1066,7 @@ namespace RustToDust.Core
 
         public float SampleDeltaHeight(float x, float z)
         {
-            if (_brushes.Count == 0)
+            if (IsTinMode || _brushes.Count == 0)
             {
                 return 0f;
             }
@@ -1058,6 +1111,11 @@ namespace RustToDust.Core
             float half = MapHalfExtent;
             float cx = Math.Clamp(x, -half, half);
             float cz = Math.Clamp(z, -half, half);
+
+            if (IsTinMode)
+            {
+                return SampleBaseHeight(cx, cz);
+            }
 
             float baseHere = SampleBaseHeight(cx, cz);
             float h = baseHere;
@@ -1277,6 +1335,10 @@ namespace RustToDust.Core
             float half = MapHalfExtent;
             float cx = Math.Clamp(x, -half, half);
             float cz = Math.Clamp(z, -half, half);
+            if (IsTinMode)
+            {
+                return Math.Clamp(SampleBaseHeight(cx, cz), MapMinHeight, MapMaxHeight);
+            }
             float baseHere = SampleBaseHeight(cx, cz);
             float h = baseHere;
 
@@ -1933,6 +1995,20 @@ namespace RustToDust.Core
 
         public (float Nx, float Ny, float Nz) SampleNormal(float x, float z)
         {
+            if (_groundCatalog is not null)
+            {
+                float half = MapHalfExtent;
+                float cx = Math.Clamp(x, -half, half);
+                float cz = Math.Clamp(z, -half, half);
+                if (_groundCatalog.TrySampleGroundHighest(cx, cz, out _, out var bvhNormal, minNormalY: 0.25f) &&
+                    bvhNormal.LengthSquared() > 1e-6f)
+                {
+                    bvhNormal = System.Numerics.Vector3.Normalize(bvhNormal);
+                    return (bvhNormal.X, bvhNormal.Y, bvhNormal.Z);
+                }
+                return (0f, 1f, 0f);
+            }
+
             const float eps = 0.5f;
             float hL = SampleHeight(x - eps, z);
             float hR = SampleHeight(x + eps, z);

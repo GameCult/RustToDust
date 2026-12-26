@@ -182,12 +182,36 @@ namespace RustToDust.Core
                 : float.NegativeInfinity;
         }
 
+        public float SampleGroundMinY(float worldX, float worldZ, float minNormalY = 0.25f)
+        {
+            return TrySampleGroundLowest(worldX, worldZ, out float hitY, out _, minNormalY)
+                ? hitY
+                : float.NegativeInfinity;
+        }
+
         public bool TrySampleGroundHighest(
             float worldX,
             float worldZ,
             out float hitY,
             out Vector3 hitNormal,
-            float minNormalY = 0.45f)
+            float minNormalY = 0.45f) =>
+            TrySampleGroundCore(worldX, worldZ, minNormalY, pickHighest: true, out hitY, out hitNormal);
+
+        public bool TrySampleGroundLowest(
+            float worldX,
+            float worldZ,
+            out float hitY,
+            out Vector3 hitNormal,
+            float minNormalY = 0.25f) =>
+            TrySampleGroundCore(worldX, worldZ, minNormalY, pickHighest: false, out hitY, out hitNormal);
+
+        private bool TrySampleGroundCore(
+            float worldX,
+            float worldZ,
+            float minNormalY,
+            bool pickHighest,
+            out float hitY,
+            out Vector3 hitNormal)
         {
             if (PopulatedTileCount == 0 || !float.IsFinite(worldX) || !float.IsFinite(worldZ))
             {
@@ -195,16 +219,18 @@ namespace RustToDust.Core
                 hitNormal = Vector3.UnitY;
                 return false;
             }
-            int tx = Math.Clamp((int)MathF.Floor((worldX + ArenaHalfExtent) / TileSizeMeters), 0, TileGrid - 1);
-            int tz = Math.Clamp((int)MathF.Floor((worldZ + ArenaHalfExtent) / TileSizeMeters), 0, TileGrid - 1);
-            if (TrySampleTileHighest(tx, tz, worldX, worldZ, minNormalY, out hitY, out hitNormal))
+            float cx = Math.Clamp(worldX, -ArenaHalfExtent, ArenaHalfExtent);
+            float cz = Math.Clamp(worldZ, -ArenaHalfExtent, ArenaHalfExtent);
+            int tx = Math.Clamp((int)MathF.Floor((cx + ArenaHalfExtent) / TileSizeMeters), 0, TileGrid - 1);
+            int tz = Math.Clamp((int)MathF.Floor((cz + ArenaHalfExtent) / TileSizeMeters), 0, TileGrid - 1);
+            if (TrySampleTile(tx, tz, cx, cz, minNormalY, pickHighest, out hitY, out hitNormal))
             {
                 return true;
             }
 
             const float SeamEpsilon = 1e-4f;
-            float localX = (worldX + ArenaHalfExtent) - tx * TileSizeMeters;
-            float localZ = (worldZ + ArenaHalfExtent) - tz * TileSizeMeters;
+            float localX = (cx + ArenaHalfExtent) - tx * TileSizeMeters;
+            float localZ = (cz + ArenaHalfExtent) - tz * TileSizeMeters;
             int adjTx = localX <= SeamEpsilon && tx > 0 ? tx - 1
                 : (localX >= TileSizeMeters - SeamEpsilon && tx < TileGrid - 1 ? tx + 1 : -1);
             int adjTz = localZ <= SeamEpsilon && tz > 0 ? tz - 1
@@ -216,42 +242,43 @@ namespace RustToDust.Core
             }
 
             bool found = false;
-            float bestY = float.NegativeInfinity;
+            float bestY = pickHighest ? float.NegativeInfinity : float.PositiveInfinity;
             Vector3 bestNormal = Vector3.UnitY;
 
-            if (adjTx >= 0 && TrySampleTileHighest(adjTx, tz, worldX, worldZ, minNormalY, out float yx, out Vector3 nx))
+            if (adjTx >= 0 && TrySampleTile(adjTx, tz, cx, cz, minNormalY, pickHighest, out float yx, out Vector3 nx))
             {
                 found = true;
                 bestY = yx;
                 bestNormal = nx;
             }
-            if (adjTz >= 0 && TrySampleTileHighest(tx, adjTz, worldX, worldZ, minNormalY, out float yz, out Vector3 nz) &&
-                (!found || yz > bestY))
+            if (adjTz >= 0 && TrySampleTile(tx, adjTz, cx, cz, minNormalY, pickHighest, out float yz, out Vector3 nz) &&
+                (!found || (pickHighest ? yz > bestY : yz < bestY)))
             {
                 found = true;
                 bestY = yz;
                 bestNormal = nz;
             }
             if (adjTx >= 0 && adjTz >= 0 &&
-                TrySampleTileHighest(adjTx, adjTz, worldX, worldZ, minNormalY, out float yxz, out Vector3 nxz) &&
-                (!found || yxz > bestY))
+                TrySampleTile(adjTx, adjTz, cx, cz, minNormalY, pickHighest, out float yxz, out Vector3 nxz) &&
+                (!found || (pickHighest ? yxz > bestY : yxz < bestY)))
             {
                 found = true;
                 bestY = yxz;
                 bestNormal = nxz;
             }
 
-            hitY = bestY;
+            hitY = found ? bestY : float.NegativeInfinity;
             hitNormal = bestNormal;
             return found;
         }
 
-        private bool TrySampleTileHighest(
+        private bool TrySampleTile(
             int tx,
             int tz,
             float worldX,
             float worldZ,
             float minNormalY,
+            bool pickHighest,
             out float hitY,
             out Vector3 hitNormal)
         {
@@ -261,7 +288,10 @@ namespace RustToDust.Core
                 hitNormal = Vector3.UnitY;
                 return false;
             }
-            return tile.GetOrBuildColBvh().RaycastVerticalHighest(worldX, worldZ, out hitY, out hitNormal, minNormalY);
+            var bvh = tile.GetOrBuildColBvh();
+            return pickHighest
+                ? bvh.RaycastVerticalHighest(worldX, worldZ, out hitY, out hitNormal, minNormalY)
+                : bvh.RaycastVerticalLowest(worldX, worldZ, out hitY, out hitNormal, minNormalY);
         }
 
         public static SionGroundCatalog LoadBinary(string path)

@@ -180,7 +180,7 @@ namespace RustToDust.Core
         public static float ResolvePadGroundY(float x, float z, TerrainField? terrain, SionStreetCatalog? streets, float fallbackY = 0f)
         {
             float groundY = terrain is not null ? terrain.SampleHeight(x, z) : fallbackY;
-            if (streets is not null && streets.PopulatedTileCount > 0)
+            if ((terrain is null || !terrain.IsTinMode) && streets is not null && streets.PopulatedTileCount > 0)
             {
                 float streetY = streets.SampleStreetMaxY(x, z);
                 if (float.IsFinite(streetY) && streetY > groundY)

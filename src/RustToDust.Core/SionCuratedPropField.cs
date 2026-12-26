@@ -563,17 +563,35 @@ namespace RustToDust.Core
                 bool shadow = !el.TryGetProperty("shadow", out var sh) || sh.ValueKind != JsonValueKind.False;
 
                 float groundY;
+                bool hasGround = sionMap is not null && sionMap.Ground.PopulatedTileCount > 0;
                 if ((isLandmark || string.Equals(grounding, "absolute", StringComparison.OrdinalIgnoreCase)) && yVal.HasValue)
                 {
                     groundY = yVal.Value;
                 }
                 else if (string.Equals(grounding, "terrain", StringComparison.OrdinalIgnoreCase))
                 {
-                    groundY = sionMap is not null ? sionMap.SampleBaseDemBilinear(x, z) : (yVal ?? 0f);
+                    if (hasGround)
+                    {
+                        groundY = sionMap!.Ground.TrySampleGroundLowest(x, z, out float gy, out _, minNormalY: 0.25f)
+                            ? gy
+                            : (sionMap.Ground.TrySampleGroundHighest(x, z, out float hy, out _, minNormalY: 0.25f)
+                                ? hy
+                                : sionMap.SampleBaseDemBilinear(x, z));
+                    }
+                    else
+                    {
+                        groundY = sionMap is not null ? sionMap.SampleBaseDemBilinear(x, z) : (yVal ?? 0f);
+                    }
                 }
                 else
                 {
-                    if (sionMap is not null)
+                    if (hasGround)
+                    {
+                        groundY = sionMap!.Ground.TrySampleGroundHighest(x, z, out float gy, out _, minNormalY: 0.25f)
+                            ? gy
+                            : sionMap.SampleBaseDemBilinear(x, z);
+                    }
+                    else if (sionMap is not null)
                     {
                         float streetY = sionMap.Streets.SampleStreetMaxY(x, z);
                         groundY = float.IsFinite(streetY) ? streetY : sionMap.SampleBaseDemBilinear(x, z);

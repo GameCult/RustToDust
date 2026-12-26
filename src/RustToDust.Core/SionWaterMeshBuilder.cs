@@ -106,7 +106,8 @@ namespace RustToDust.Core
                 }
             }
 
-            // Sample raw DEM bed elevation on all active + apron vertices
+            // Sample raw bed elevation on all active + apron vertices
+            bool hasGround = sionMap.Ground.PopulatedTileCount > 0;
             var bedY = new float[totalCells];
             var bufA = new float[totalCells];
             var bufB = new float[totalCells];
@@ -117,7 +118,19 @@ namespace RustToDust.Core
                 int iz = idx / res;
                 float wx = -halfExtent + ix * step;
                 float wz = -halfExtent + iz * step;
-                float y = sionMap.SampleBaseDemBilinear(wx, wz);
+                float y;
+                if (hasGround)
+                {
+                    if (!sionMap.Ground.TrySampleGroundLowest(wx, wz, out y, out _, 0.25f))
+                    {
+                        float maxY = sionMap.Ground.SampleGroundMaxY(wx, wz, 0.25f);
+                        y = float.IsFinite(maxY) ? maxY : sionMap.SampleBaseDemBilinear(wx, wz);
+                    }
+                }
+                else
+                {
+                    y = sionMap.SampleBaseDemBilinear(wx, wz);
+                }
                 bedY[idx] = y;
                 bufA[idx] = y;
             }
@@ -256,7 +269,9 @@ namespace RustToDust.Core
 
                 float wx = -halfExtent + ix * step;
                 float wz = -halfExtent + iz * step;
-                float streetY = sionMap.Streets.SampleStreetMaxY(wx, wz);
+                float streetY = hasGround
+                    ? sionMap.Ground.SampleGroundMaxY(wx, wz, 0.25f)
+                    : sionMap.Streets.SampleStreetMaxY(wx, wz);
                 if (float.IsFinite(streetY) && streetY > bedY[idx] + BridgeOverBedThresholdMeters)
                 {
                     y = MathF.Min(y, streetY - BridgeDeckClearanceMeters);
@@ -310,7 +325,9 @@ namespace RustToDust.Core
                     : (float.IsFinite(minAnyCore) ? minAnyCore : bedY[idx] + WaterSurfaceLiftMeters);
                 float wx = -halfExtent + ix * step;
                 float wz = -halfExtent + iz * step;
-                float streetY = sionMap.Streets.SampleStreetMaxY(wx, wz);
+                float streetY = hasGround
+                    ? sionMap.Ground.SampleGroundMaxY(wx, wz, 0.25f)
+                    : sionMap.Streets.SampleStreetMaxY(wx, wz);
                 if (float.IsFinite(streetY) && streetY > bedY[idx] + BridgeOverBedThresholdMeters)
                 {
                     y = MathF.Min(y, streetY - BridgeDeckClearanceMeters);

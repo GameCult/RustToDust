@@ -113,7 +113,8 @@ namespace RustToDust.Core
             string? outerMaskPath = null,
             SionCrossingCatalog? crossings = null,
             byte[]? waterAlphaMask = null,
-            int surfaceMaskRes = 0)
+            int surfaceMaskRes = 0,
+            SionGroundCatalog? ground = null)
         {
             DirectoryPath = directoryPath;
             Metadata = metadata;
@@ -128,6 +129,8 @@ namespace RustToDust.Core
             SurfaceMaskRes = surfaceMaskRes;
             _buildings = buildings;
             CityCatalog = cityCatalog;
+            Ground = ground ?? SionGroundCatalog.Empty;
+            cityCatalog?.AttachGroundCatalog(Ground);
             cityCatalog?.AttachSharedBaseDem(baseDem, metadata.GridRes, metadata.SizeMeters, baseDemMinY, baseDemScale);
             Trees = trees ?? SionTreeCatalog.Empty;
             Streets = streets ?? SionStreetCatalog.Empty;
@@ -140,6 +143,10 @@ namespace RustToDust.Core
             if (cityCatalog is not null)
             {
                 fp = $"{fp}:{cityCatalog.AssetFingerprint}";
+            }
+            if (Ground.PopulatedTileCount > 0 && !string.IsNullOrEmpty(Ground.AssetHash))
+            {
+                fp = $"{fp}:ground:{Ground.AssetHash}";
             }
             if (!string.IsNullOrEmpty(Trees.AssetHash))
             {
@@ -256,6 +263,7 @@ namespace RustToDust.Core
         }
         public IReadOnlyList<SionBuildingAabb> Buildings => _buildings;
         public SionCityCatalog? CityCatalog { get; }
+        public SionGroundCatalog Ground { get; }
         public SionTreeCatalog Trees { get; }
         public SionStreetCatalog Streets { get; }
         public SionTrackCatalog Tracks { get; }
@@ -313,13 +321,13 @@ namespace RustToDust.Core
             new(DirectoryPath, Metadata, _baseDem, BaseDemMinY, BaseDemScale, _buildings,
                 CityCatalog, Trees, Streets, Tracks, Props,
                 _outerDem, OuterDemMinY, OuterDemScale, OuterMaskPath, crossings,
-                _waterAlphaMask, SurfaceMaskRes);
+                _waterAlphaMask, SurfaceMaskRes, Ground);
 
         public SionMapData WithWaterAlphaMask(byte[]? waterAlphaMask, int surfaceMaskRes) =>
             new(DirectoryPath, Metadata, _baseDem, BaseDemMinY, BaseDemScale, _buildings,
                 CityCatalog, Trees, Streets, Tracks, Props,
                 _outerDem, OuterDemMinY, OuterDemScale, OuterMaskPath, Crossings,
-                waterAlphaMask, surfaceMaskRes);
+                waterAlphaMask, surfaceMaskRes, Ground);
 
         public bool IsInsideAnyBuildingXz(float x, float z, float padding = 0f)
         {
@@ -548,6 +556,7 @@ namespace RustToDust.Core
                 string cgaPath = Path.Combine(root, "buildings_cga.bin");
                 string treesPath = Path.Combine(root, "trees_sion.bin");
                 string streetsPath = Path.Combine(root, "streets_sion.rstr");
+                string groundPath = Path.Combine(root, "ground_sion.rsgd");
                 string tracksPath = Path.Combine(root, "tracks_sion.rdtk");
                 string propsPath = Path.Combine(root, "props_sion.rdpr");
                 string crossingsPath = Path.Combine(root, "crossings_sion.json");
@@ -564,6 +573,7 @@ namespace RustToDust.Core
                 float demScale = 1f;
                 SionBuildingAabb[] buildings = Array.Empty<SionBuildingAabb>();
                 SionCityCatalog? cityCatalog = null;
+                SionGroundCatalog ground = SionGroundCatalog.Empty;
                 SionTreeCatalog trees = SionTreeCatalog.Empty;
                 SionStreetCatalog streets = SionStreetCatalog.Empty;
                 SionTrackCatalog tracks = SionTrackCatalog.Empty;
@@ -583,6 +593,13 @@ namespace RustToDust.Core
                         if (File.Exists(cgaPath))
                         {
                             cityCatalog = SionCityCatalog.Load(root);
+                        }
+                    },
+                    () =>
+                    {
+                        if (File.Exists(groundPath))
+                        {
+                            ground = SionGroundCatalog.LoadBinary(groundPath);
                         }
                     },
                     () =>
@@ -645,7 +662,7 @@ namespace RustToDust.Core
                     root, meta, baseDem, demMinY, demScale, buildings,
                     cityCatalog, trees, streets, tracks, props,
                     outerDem, outerDemMinY, outerDemScale, outerMaskPath, crossings,
-                    waterAlphaMask, surfaceMaskRes);
+                    waterAlphaMask, surfaceMaskRes, ground);
                 lock (CacheLock)
                 {
                     Cache[root] = data;

@@ -543,6 +543,7 @@ namespace RustToDust.Core
         private float _baseDemSizeM;
         private float _baseDemMinY;
         private float _baseDemScale;
+        private SionGroundCatalog? _groundCatalog;
 
         private readonly record struct FootprintEdge2D(
             float Ax,
@@ -1869,6 +1870,14 @@ namespace RustToDust.Core
                 y = terrain.SampleBaseHeight(wx, wz);
                 return true;
             }
+            var ground = Volatile.Read(ref _groundCatalog);
+            if (ground is not null && ground.PopulatedTileCount > 0)
+            {
+                if (ground.TrySampleGroundHighest(wx, wz, out y, out _, minNormalY: 0.25f))
+                {
+                    return true;
+                }
+            }
             if (!TryEnsureBaseDem() || _baseDem is null || _baseDemGridRes <= 1 || _baseDemSizeM <= 1f)
             {
                 y = 0f;
@@ -1896,6 +1905,14 @@ namespace RustToDust.Core
 
         public bool SharesBaseDemWith(ushort[]? baseDem) =>
             baseDem is not null && ReferenceEquals(Volatile.Read(ref _baseDem), baseDem);
+
+        internal void AttachGroundCatalog(SionGroundCatalog? ground)
+        {
+            if (ground is not null && ground.PopulatedTileCount > 0)
+            {
+                Volatile.Write(ref _groundCatalog, ground);
+            }
+        }
 
         internal bool AttachSharedBaseDem(ushort[] baseDem, int gridRes, float sizeMeters, float minY, float scale)
         {
