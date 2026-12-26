@@ -1802,5 +1802,89 @@ namespace RustToDust.Tests
             Assert.True(sink.SplashCalls >= 1, $"Expected projectile splash on RSGD terrain, got {sink.SplashCalls}");
             Assert.True(sink.StampCalls >= 1, $"Expected projectile terrain impact stamp on RSGD terrain, got {sink.StampCalls}");
         }
+
+        [Fact]
+        public void RasterizeDerivedHeightU16_2049_MatchesGroundHighestAndIsFast()
+        {
+            string rsgdPath = Path.Combine(
+                AppContext.BaseDirectory, "..", "..", "..", "..", "..",
+                "assets", "maps", "sion", "ground_sion.rsgd");
+            rsgdPath = Path.GetFullPath(rsgdPath);
+            Assert.True(File.Exists(rsgdPath), $"Expected ground_sion.rsgd at {rsgdPath}");
+
+            var ground = SionGroundCatalog.LoadBinary(rsgdPath);
+            Assert.Equal(256, ground.PopulatedTileCount);
+
+            // Warm tile decode once so we measure pure rasterization speed cleanly as well,
+            // or measure cold/warm; even cold should be fast, warm is <100ms.
+            const int GridRes = 2049;
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            ushort[] grid = ground.RasterizeDerivedHeightU16(GridRes, out float minY, out float scale);
+            sw.Stop();
+
+            Assert.Equal(GridRes * GridRes, grid.Length);
+            Assert.True(float.IsFinite(minY) && float.IsFinite(scale) && scale > 0f,
+                $"Expected finite minY={minY}, scale={scale}");
+            Assert.True(sw.ElapsedMilliseconds < 1500,
+                $"Cold RasterizeDerivedHeightU16(2049) took {sw.ElapsedMilliseconds}ms");
+
+            // Measure warm rasterization time (tiles already decoded in cache)
+            sw.Restart();
+            ushort[] gridWarm = ground.RasterizeDerivedHeightU16(GridRes, out float minYWarm, out float scaleWarm);
+            sw.Stop();
+            Assert.True(sw.ElapsedMilliseconds < 250,
+                $"Warm RasterizeDerivedHeightU16(2049) took {sw.ElapsedMilliseconds}ms (budget < 250ms)");
+            Assert.Equal(minY, minYWarm);
+            Assert.Equal(scale, scaleWarm);
+
+            // Verify bilinear parity against TrySampleGroundHighest across urban, hill, canal, and rim probes
+            float mapSize = SionGroundCatalog.ArenaHalfExtent * 2f;
+            float maxIdx = GridRes - 1;
+            float SampleBilinear(float wx, float wz)
+            {
+                float gx = Math.Clamp((wx + SionGroundCatalog.ArenaHalfExtent) / mapSize * maxIdx, 0f, maxIdx);
+                float gz = Math.Clamp((wz + SionGroundCatalog.ArenaHalfExtent) / mapSize * maxIdx, 0f, maxIdx);
+                int x0 = (int)MathF.Floor(gx);
+                int z0 = (int)MathF.Floor(gz);
+                int x1 = Math.Min(GridRes - 1, x0 + 1);
+                int z1 = Math.Min(GridRes - 1, z0 + 1);
+                float fx = gx - x0;
+                float fz = gz - z0;
+                float h00 = minY + gridWarm[z0 * GridRes + x0] * scale;
+                float h10 = minY + gridWarm[z0 * GridRes + x1] * scale;
+                float h01 = minY + gridWarm[z1 * GridRes + x0] * scale;
+                float h11 = minY + gridWarm[z1 * GridRes + x1] * scale;
+                return (h00 * (1f - fx) + h10 * fx) * (1f - fz) + (h01 * (1f - fx) + h11 * fx) * fz;
+            }
+
+            var probes = new (float X, float Z)[]
+            {
+                (-190f, 100f),   // Place de la Planta
+                (-288f, 426f),   // Av. de France commercial corner
+                (20f, 10f),      // Rue du Grand-Pont
+                (94f, 39f),      // La Sionne canal
+                (380f, -260f),   // Valere / Tourbillon slope
+                (750f, -900f),   // Clavau vineyards
+                (-900f, 900f),   // Rhone plain
+                (1536f, 0f),     // +X rim
+                (-1536f, 512f),  // -X rim
+                (0f, -1536f),    // -Z rim
+                (0f, 1536f),     // +Z rim
+            };
+
+            var errs = new List<float>(probes.Length);
+            foreach (var (px, pz) in probes)
+            {
+                Assert.True(ground.TrySampleGroundHighest(px, pz, out float exactY, out _, minNormalY: 0.25f),
+                    $"Expected TrySampleGroundHighest hit at ({px},{pz})");
+                float demY = SampleBilinear(px, pz);
+                Assert.True(float.IsFinite(demY));
+                errs.Add(MathF.Abs(demY - exactY));
+            }
+            errs.Sort();
+            float medianErr = errs[errs.Count / 2];
+            Assert.True(medianErr <= 0.15f,
+                $"Expected median derived height error <= 0.15m, got {medianErr:F4}m (max={errs[^1]:F4}m)");
+        }
     }
 }

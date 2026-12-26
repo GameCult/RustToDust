@@ -981,6 +981,29 @@ namespace RustToDust.Core
                 unpacked.CwRenderIndices);
         }
 
+        public static StagedStreetTile BuildGroundTile(SionGroundCatalog ground, int tx, int tz)
+        {
+            ArgumentNullException.ThrowIfNull(ground);
+            if (!ground.TryGetTile(tx, tz, out var unpacked) || unpacked is null)
+            {
+                return StagedStreetTile.Empty;
+            }
+            if (unpacked.Positions.Length == 0 || unpacked.CwRenderIndices.Length == 0)
+            {
+                return StagedStreetTile.Empty;
+            }
+
+            return new StagedStreetTile(
+                tx, tz,
+                unpacked.BoundsMin,
+                unpacked.BoundsMax,
+                unpacked.Positions,
+                unpacked.Normals,
+                unpacked.Uvs,
+                unpacked.ColorsRgba,
+                unpacked.CwRenderIndices);
+        }
+
         /// <summary>
         /// Builds per-tile Brokkr modular kit <see cref="StagedKitInstance"/> arrays for tile
         /// <c>(tx, tz)</c> from <c>buildings_cga.bin</c> constructive wall segments and corner quoins.

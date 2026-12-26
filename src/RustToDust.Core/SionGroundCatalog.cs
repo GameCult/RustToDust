@@ -8,6 +8,7 @@ using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Threading;
+using System.Threading.Tasks;
 
 namespace RustToDust.Core
 {
@@ -204,6 +205,196 @@ namespace RustToDust.Core
             out Vector3 hitNormal,
             float minNormalY = 0.25f) =>
             TrySampleGroundCore(worldX, worldZ, minNormalY, pickHighest: false, out hitY, out hitNormal);
+
+        /// <summary>
+        /// Rasterizes all upward-facing (<c>ny &gt;= 0.25</c>) collision triangles across the 16x16
+        /// <c>ground_sion.rsgd</c> tiles into a contiguous <c>gridRes x gridRes</c> R16Unorm height grid
+        /// covering <c>[-ArenaHalfExtent, +ArenaHalfExtent]</c> (0 disk bytes; feeds derived GPU height
+        /// cache <c>TerrainRenderer.SionDemTex</c> for GroundCover and WorldCity).
+        /// </summary>
+        public ushort[] RasterizeDerivedHeightU16(int gridRes, out float minY, out float scale)
+        {
+            if (gridRes < 2)
+            {
+                throw new ArgumentOutOfRangeException(nameof(gridRes), gridRes, "gridRes must be >= 2.");
+            }
+
+            int totalTexels = checked(gridRes * gridRes);
+            var result = new ushort[totalTexels];
+            if (PopulatedTileCount == 0)
+            {
+                minY = 0f;
+                scale = 1f / 65535f;
+                return result;
+            }
+
+            var heights = new float[totalTexels];
+            Array.Fill(heights, float.NegativeInfinity);
+
+            float mapSize = ArenaHalfExtent * 2f;
+            float maxIdx = gridRes - 1;
+            float invStep = maxIdx / mapSize;
+            float step = mapSize / maxIdx;
+            const float MinNormalYSq = 0.25f * 0.25f;
+            const float BarySlack = 1e-4f;
+
+            Parallel.For(0, TileCount, tileIdx =>
+            {
+                int tx = tileIdx % TileGrid;
+                int tz = tileIdx / TileGrid;
+                if (!HasTileCollision(tx, tz) || !TryGetTile(tx, tz, out var tile) || tile is null)
+                {
+                    return;
+                }
+
+                Vector3[] pos = tile.ColPositions;
+                int[] indices = tile.ColIndices;
+                for (int i = 0; i + 2 < indices.Length; i += 3)
+                {
+                    Vector3 p0 = pos[indices[i]];
+                    Vector3 p1 = pos[indices[i + 1]];
+                    Vector3 p2 = pos[indices[i + 2]];
+
+                    Vector3 e1 = p1 - p0;
+                    Vector3 e2 = p2 - p0;
+                    Vector3 cross = Vector3.Cross(e1, e2);
+                    float crossLenSq = cross.LengthSquared();
+                    if (crossLenSq <= 1e-12f || cross.Y <= 0f || cross.Y * cross.Y < MinNormalYSq * crossLenSq)
+                    {
+                        continue;
+                    }
+
+                    float det = e1.X * e2.Z - e1.Z * e2.X;
+                    if (MathF.Abs(det) <= 1e-9f)
+                    {
+                        continue;
+                    }
+                    float invDet = 1f / det;
+
+                    float triMinX = MathF.Min(p0.X, MathF.Min(p1.X, p2.X));
+                    float triMaxX = MathF.Max(p0.X, MathF.Max(p1.X, p2.X));
+                    float triMinZ = MathF.Min(p0.Z, MathF.Min(p1.Z, p2.Z));
+                    float triMaxZ = MathF.Max(p0.Z, MathF.Max(p1.Z, p2.Z));
+
+                    int minIx = Math.Clamp((int)MathF.Floor((triMinX + ArenaHalfExtent) * invStep), 0, gridRes - 1);
+                    int maxIx = Math.Clamp((int)MathF.Ceiling((triMaxX + ArenaHalfExtent) * invStep), 0, gridRes - 1);
+                    int minIz = Math.Clamp((int)MathF.Floor((triMinZ + ArenaHalfExtent) * invStep), 0, gridRes - 1);
+                    int maxIz = Math.Clamp((int)MathF.Ceiling((triMaxZ + ArenaHalfExtent) * invStep), 0, gridRes - 1);
+
+                    for (int iz = minIz; iz <= maxIz; iz++)
+                    {
+                        float wz = -ArenaHalfExtent + iz * step;
+                        float dz = wz - p0.Z;
+                        int rowBase = iz * gridRes;
+                        for (int ix = minIx; ix <= maxIx; ix++)
+                        {
+                            float wx = -ArenaHalfExtent + ix * step;
+                            float dx = wx - p0.X;
+                            float u = (dx * e2.Z - dz * e2.X) * invDet;
+                            if (u < -BarySlack || u > 1f + BarySlack)
+                            {
+                                continue;
+                            }
+                            float v = (e1.X * dz - e1.Z * dx) * invDet;
+                            if (v < -BarySlack || u + v > 1f + BarySlack)
+                            {
+                                continue;
+                            }
+                            float y = p0.Y + u * e1.Y + v * e2.Y;
+                            AtomicMaxFloat(ref heights[rowBase + ix], y);
+                        }
+                    }
+                }
+            });
+
+            // Fallback to TrySampleGroundHighest for any uncovered border/crack texels
+            float minH = float.PositiveInfinity;
+            float maxH = float.NegativeInfinity;
+            bool anyUncovered = false;
+            for (int iz = 0; iz < gridRes; iz++)
+            {
+                int rowBase = iz * gridRes;
+                float wz = -ArenaHalfExtent + iz * step;
+                for (int ix = 0; ix < gridRes; ix++)
+                {
+                    int idx = rowBase + ix;
+                    float h = heights[idx];
+                    if (!float.IsFinite(h))
+                    {
+                        float wx = -ArenaHalfExtent + ix * step;
+                        if (TrySampleGroundHighest(wx, wz, out float sampledY, out _, minNormalY: 0.25f) ||
+                            TrySampleGroundHighest(wx, wz, out sampledY, out _, minNormalY: 0.0f))
+                        {
+                            h = sampledY;
+                            heights[idx] = h;
+                        }
+                        else
+                        {
+                            anyUncovered = true;
+                            continue;
+                        }
+                    }
+                    if (h < minH) minH = h;
+                    if (h > maxH) maxH = h;
+                }
+            }
+
+            if (!float.IsFinite(minH) || !float.IsFinite(maxH))
+            {
+                minY = 0f;
+                scale = 1f / 65535f;
+                return result;
+            }
+
+            if (anyUncovered)
+            {
+                // Fill any remaining uncovered texels (e.g., synthetic partial catalog) with nearest valid neighbor or minH
+                for (int iz = 0; iz < gridRes; iz++)
+                {
+                    int rowBase = iz * gridRes;
+                    for (int ix = 0; ix < gridRes; ix++)
+                    {
+                        int idx = rowBase + ix;
+                        if (float.IsFinite(heights[idx]))
+                        {
+                            continue;
+                        }
+                        float fill = minH;
+                        if (ix > 0 && float.IsFinite(heights[idx - 1])) fill = heights[idx - 1];
+                        else if (iz > 0 && float.IsFinite(heights[idx - gridRes])) fill = heights[idx - gridRes];
+                        heights[idx] = fill;
+                    }
+                }
+            }
+
+            minY = minH;
+            float span = MathF.Max(1e-3f, maxH - minH);
+            scale = span / 65535f;
+            float invScale = 65535f / span;
+
+            for (int i = 0; i < totalTexels; i++)
+            {
+                float q = (heights[i] - minH) * invScale;
+                result[i] = (ushort)Math.Clamp((int)MathF.Round(q), 0, 65535);
+            }
+
+            return result;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static void AtomicMaxFloat(ref float target, float value)
+        {
+            float cur = Volatile.Read(ref target);
+            while (value > cur)
+            {
+                float prev = Interlocked.CompareExchange(ref target, value, cur);
+                if (BitConverter.SingleToInt32Bits(prev) == BitConverter.SingleToInt32Bits(cur))
+                {
+                    return;
+                }
+                cur = prev;
+            }
+        }
 
         private bool TrySampleGroundCore(
             float worldX,
