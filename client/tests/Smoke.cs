@@ -66,6 +66,10 @@ public partial class Smoke : Node
             {
                 await VerifyRigidClodSectionsTaaAsync(null);
             }
+            else if (Main.HasCmdlineFlag("--sion-clod-smoke"))
+            {
+                await VerifySionClodCut2Async();
+            }
             else
             {
                 await RunScenarioAsync();
@@ -3753,6 +3757,9 @@ public partial class Smoke : Node
             ? System.IO.Directory.GetFiles(tilesDir, "city_lod2_*.glb").Length
             : 0;
         Check(legacyLod2Count == 0, $"cut-vg1: expected 0 legacy city_lod2_*.glb files, found {legacyLod2Count}");
+        bool clodCityRcgaActive = _main.RenderRig?.ClusterLod?.IsStreamActive(ClusterStreamId.CityRcga) ?? false;
+        Check(clodCityRcgaActive,
+            $"cut-v3: expected active .clod CityRcga v3 stream on Sion, got clodCityRcgaActive={clodCityRcgaActive}");
         bool clodCityKitActive = _main.RenderRig?.ClusterLod?.IsStreamActive(ClusterStreamId.CityKit) ?? false;
         Check(clodCityKitActive,
             $"cut-vg1: expected active .clod CityKit stream on Sion, got clodCityKitActive={clodCityKitActive}");
@@ -4114,6 +4121,159 @@ public partial class Smoke : Node
             sionCity.RepairAll();
             testPrecip.QueueFree();
             liveCity.QueueFree();
+        }
+    }
+
+    private async Task VerifySionClodCut2Async()
+    {
+        _main.Reset(42, ArenaMapKind.Sion, skipInitialDrop: true);
+        Check(_main.Failure is null, $"Sion Reset failed: {_main.Failure}");
+        if (_main.Failure is not null || _main.Session.ViewState is not { } sionState)
+        {
+            return;
+        }
+
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+
+        await VerifyCut24a1AsyncStreamingAndGlbParityAsync(sionState);
+
+        if (_main.RenderRig?.ClusterLod is { } clod)
+        {
+            int freeSlots = clod.MaxAtlasSlots - clod.ResidentPageCount;
+            GD.Print($"SMOKE INFO: Cut2 ClusterLod stats: rcgaActive={clod.IsStreamActive(ClusterStreamId.CityRcga)}, kitActive={clod.IsStreamActive(ClusterStreamId.CityKit)}, loadedClusters={clod.LoadedClusterCount}, loadedPages={clod.LoadedPageCount}, pinned={clod.PinnedPageCount}, resident={clod.ResidentPageCount}, maxSlots={clod.MaxAtlasSlots}, freeSlots={freeSlots}, evictions={clod.EvictionCount}, kitBays={clod.MountedCityKitBayCount}");
+        }
+
+        string? breachDir = System.Environment.GetEnvironmentVariable("RTD_SMOKE_BREACH_DIR");
+        if (!string.IsNullOrWhiteSpace(breachDir) &&
+            DisplayServer.GetName() != "headless" &&
+            sionState.SionCity is { } sionCity)
+        {
+            System.IO.Directory.CreateDirectory(breachDir);
+            // Pick a kit-eligible multi-bay Place de la Planta perimeter building and breach one cell on a plaza-facing segment
+            var kitBatch = SionTileMeshStaging.BuildCityKitBatch(sionCity.Catalog);
+            ushort targetBid = 0;
+            byte targetZone = 0;
+            byte targetSeg = 0;
+            WallBaySegment targetSegData = default;
+            float bestPlazaScore = float.MaxValue;
+            var plazaCenter = new Vector2(-240f, -100f);
+
+            for (int bi = 0; bi < sionCity.Catalog.Buildings.Count; bi++)
+            {
+                ushort bid = (ushort)bi;
+                int bStart = kitBatch.BuildingBayStart[bid];
+                int bCount = kitBatch.BuildingBayCount[bid];
+                if (bStart < 0 || bCount < 6) continue;
+
+                var bm = sionCity.Catalog.Buildings[bid];
+                if (bm.BoundsMin.X < -650f || bm.BoundsMax.X > 650f ||
+                    bm.BoundsMin.Z < -650f || bm.BoundsMax.Z > 650f)
+                    continue;
+
+                for (byte z = 0; z < bm.ZoneCount; z++)
+                {
+                    if (!sionCity.Catalog.TryGetConstructiveZoneData(bid, z, out var zData) || zData.Segments.Length < 2)
+                        continue;
+                    int zBays = 0;
+                    for (int k = 0; k < bCount; k++)
+                        if (kitBatch.Bays[bStart + k].ZoneIndex == z) zBays++;
+                    if (zBays < 6) continue;
+
+                    for (byte si = 0; si < zData.Segments.Length; si++)
+                    {
+                        var seg = zData.Segments[si];
+                        if ((seg.UMax - seg.UMin) < 7.5f || (seg.YTop - seg.YBot) < 2.5f) continue;
+                        // Prefer segments whose outward ray [4m..155m] is completely clear of other buildings
+                        float midU = 0.5f * (seg.UMin + seg.UMax);
+                        var midPt = seg.LocalToWorld(midU, 0.5f * (seg.YBot + seg.YTop), 0f);
+                        bool rayClear = true;
+                        for (float d = 4f; d <= 155f; d += 4f)
+                        {
+                            float px = midPt.X + seg.N_Out.X * d;
+                            float pz = midPt.Z + seg.N_Out.Z * d;
+                            float py = midPt.Y + d * 0.12f;
+                            for (int obi = 0; obi < sionCity.Catalog.Buildings.Count; obi++)
+                            {
+                                var ob = sionCity.Catalog.Buildings[obi];
+                                if (px >= ob.BoundsMin.X - 1f && px <= ob.BoundsMax.X + 1f &&
+                                    pz >= ob.BoundsMin.Z - 1f && pz <= ob.BoundsMax.Z + 1f &&
+                                    py <= ob.BoundsMax.Y + 1f)
+                                {
+                                    rayClear = false;
+                                    break;
+                                }
+                            }
+                            if (!rayClear) break;
+                        }
+                        if (!rayClear) continue;
+                        float distSq = new Vector2(midPt.X, midPt.Z).DistanceSquaredTo(plazaCenter);
+                        if (distSq < bestPlazaScore)
+                        {
+                            bestPlazaScore = distSq;
+                            targetBid = bid;
+                            targetZone = z;
+                            targetSeg = si;
+                            targetSegData = seg;
+                        }
+                    }
+                }
+            }
+
+            Check(bestPlazaScore < float.MaxValue, "Expected a Place de la Planta kit-covered multi-bay building for live breach test");
+            var cellKey = new WallCellKey(targetBid, targetZone, targetSeg, 0, 0);
+            Check(sionCity.ApplyWallCellMissingMask(in cellKey, 0xFFFF_FFFF_FFFF_FFFFUL, 0xFFFF_FFFF_FFFF_FFFFUL),
+                $"Expected ApplyWallCellMissingMask to breach bldg={targetBid} zone={targetZone} seg={targetSeg}");
+            Check(sionCity.HasBuildingDecomposedCells(targetBid),
+                $"Expected live breach on building {targetBid} to decompose cells");
+
+            float segMidU = 0.5f * (targetSegData.UMin + targetSegData.UMax);
+            var segWorld = targetSegData.LocalToWorld(segMidU, 0.5f * (targetSegData.YBot + targetSegData.YTop), 0f);
+            float wCx = segWorld.X;
+            float wCz = segWorld.Z;
+            float wCy = segWorld.Y;
+            Vector2 toPlaza = new Vector2(targetSegData.N_Out.X, targetSegData.N_Out.Z).Normalized();
+
+            _main.SetProcess(false);
+            _main.SetPhysicsProcess(false);
+            _main.Hud.Visible = false;
+            if (_main.RenderRig?.ClusterLod is { } syncClod)
+            {
+                syncClod.SynchronousStreaming = true;
+            }
+
+            (string tag, float dist, float hOff)[] views =
+            {
+                ("breach_20m", 20f, 4f),
+                ("breach_90m", 90f, 10f),
+                ("breach_150m", 150f, 18f)
+            };
+            foreach (var (tag, dist, hOff) in views)
+            {
+                Vector3 camPos = new(wCx + toPlaza.X * dist, wCy + hOff, wCz + toPlaza.Y * dist);
+                Vector3 lookPt = new(wCx, wCy + 1.5f, wCz);
+                _main.Camera.GlobalPosition = camPos;
+                _main.Camera.LookAt(lookPt, Vector3.Up);
+                _main.Terrain.UpdateTileLod(camPos);
+                _main.Terrain.Sync(sionState.Terrain, sionState.SionMap);
+                _main.WorldCity.Sync(sionState, camPos);
+                _main.Foliage.Sync(sionState, camPos);
+                for (int f = 0; f < 6; f++)
+                {
+                    await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+                }
+                var img = GetViewport().GetTexture()?.GetImage();
+                if (img is not null)
+                {
+                    string outPng = System.IO.Path.Combine(breachDir, $"{tag}.png");
+                    var err = img.SavePng(outPng);
+                    GD.Print($"SMOKE INFO: Saved {tag} (bid={targetBid} zone={targetZone} seg={targetSeg}) to {outPng} (err={err})");
+                }
+            }
+            sionState.RepairArenaScars();
+            _main.WorldCity.Sync(sionState, _main.Camera.GlobalPosition);
+            _main.SetPhysicsProcess(true);
+            _main.SetProcess(true);
         }
     }
 

@@ -1300,12 +1300,33 @@ namespace RustToDust.Tests
 
             var city = ClusterLodAsset.Open(clodPath);
             Assert.Equal(ClusterLodAsset.Magic, city.Header.Magic);
-            Assert.Equal(ClusterLodAsset.FormatVersion2, city.Header.Version);
+            Assert.Equal(ClusterLodAsset.FormatVersion3, city.Header.Version);
             Assert.Equal((byte)ClusterLodAsset.Vertex24Stride, city.Header.VertexStride);
             Assert.False(city.Header.SourceWindingCcw);
-            Assert.True(city.PinnedPageCount >= 1);
+            Assert.Equal(256, city.TileBounds.Length);
+            Assert.InRange(city.PageCount, 1, 65535);
+            Assert.InRange(city.PinnedPageCount, 1, 120);
             Assert.True(city.ClusterCount > 1000);
             Assert.True(city.Header.MaxLodLevel >= 2);
+
+            // 0. Per-tile quantization step audit across non-empty tiles
+            var nonEmptyQuantSteps = new List<float>(256);
+            for (int t = 0; t < city.TileBounds.Length; t++)
+            {
+                var tb = city.TileBounds[t];
+                Vector3 span = tb.BoundsMax - tb.BoundsMin;
+                float maxSpan = MathF.Max(span.X, MathF.Max(span.Y, span.Z));
+                if (maxSpan > 1e-4f)
+                {
+                    nonEmptyQuantSteps.Add(maxSpan / 65535f);
+                }
+            }
+            Assert.True(nonEmptyQuantSteps.Count > 100, $"Expected >100 non-empty tiles (got {nonEmptyQuantSteps.Count}).");
+            nonEmptyQuantSteps.Sort();
+            float maxQuantStepM = nonEmptyQuantSteps[^1];
+            float medianQuantStepM = nonEmptyQuantSteps[nonEmptyQuantSteps.Count / 2];
+            Assert.True(maxQuantStepM <= 0.0045f, $"Max tile quantization step {maxQuantStepM * 1000f:F3} mm exceeds 4.5 mm.");
+            Assert.True(medianQuantStepM <= 0.0033f, $"Median tile quantization step {medianQuantStepM * 1000f:F3} mm exceeds 3.3 mm.");
 
             // 1. Verify CRC-32 on every page and retain decompressed pages for cluster audit
             var pages = new byte[city.PageCount][];
@@ -1318,26 +1339,30 @@ namespace RustToDust.Tests
                 Assert.Equal((int)p.UncompressedBytes, pages[pi].Length);
             }
 
-            // 2. Verify DAG monotonicity, parent/child bitwise parity, uniform (BuildingId, ZoneIndex) on EVERY triangle,
-            //    0 replaced landmark triangles, and collect per-(bid, zone) LOD 0 triangle counts + all-LOD presence.
+            // 2. Verify DAG monotonicity, parent/child bitwise parity, uniform (BuildingId, ZoneIndex, isKit) on EVERY triangle,
+            //    0 replaced landmark triangles, 0% glass flips, and collect per-(bid, zone) non-kit LOD 0 triangle counts.
             static (byte mat, byte lod, int cx, int cy, int cz, int r, int err) MakeKey(byte mat, byte lod, Vector3 c, float r, float err) =>
                 (mat, lod, BitConverter.SingleToInt32Bits(c.X), BitConverter.SingleToInt32Bits(c.Y),
                  BitConverter.SingleToInt32Bits(c.Z), BitConverter.SingleToInt32Bits(r), BitConverter.SingleToInt32Bits(err));
 
             var selfKeys = new HashSet<(byte, byte, int, int, int, int, int)>(city.ClusterCount);
-            var replacedBids = SionKitCatalog.GetReplacedLandmarkBids();
-            var lod0TriCountByZone = new Dictionary<(uint Bid, byte Zone), int>();
-            var anyLodZones = new HashSet<(uint Bid, byte Zone)>();
+            var replacedBids = ExportRcgaClodInputCommand.ResolveReplacedLandmarkBids(sionDir, repoRoot);
+            var lod0RcgaTriCountByZone = new Dictionary<(uint Bid, byte Zone), int>();
+            var anyLodRcgaZones = new HashSet<(uint Bid, byte Zone)>();
             var vertsBuf = new ClodDecodedVertex24[64];
             var trisBuf = new byte[124 * 3];
             int rootCount = 0;
-            long totalLod0Tris = 0;
+            long totalLod0RcgaTris = 0;
+            long kitTris = 0;
+            long glassTris = 0;
+            long glassFlipped = 0;
 
             for (int ci = 0; ci < city.ClusterCount; ci++)
             {
                 ref readonly var c = ref city.GetCluster(ci);
                 Assert.InRange(c.VertexCount, (byte)1, (byte)64);
                 Assert.InRange(c.TriangleCount, (byte)1, (byte)124);
+                Assert.True(c.MaterialId < city.TileBounds.Length);
                 Assert.True(c.Error >= 0f && float.IsFinite(c.Error));
                 Assert.True(c.ParentError >= c.Error);
                 if (c.LodLevel == 0) Assert.Equal(0f, c.Error);
@@ -1359,20 +1384,59 @@ namespace RustToDust.Tests
                     Assert.Equal(va.BuildingId, vc.BuildingId);
                     Assert.Equal(va.ZoneIndex, vb.ZoneIndex);
                     Assert.Equal(va.ZoneIndex, vc.ZoneIndex);
+
+                    bool kitA = ClodKitVertexAttrs.IsKit(va.Reserved);
+                    bool kitB = ClodKitVertexAttrs.IsKit(vb.Reserved);
+                    bool kitC = ClodKitVertexAttrs.IsKit(vc.Reserved);
+                    Assert.Equal(kitA, kitB);
+                    Assert.Equal(kitA, kitC);
+
                     Assert.False(replacedBids.Contains((int)va.BuildingId),
                         $"Found replaced landmark BuildingId {va.BuildingId} in city_rcga.clod cluster {ci} (LOD {c.LodLevel}).");
 
-                    var key = (va.BuildingId, va.ZoneIndex);
-                    anyLodZones.Add(key);
-                    if (c.LodLevel == 0)
+                    if (kitA)
                     {
-                        totalLod0Tris++;
-                        lod0TriCountByZone[key] = lod0TriCountByZone.TryGetValue(key, out int prev) ? prev + 1 : 1;
+                        kitTris++;
+                        byte slotA = ClodKitVertexAttrs.GetKitSlot(va.PalRaw);
+                        byte slotB = ClodKitVertexAttrs.GetKitSlot(vb.PalRaw);
+                        byte slotC = ClodKitVertexAttrs.GetKitSlot(vc.PalRaw);
+                        Assert.True(slotA == slotB && slotA == slotC,
+                            $"Mixed kitSlot ({slotA},{slotB},{slotC}) in city_rcga.clod cluster {ci} LOD {c.LodLevel}.");
+
+                        bool glassA = ClodKitVertexAttrs.IsKitWindowGlass(va.PalRaw, va.Reserved);
+                        bool glassB = ClodKitVertexAttrs.IsKitWindowGlass(vb.PalRaw, vb.Reserved);
+                        bool glassC = ClodKitVertexAttrs.IsKitWindowGlass(vc.PalRaw, vc.Reserved);
+                        Assert.Equal(glassA, glassB);
+                        Assert.Equal(glassA, glassC);
+                        if (glassA)
+                        {
+                            glassTris++;
+                            Vector3 faceN = Vector3.Cross(vc.Position - va.Position, vb.Position - va.Position);
+                            float faceLen = faceN.Length();
+                            Vector3 avgN = va.Normal + vb.Normal + vc.Normal;
+                            if (faceLen > 1e-6f && Vector3.Dot(faceN, avgN) <= 0f)
+                            {
+                                glassFlipped++;
+                            }
+                        }
+                    }
+                    else
+                    {
+                        var key = (va.BuildingId, va.ZoneIndex);
+                        anyLodRcgaZones.Add(key);
+                        if (c.LodLevel == 0)
+                        {
+                            totalLod0RcgaTris++;
+                            lod0RcgaTriCountByZone[key] = lod0RcgaTriCountByZone.TryGetValue(key, out int prev) ? prev + 1 : 1;
+                        }
                     }
                 }
             }
 
             Assert.Equal((int)city.Header.RootClusterCount, rootCount);
+            Assert.True(kitTris > 100_000, $"Expected >100k kit facade tris in city_rcga.clod v3 (got {kitTris}).");
+            Assert.True(glassTris > 10_000, $"Expected >10k kit glass tris in city_rcga.clod v3 (got {glassTris}).");
+            Assert.Equal(0L, glassFlipped);
 
             for (int ci = 0; ci < city.ClusterCount; ci++)
             {
@@ -1382,9 +1446,9 @@ namespace RustToDust.Tests
                 Assert.True(selfKeys.Contains(parentKey), $"city_rcga.clod cluster {ci} (lod={c.LodLevel}) parent has no bitwise-matching parent cluster.");
             }
 
-            // 3. Cross-check against SionCityCatalog + BuildRcgaTile single authority:
-            //    - 0 kit-covered WallBay triangles (exact per-(BuildingId, ZoneIndex) LOD 0 triangle count match,
-            //      and 0 triangles at ANY LOD for every fully kit-covered WallBay zone).
+            // 3. Cross-check non-kit RCGA geometry against SionCityCatalog + BuildRcgaTile single authority:
+            //    - 0 kit-covered WallBay triangles with isKit==false (exact per-(BuildingId, ZoneIndex) LOD 0 non-kit match,
+            //      and 0 non-kit triangles at ANY LOD for every fully kit-covered WallBay zone).
             var catalog = SionCityCatalog.Load(sionDir);
             var expectedUnmaskedTrisByZone = new Dictionary<(uint Bid, byte Zone), int>();
             long totalExpectedTris = 0;
@@ -1395,7 +1459,7 @@ namespace RustToDust.Tests
                 for (int tx = 0; tx < 16; tx++)
                 {
                     if (!catalog.TryGetTileGeometry(tx, tz, out var tile) || tile is null) continue;
-                    var staged = SionTileMeshStaging.BuildRcgaTile(catalog, tx, tz);
+                    var staged = SionTileMeshStaging.BuildRcgaTile(catalog, tx, tz, replacedBids);
                     if (staged.IsEmpty) continue;
 
                     var unpacked = tile.GetOrBuildUnpackedRenderTile();
@@ -1442,8 +1506,8 @@ namespace RustToDust.Tests
                                 if (hasCoveredSeg)
                                 {
                                     fullyCoveredWallBayZones++;
-                                    Assert.False(anyLodZones.Contains(key),
-                                        $"Fully kit-covered WallBay zone (bid={bh.BuildingId}, zone={z}) leaked into city_rcga.clod.");
+                                    Assert.False(anyLodRcgaZones.Contains(key),
+                                        $"Fully kit-covered WallBay zone (bid={bh.BuildingId}, zone={z}) leaked non-kit RCGA tris into city_rcga.clod.");
                                 }
                             }
 
@@ -1454,12 +1518,12 @@ namespace RustToDust.Tests
             }
 
             Assert.True(fullyCoveredWallBayZones > 0, "Expected at least one fully kit-covered WallBay zone in Sion.");
-            Assert.Equal(totalExpectedTris, totalLod0Tris);
-            Assert.Equal(expectedUnmaskedTrisByZone.Count, lod0TriCountByZone.Count);
+            Assert.Equal(totalExpectedTris, totalLod0RcgaTris);
+            Assert.Equal(expectedUnmaskedTrisByZone.Count, lod0RcgaTriCountByZone.Count);
             foreach (var kv in expectedUnmaskedTrisByZone)
             {
-                Assert.True(lod0TriCountByZone.TryGetValue(kv.Key, out int actual),
-                    $"Missing (bid={kv.Key.Bid}, zone={kv.Key.Zone}) at LOD 0 in city_rcga.clod.");
+                Assert.True(lod0RcgaTriCountByZone.TryGetValue(kv.Key, out int actual),
+                    $"Missing non-kit (bid={kv.Key.Bid}, zone={kv.Key.Zone}) at LOD 0 in city_rcga.clod.");
                 Assert.Equal(kv.Value, actual);
             }
         }
@@ -1750,20 +1814,14 @@ namespace RustToDust.Tests
                 int rootCount = archEl.GetProperty("rootCount").GetInt32();
                 int clusterOffset = archEl.GetProperty("clusterOffset").GetInt32();
                 int clusterCount = archEl.GetProperty("clusterCount").GetInt32();
-                int horizonClusterIdx = archEl.GetProperty("horizonClusterIdx").GetInt32();
-                int horizonTriCount = archEl.GetProperty("horizonTriCount").GetInt32();
+                Assert.False(archEl.TryGetProperty("horizonClusterIdx", out _),
+                    $"Archetype {archIdx} ({relGlbPath}) should not emit synthetic horizonClusterIdx.");
+                Assert.False(archEl.TryGetProperty("horizonTriCount", out _),
+                    $"Archetype {archIdx} ({relGlbPath}) should not emit synthetic horizonTriCount.");
 
-                Assert.True(rootCount >= 2, $"Archetype {archIdx} ({relGlbPath}) expected >=2 roots (semantic + horizon), got {rootCount}.");
+                Assert.True(rootCount >= 1, $"Archetype {archIdx} ({relGlbPath}) expected >=1 root, got {rootCount}.");
                 Assert.InRange(rootOffset, 0, (int)asset.Header.RootClusterCount - 1);
                 Assert.True(rootOffset + rootCount <= (int)asset.Header.RootClusterCount);
-                Assert.Equal(rootOffset + rootCount - 1, horizonClusterIdx);
-                Assert.InRange(horizonTriCount, 1, 32);
-                ref readonly var hc = ref asset.GetCluster(horizonClusterIdx);
-                Assert.True(hc.IsRoot);
-                Assert.Equal((byte)archIdx, hc.MaterialId);
-                Assert.Equal(horizonTriCount, hc.TriangleCount);
-                Assert.InRange(hc.VertexCount, (byte)3, (byte)64);
-                Assert.True(hc.PageId < asset.PinnedPageCount);
                 if (clusterCount > 0)
                 {
                     Assert.InRange(clusterOffset, (int)asset.Header.RootClusterCount, asset.ClusterCount - 1);
@@ -1831,7 +1889,7 @@ namespace RustToDust.Tests
             var batchA = SionTileMeshStaging.BuildCityKitBatch(catalog);
             var batchB = SionTileMeshStaging.BuildCityKitBatch(catalog);
 
-            Assert.Equal(302_485, batchA.Bays.Length);
+            Assert.Equal(303_582, batchA.Bays.Length);
             Assert.Equal(batchA.Bays.Length, batchB.Bays.Length);
             Assert.Equal(batchA.NonEmptyTileCount, batchB.NonEmptyTileCount);
             Assert.True(batchA.NonEmptyTileCount > 200);
@@ -2308,14 +2366,12 @@ namespace RustToDust.Tests
                 Assert.True(c0.VertexCount > 0 && c0.TriangleCount > 0);
             }
 
-            string rcgaV2Path = Path.Combine(sionDir, "city_rcga.clod");
-            Assert.True(File.Exists(rcgaV2Path), $"Expected committed v2 asset '{rcgaV2Path}'.");
-            var rcga = ClusterLodAsset.Open(rcgaV2Path);
+            var rcga = ClusterLodAsset.Open(new MemoryStream(BuildSyntheticClodV2()), "compat_v2.clod");
             Assert.Equal(ClusterLodAsset.FormatVersion2, rcga.Header.Version);
             Assert.Equal((byte)ClusterLodAsset.Vertex24Stride, rcga.Header.VertexStride);
             Assert.True(rcga.TileBounds.IsEmpty);
             ref readonly var rc0 = ref rcga.GetCluster(0);
-            byte[] rPage = rcga.ReadPage(rc0.PageId);
+            byte[] rPage = rcga.GetPinnedPageBytes(rc0.PageId).ToArray();
             var rVerts = new ClodDecodedVertex24[64];
             var rTris = new byte[124 * 3];
             rcga.DecodeCluster24(rPage, in rc0, rVerts, rTris);
