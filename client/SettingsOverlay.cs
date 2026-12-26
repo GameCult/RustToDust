@@ -45,10 +45,11 @@ public sealed partial class SettingsOverlay : Godot.Node
     private bool _borderlessFullscreen = true;
     private bool _volumetricCloudsEnabled = true;
     private TerrainQuality _terrainQuality = TerrainQuality.High;
+    private GeometryDetail _geometryDetail = GeometryDetail.High;
     private bool _physicsDebrisGarnish = GraphicsSettings.DefaultPhysicsDebrisGarnish;
 
     public event Action<string, TacticalRadarMode, bool, bool, WeatherMode>? GameChanged;
-    public event Action<VfxResolutionScale, VolumetricSamples, bool, bool, TerrainQuality, bool>? GraphicsChanged;
+    public event Action<VfxResolutionScale, VolumetricSamples, bool, bool, TerrainQuality, GeometryDetail, bool>? GraphicsChanged;
     public event Action<SettingsCategory>? ResetDefaultsRequested;
     public event Action? BackRequested;
 
@@ -227,6 +228,7 @@ public sealed partial class SettingsOverlay : Godot.Node
         bool borderlessFullscreen,
         bool volumetricCloudsEnabled = true,
         TerrainQuality terrainQuality = TerrainQuality.High,
+        GeometryDetail geometryDetail = GeometryDetail.High,
         bool physicsDebrisGarnish = true)
     {
         _vfxRes = vfxRes;
@@ -234,6 +236,7 @@ public sealed partial class SettingsOverlay : Godot.Node
         _borderlessFullscreen = borderlessFullscreen;
         _volumetricCloudsEnabled = volumetricCloudsEnabled;
         _terrainQuality = Enum.IsDefined(terrainQuality) ? terrainQuality : TerrainQuality.High;
+        _geometryDetail = Enum.IsDefined(geometryDetail) ? geometryDetail : GeometryDetail.High;
         _physicsDebrisGarnish = physicsDebrisGarnish;
         PushSettingsState();
     }
@@ -302,6 +305,7 @@ public sealed partial class SettingsOverlay : Godot.Node
             VfxRes = _vfxRes,
             VolSamples = _volSamples,
             TerrainQuality = _terrainQuality,
+            GeometryDetail = _geometryDetail,
             VolumetricCloudsEnabled = _volumetricCloudsEnabled,
             BorderlessFullscreen = _borderlessFullscreen,
             PhysicsDebrisGarnish = _physicsDebrisGarnish,
@@ -465,6 +469,10 @@ public sealed partial class SettingsOverlay : Godot.Node
             case "st_ter_med": OnGraphicsOptionSelected(terrainQuality: TerrainQuality.Medium); break;
             case "st_ter_high": OnGraphicsOptionSelected(terrainQuality: TerrainQuality.High); break;
             case "st_ter_ultra": OnGraphicsOptionSelected(terrainQuality: TerrainQuality.Ultra); break;
+            case "st_geom_low": OnGraphicsOptionSelected(geometryDetail: GeometryDetail.Low); break;
+            case "st_geom_med": OnGraphicsOptionSelected(geometryDetail: GeometryDetail.Medium); break;
+            case "st_geom_high": OnGraphicsOptionSelected(geometryDetail: GeometryDetail.High); break;
+            case "st_geom_ultra": OnGraphicsOptionSelected(geometryDetail: GeometryDetail.Ultra); break;
             case "st_clouds_on": OnGraphicsOptionSelected(volumetricCloudsEnabled: true); break;
             case "st_clouds_off": OnGraphicsOptionSelected(volumetricCloudsEnabled: false); break;
             case "st_disp_fs": OnGraphicsOptionSelected(borderlessFullscreen: true); break;
@@ -539,6 +547,7 @@ public sealed partial class SettingsOverlay : Godot.Node
         bool? borderlessFullscreen = null,
         bool? volumetricCloudsEnabled = null,
         TerrainQuality? terrainQuality = null,
+        GeometryDetail? geometryDetail = null,
         bool? physicsDebrisGarnish = null)
     {
         VfxResolutionScale nextRes = vfxRes ?? _vfxRes;
@@ -546,6 +555,7 @@ public sealed partial class SettingsOverlay : Godot.Node
         bool nextFullscreen = borderlessFullscreen ?? _borderlessFullscreen;
         bool nextClouds = volumetricCloudsEnabled ?? _volumetricCloudsEnabled;
         TerrainQuality nextTerrain = terrainQuality ?? _terrainQuality;
+        GeometryDetail nextGeometry = geometryDetail ?? _geometryDetail;
         bool nextDebris = physicsDebrisGarnish ?? _physicsDebrisGarnish;
 
         if (nextRes == _vfxRes
@@ -553,6 +563,7 @@ public sealed partial class SettingsOverlay : Godot.Node
             && nextFullscreen == _borderlessFullscreen
             && nextClouds == _volumetricCloudsEnabled
             && nextTerrain == _terrainQuality
+            && nextGeometry == _geometryDetail
             && nextDebris == _physicsDebrisGarnish)
         {
             return;
@@ -563,9 +574,10 @@ public sealed partial class SettingsOverlay : Godot.Node
         _borderlessFullscreen = nextFullscreen;
         _volumetricCloudsEnabled = nextClouds;
         _terrainQuality = nextTerrain;
+        _geometryDetail = nextGeometry;
         _physicsDebrisGarnish = nextDebris;
         PushSettingsState();
-        GraphicsChanged?.Invoke(_vfxRes, _volSamples, _borderlessFullscreen, _volumetricCloudsEnabled, _terrainQuality, _physicsDebrisGarnish);
+        GraphicsChanged?.Invoke(_vfxRes, _volSamples, _borderlessFullscreen, _volumetricCloudsEnabled, _terrainQuality, _geometryDetail, _physicsDebrisGarnish);
     }
 
     private static bool TryGetCapturedText(CommandInvocation inv, string nodeId, out string? value)

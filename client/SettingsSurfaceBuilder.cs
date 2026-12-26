@@ -21,6 +21,7 @@ public readonly struct SettingsStateSnapshot
     public required VfxResolutionScale VfxRes { get; init; }
     public required VolumetricSamples VolSamples { get; init; }
     public required TerrainQuality TerrainQuality { get; init; }
+    public required GeometryDetail GeometryDetail { get; init; }
     public required bool VolumetricCloudsEnabled { get; init; }
     public required bool BorderlessFullscreen { get; init; }
     public bool PhysicsDebrisGarnish { get; init; }
@@ -68,7 +69,7 @@ public static class SettingsSurfaceBuilder
         "w_rain", "w_rain_off",
         "w_snow", "w_snow_off",
         "weather_summary",
-        // Graphics pane (24)
+        // Graphics pane (34)
         "vfx_half", "vfx_half_off",
         "vfx_high", "vfx_high_off",
         "vfx_full", "vfx_full_off",
@@ -79,6 +80,10 @@ public static class SettingsSurfaceBuilder
         "ter_med", "ter_med_off",
         "ter_high", "ter_high_off",
         "ter_ultra", "ter_ultra_off",
+        "geom_low", "geom_low_off",
+        "geom_med", "geom_med_off",
+        "geom_high", "geom_high_off",
+        "geom_ultra", "geom_ultra_off",
         "clouds_on", "clouds_off",
         "disp_fs", "disp_win",
         "debris_on", "debris_off",
@@ -143,7 +148,7 @@ public static class SettingsSurfaceBuilder
         WriteBool(ref w, s.WeatherMode != WeatherMode.SnowSquall);
         WriteStr(ref w, s.WeatherSummary);
 
-        // Graphics pane (24)
+        // Graphics pane (34)
         WriteBool(ref w, s.VfxRes == VfxResolutionScale.Half);
         WriteBool(ref w, s.VfxRes != VfxResolutionScale.Half);
         WriteBool(ref w, s.VfxRes == VfxResolutionScale.ThreeQuarter);
@@ -164,6 +169,14 @@ public static class SettingsSurfaceBuilder
         WriteBool(ref w, s.TerrainQuality != TerrainQuality.High);
         WriteBool(ref w, s.TerrainQuality == TerrainQuality.Ultra);
         WriteBool(ref w, s.TerrainQuality != TerrainQuality.Ultra);
+        WriteBool(ref w, s.GeometryDetail == GeometryDetail.Low);
+        WriteBool(ref w, s.GeometryDetail != GeometryDetail.Low);
+        WriteBool(ref w, s.GeometryDetail == GeometryDetail.Medium);
+        WriteBool(ref w, s.GeometryDetail != GeometryDetail.Medium);
+        WriteBool(ref w, s.GeometryDetail == GeometryDetail.High);
+        WriteBool(ref w, s.GeometryDetail != GeometryDetail.High);
+        WriteBool(ref w, s.GeometryDetail == GeometryDetail.Ultra);
+        WriteBool(ref w, s.GeometryDetail != GeometryDetail.Ultra);
         WriteBool(ref w, s.VolumetricCloudsEnabled);
         WriteBool(ref w, !s.VolumetricCloudsEnabled);
         WriteBool(ref w, s.BorderlessFullscreen);
@@ -329,6 +342,14 @@ public static class SettingsSurfaceBuilder
                 SegmentedButton("st_btn_ter_u", "Ultra", "st_ter_ultra", ImperialThingPalette.CyanCol, StateBindBool(st, "ter_ultra"), StateBindBool(st, "ter_ultra_off"))
             }),
 
+            SettingRow("st_geometry", "GEOMETRY DETAIL", "Mesh polygon density and near-field building detail", new[]
+            {
+                SegmentedButton("st_btn_geom_l", "Low", "st_geom_low", ImperialThingPalette.CyanCol, StateBindBool(st, "geom_low"), StateBindBool(st, "geom_low_off")),
+                SegmentedButton("st_btn_geom_m", "Medium", "st_geom_med", ImperialThingPalette.CyanCol, StateBindBool(st, "geom_med"), StateBindBool(st, "geom_med_off")),
+                SegmentedButton("st_btn_geom_h", "High", "st_geom_high", ImperialThingPalette.CyanCol, StateBindBool(st, "geom_high"), StateBindBool(st, "geom_high_off")),
+                SegmentedButton("st_btn_geom_u", "Ultra", "st_geom_ultra", ImperialThingPalette.CyanCol, StateBindBool(st, "geom_ultra"), StateBindBool(st, "geom_ultra_off"))
+            }),
+
             SettingRow("st_clouds", "3D CLOUDS", "Volumetric Alpine clouds and sun shafts", new[]
             {
                 SegmentedButton("st_btn_cl_on", "On", "st_clouds_on", ImperialThingPalette.CyanCol, StateBindBool(st, "clouds_on"), StateBindBool(st, "clouds_off")),
@@ -472,6 +493,7 @@ public static class SettingsSurfaceBuilder
                 Cmd("st_vfx_half"), Cmd("st_vfx_high"), Cmd("st_vfx_full"),
                 Cmd("st_vol_low"), Cmd("st_vol_med"), Cmd("st_vol_high"), Cmd("st_vol_ultra"),
                 Cmd("st_ter_med"), Cmd("st_ter_high"), Cmd("st_ter_ultra"),
+                Cmd("st_geom_low"), Cmd("st_geom_med"), Cmd("st_geom_high"), Cmd("st_geom_ultra"),
                 Cmd("st_clouds_on"), Cmd("st_clouds_off"),
                 Cmd("st_disp_fs"), Cmd("st_disp_win"),
                 Cmd("st_debris_on"), Cmd("st_debris_off"),

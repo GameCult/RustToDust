@@ -744,11 +744,12 @@ public partial class Main : Node3D
             _graphicsSettings.BorderlessFullscreen,
             _graphicsSettings.VolumetricCloudsEnabled,
             _graphicsSettings.TerrainQuality,
+            _graphicsSettings.GeometryDetail,
             _graphicsSettings.PhysicsDebrisGarnish);
         _settingsOverlay.GameChanged += (callsign, radarMode, showDropBrackets, killCam, weatherMode) =>
             _gameSettings.Apply(callsign, killCam, radarMode, showDropBrackets, weatherMode, persist: !IsAutomatedRun);
-        _settingsOverlay.GraphicsChanged += (res, samples, fullscreen, cloudsEnabled, terrainQuality, physicsDebris) =>
-            _graphicsSettings.Apply(res, samples, fullscreen, cloudsEnabled, terrainQuality, physicsDebris, persist: !IsAutomatedRun);
+        _settingsOverlay.GraphicsChanged += (res, samples, fullscreen, cloudsEnabled, terrainQuality, geometryDetail, physicsDebris) =>
+            _graphicsSettings.Apply(res, samples, fullscreen, cloudsEnabled, terrainQuality, geometryDetail, physicsDebris, persist: !IsAutomatedRun);
         _settingsOverlay.ResetDefaultsRequested += category =>
         {
             if (category == SettingsOverlay.SettingsCategory.Game)
@@ -2482,6 +2483,7 @@ public partial class Main : Node3D
                     _graphicsSettings.BorderlessFullscreen,
                     _graphicsSettings.VolumetricCloudsEnabled,
                     _graphicsSettings.TerrainQuality,
+                    _graphicsSettings.GeometryDetail,
                     _graphicsSettings.PhysicsDebrisGarnish);
                 _settingsOverlay.SetSettingsVisible(true);
                 break;
@@ -3616,6 +3618,7 @@ public partial class Main : Node3D
             settings.BorderlessFullscreen,
             settings.VolumetricCloudsEnabled,
             settings.TerrainQuality,
+            settings.GeometryDetail,
             settings.PhysicsDebrisGarnish);
         if (!IsAutomatedRun && DisplayServer.GetName() != "headless")
         {
@@ -3902,6 +3905,23 @@ public partial class Main : Node3D
             if (parsed.HasValue)
             {
                 settings.SetTerrainQuality(parsed.Value, persist: false);
+            }
+        }
+
+        string? geomEnv = System.Environment.GetEnvironmentVariable("RTD_GEOMETRY_DETAIL");
+        if (!string.IsNullOrWhiteSpace(geomEnv))
+        {
+            GeometryDetail? parsed = geomEnv.Trim().ToLowerInvariant() switch
+            {
+                "low" or "0" => GeometryDetail.Low,
+                "medium" or "med" or "1" => GeometryDetail.Medium,
+                "high" or "2" => GeometryDetail.High,
+                "ultra" or "3" => GeometryDetail.Ultra,
+                _ => null
+            };
+            if (parsed.HasValue)
+            {
+                settings.SetGeometryDetail(parsed.Value, persist: false);
             }
         }
 

@@ -16,6 +16,7 @@ public sealed class GraphicsSettingsTests
         Assert.True(settings.BorderlessFullscreen);
         Assert.True(settings.VolumetricCloudsEnabled);
         Assert.Equal(TerrainQuality.High, settings.TerrainQuality);
+        Assert.Equal(GeometryDetail.High, settings.GeometryDetail);
 
         Assert.Equal(0.50f, GraphicsSettings.GetResolutionScaleFactor(settings.VfxResolution));
         Assert.Equal((10, 15), GraphicsSettings.GetVolumetricStepBudget(settings.VolumetricSamples));
@@ -63,18 +64,20 @@ public sealed class GraphicsSettingsTests
             Assert.True(repaired.BorderlessFullscreen);
 
             var outOfRange = new GraphicsSettings();
-            Assert.True(outOfRange.LoadFromJson("""{"vfxResolutionScale":99,"volumetricSamples":42,"terrainQuality":99,"borderlessFullscreen":false}"""));
+            Assert.True(outOfRange.LoadFromJson("""{"vfxResolutionScale":99,"volumetricSamples":42,"terrainQuality":99,"geometryDetail":99,"borderlessFullscreen":false}"""));
             Assert.Equal(VfxResolutionScale.Half, outOfRange.VfxResolution);
             Assert.Equal(VolumetricSamples.Medium, outOfRange.VolumetricSamples);
             Assert.Equal(TerrainQuality.High, outOfRange.TerrainQuality);
+            Assert.Equal(GeometryDetail.High, outOfRange.GeometryDetail);
             Assert.False(outOfRange.BorderlessFullscreen);
 
-            // Legacy JSON containing removed "sdfgiQuality" key and missing terrainQuality loads cleanly
+            // Legacy JSON containing removed "sdfgiQuality" key and missing terrainQuality/geometryDetail loads cleanly
             var legacy = new GraphicsSettings();
             Assert.True(legacy.LoadFromJson("""{"vfxResolutionScale":"Half","volumetricSamples":"Medium","sdfgiQuality":"Balanced","borderlessFullscreen":true}"""));
             Assert.Equal(VfxResolutionScale.Half, legacy.VfxResolution);
             Assert.Equal(VolumetricSamples.Medium, legacy.VolumetricSamples);
             Assert.Equal(TerrainQuality.High, legacy.TerrainQuality);
+            Assert.Equal(GeometryDetail.High, legacy.GeometryDetail);
             Assert.True(legacy.BorderlessFullscreen);
         }
         finally
@@ -104,6 +107,8 @@ public sealed class GraphicsSettingsTests
                 borderlessFullscreen: false,
                 volumetricCloudsEnabled: false,
                 terrainQuality: TerrainQuality.Ultra,
+                geometryDetail: GeometryDetail.Ultra,
+                physicsDebrisGarnish: false,
                 persist: true);
             Assert.Equal(1, changeEvents);
             Assert.True(File.Exists(path));
@@ -115,6 +120,8 @@ public sealed class GraphicsSettingsTests
                 borderlessFullscreen: false,
                 volumetricCloudsEnabled: false,
                 terrainQuality: TerrainQuality.Ultra,
+                geometryDetail: GeometryDetail.Ultra,
+                physicsDebrisGarnish: false,
                 persist: true);
             Assert.Equal(1, changeEvents);
 
@@ -124,6 +131,8 @@ public sealed class GraphicsSettingsTests
             Assert.False(reloaded.BorderlessFullscreen);
             Assert.False(reloaded.VolumetricCloudsEnabled);
             Assert.Equal(TerrainQuality.Ultra, reloaded.TerrainQuality);
+            Assert.Equal(GeometryDetail.Ultra, reloaded.GeometryDetail);
+            Assert.False(reloaded.PhysicsDebrisGarnish);
 
             reloaded.ResetToDefaults(persist: true);
             var afterReset = GraphicsSettings.Load(path);
@@ -132,6 +141,7 @@ public sealed class GraphicsSettingsTests
             Assert.True(afterReset.BorderlessFullscreen);
             Assert.True(afterReset.VolumetricCloudsEnabled);
             Assert.Equal(TerrainQuality.High, afterReset.TerrainQuality);
+            Assert.Equal(GeometryDetail.High, afterReset.GeometryDetail);
         }
         finally
         {
@@ -267,5 +277,82 @@ public sealed class GraphicsSettingsTests
         Assert.True((aMed.SsaoEnabled ? 1 : 0) <= (aHigh.SsaoEnabled ? 1 : 0) && (aHigh.SsaoEnabled ? 1 : 0) <= (aUltra.SsaoEnabled ? 1 : 0));
         Assert.True(aMed.SsaoQuality <= aHigh.SsaoQuality && aHigh.SsaoQuality <= aUltra.SsaoQuality);
         Assert.True(aMed.SsaoBlurPasses <= aHigh.SsaoBlurPasses && aHigh.SsaoBlurPasses <= aUltra.SsaoBlurPasses);
+    }
+
+    [Fact]
+    public void GeometryDetail_SerializationRoundTrip_BackwardCompat_AndMonotonicConfig()
+    {
+        // Backward-compatible load when legacy JSON lacks "geometryDetail"
+        var legacy = new GraphicsSettings();
+        Assert.True(legacy.LoadFromJson("""{"vfxResolutionScale":"Full","volumetricSamples":"High","terrainQuality":"Medium","borderlessFullscreen":false}"""));
+        Assert.Equal(GeometryDetail.High, legacy.GeometryDetail);
+        Assert.Equal(TerrainQuality.Medium, legacy.TerrainQuality);
+
+        // Round-trip every GeometryDetail tier through disk JSON
+        string tempDir = Path.Combine(Path.GetTempPath(), "rtd-geom-tests-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            string path = Path.Combine(tempDir, "graphics_settings.json");
+            foreach (GeometryDetail tier in new[] { GeometryDetail.Low, GeometryDetail.Medium, GeometryDetail.High, GeometryDetail.Ultra })
+            {
+                var settings = GraphicsSettings.Load(path);
+                settings.SetGeometryDetail(tier, persist: true);
+                var reloaded = GraphicsSettings.Load(path);
+                Assert.Equal(tier, reloaded.GeometryDetail);
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+            {
+                Directory.Delete(tempDir, recursive: true);
+            }
+        }
+
+        // Exact error-budget & CityKit fade-range mapping + monotonic progression
+        GeometryDetailConfig gLow = GraphicsSettings.GetGeometryDetailConfig(GeometryDetail.Low);
+        GeometryDetailConfig gMed = GraphicsSettings.GetGeometryDetailConfig(GeometryDetail.Medium);
+        GeometryDetailConfig gHigh = GraphicsSettings.GetGeometryDetailConfig(GeometryDetail.High);
+        GeometryDetailConfig gUltra = GraphicsSettings.GetGeometryDetailConfig(GeometryDetail.Ultra);
+
+        Assert.Equal(2.25f, gLow.MainErrorBudgetPx);
+        Assert.Equal(6.5f, gLow.ShadowErrorBudgetPx);
+        Assert.Equal(55f, gLow.CityKitFadeStartM);
+        Assert.Equal(68f, gLow.CityKitFadeEndM);
+
+        Assert.Equal(1.5f, gMed.MainErrorBudgetPx);
+        Assert.Equal(5.0f, gMed.ShadowErrorBudgetPx);
+        Assert.Equal(72f, gMed.CityKitFadeStartM);
+        Assert.Equal(86f, gMed.CityKitFadeEndM);
+
+        Assert.Equal(1.0f, gHigh.MainErrorBudgetPx);
+        Assert.Equal(4.0f, gHigh.ShadowErrorBudgetPx);
+        Assert.Equal(88f, gHigh.CityKitFadeStartM);
+        Assert.Equal(102f, gHigh.CityKitFadeEndM);
+
+        Assert.Equal(0.75f, gUltra.MainErrorBudgetPx);
+        Assert.Equal(3.0f, gUltra.ShadowErrorBudgetPx);
+        Assert.Equal(105f, gUltra.CityKitFadeStartM);
+        Assert.Equal(120f, gUltra.CityKitFadeEndM);
+
+        // Higher GeometryDetail must strictly tighten error budgets and extend CityKit near-shell fade range
+        Assert.True(gLow.MainErrorBudgetPx > gMed.MainErrorBudgetPx
+                 && gMed.MainErrorBudgetPx > gHigh.MainErrorBudgetPx
+                 && gHigh.MainErrorBudgetPx > gUltra.MainErrorBudgetPx);
+        Assert.True(gLow.ShadowErrorBudgetPx > gMed.ShadowErrorBudgetPx
+                 && gMed.ShadowErrorBudgetPx > gHigh.ShadowErrorBudgetPx
+                 && gHigh.ShadowErrorBudgetPx > gUltra.ShadowErrorBudgetPx);
+        Assert.True(gLow.CityKitFadeStartM < gMed.CityKitFadeStartM
+                 && gMed.CityKitFadeStartM < gHigh.CityKitFadeStartM
+                 && gHigh.CityKitFadeStartM < gUltra.CityKitFadeStartM);
+        Assert.True(gLow.CityKitFadeEndM < gMed.CityKitFadeEndM
+                 && gMed.CityKitFadeEndM < gHigh.CityKitFadeEndM
+                 && gHigh.CityKitFadeEndM < gUltra.CityKitFadeEndM);
+
+        foreach (GeometryDetailConfig cfg in new[] { gLow, gMed, gHigh, gUltra })
+        {
+            Assert.True(cfg.CityKitFadeStartM < cfg.CityKitFadeEndM);
+        }
     }
 }

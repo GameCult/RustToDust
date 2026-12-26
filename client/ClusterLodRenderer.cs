@@ -227,10 +227,11 @@ public sealed partial class ClusterLodRenderer : Node3D
         public readonly float MainErrorBudgetPx;
         public readonly float ShadowErrorBudgetPx;
         public readonly float ShadowMaxDistM;
+        public readonly float KitFadeEndM;
 
         public FrameDispatchParams(
             Vector4 f0, Vector4 f1, Vector4 f2, Vector4 f3, Vector4 f4, Vector4 f5,
-            Vector3 camPos, float nearM, float pxPerM, float mainErrPx, float shadowErrPx, float shadowMaxDistM)
+            Vector3 camPos, float nearM, float pxPerM, float mainErrPx, float shadowErrPx, float shadowMaxDistM, float kitFadeEndM)
         {
             Frustum0 = f0; Frustum1 = f1; Frustum2 = f2; Frustum3 = f3; Frustum4 = f4; Frustum5 = f5;
             CamPos = camPos;
@@ -239,6 +240,7 @@ public sealed partial class ClusterLodRenderer : Node3D
             MainErrorBudgetPx = mainErrPx;
             ShadowErrorBudgetPx = shadowErrPx;
             ShadowMaxDistM = shadowMaxDistM;
+            KitFadeEndM = kitFadeEndM;
         }
     }
 
@@ -422,6 +424,8 @@ public sealed partial class ClusterLodRenderer : Node3D
     private float _mainErrorBudgetPx = 1.0f;
     private float _shadowErrorBudgetPx = 4.0f;
     private float _shadowMaxDistM = 280f;
+    private float _cityKitFadeStartM = CityKitFadeStartM;
+    private float _cityKitFadeEndM = CityKitFadeEndM;
 
     public bool IsActive =>
         !_rdFailed && !_isHeadless && (
@@ -623,19 +627,33 @@ public sealed partial class ClusterLodRenderer : Node3D
     public void ApplyGraphicsSettings(GraphicsSettings settings)
     {
         ArgumentNullException.ThrowIfNull(settings);
-        _mainErrorBudgetPx = settings.TerrainQuality switch
-        {
-            TerrainQuality.Medium => 1.0f,
-            TerrainQuality.Ultra => 0.75f,
-            _ => 1.0f
-        };
-        _shadowErrorBudgetPx = settings.TerrainQuality switch
-        {
-            TerrainQuality.Medium => 5.0f,
-            TerrainQuality.Ultra => 3.0f,
-            _ => 4.0f
-        };
+        GeometryDetailConfig geom = GraphicsSettings.GetGeometryDetailConfig(settings.GeometryDetail);
+        _mainErrorBudgetPx = geom.MainErrorBudgetPx;
+        _shadowErrorBudgetPx = geom.ShadowErrorBudgetPx;
+        _cityKitFadeStartM = geom.CityKitFadeStartM;
+        _cityKitFadeEndM = geom.CityKitFadeEndM;
         _shadowMaxDistM = GraphicsSettings.GetAtmosphereQualityConfig(settings.TerrainQuality).MaxShadowDistM;
+        ApplyKitFadeParamsToMountedCityStreams();
+    }
+
+    private void ApplyKitFadeParamsToMountedCityStreams()
+    {
+        ApplyKitFadeParamsToStream(_streams[(int)ClusterStreamId.CityRcga]);
+        ApplyKitFadeParamsToStream(_streams[(int)ClusterStreamId.CityKit]);
+    }
+
+    private void ApplyKitFadeParamsToStream(ClusterStream stream)
+    {
+        if (stream.Material is not null)
+        {
+            stream.Material.SetShaderParameter("u_kit_fade_start_m", _cityKitFadeStartM);
+            stream.Material.SetShaderParameter("u_kit_fade_end_m", _cityKitFadeEndM);
+        }
+        if (stream.ShadowMaterial is not null)
+        {
+            stream.ShadowMaterial.SetShaderParameter("u_kit_fade_start_m", _cityKitFadeStartM);
+            stream.ShadowMaterial.SetShaderParameter("u_kit_fade_end_m", _cityKitFadeEndM);
+        }
     }
 
     public void ResetTemporalHistory()
@@ -788,8 +806,8 @@ public sealed partial class ClusterLodRenderer : Node3D
         {
             mat.SetShaderParameter("u_has_bldg_bounds", false);
         }
-        mat.SetShaderParameter("u_kit_fade_start_m", CityKitFadeStartM);
-        mat.SetShaderParameter("u_kit_fade_end_m", CityKitFadeEndM);
+        mat.SetShaderParameter("u_kit_fade_start_m", _cityKitFadeStartM);
+        mat.SetShaderParameter("u_kit_fade_end_m", _cityKitFadeEndM);
     }
 
     private static bool ShouldSkipCityStreamByEnv(string streamTag)
@@ -2179,7 +2197,8 @@ public sealed partial class ClusterLodRenderer : Node3D
             pxPerM,
             _mainErrorBudgetPx,
             _shadowErrorBudgetPx,
-            _shadowMaxDistM);
+            _shadowMaxDistM,
+            _cityKitFadeEndM);
 
         bool activeCliffs = IsStreamActive(ClusterStreamId.ValereCliffs);
         bool activeRcga = IsStreamActive(ClusterStreamId.CityRcga);
@@ -2810,7 +2829,7 @@ public sealed partial class ClusterLodRenderer : Node3D
         }
 
         float kitMainErrPx = p.MainErrorBudgetPx * 2.4f;
-        float kitFadeEndM = CityKitFadeEndM;
+        float kitFadeEndM = p.KitFadeEndM;
         float kitShadowMaxDistM = MathF.Min(p.ShadowMaxDistM, 65f);
 
         var ubo = new KitCullUbo

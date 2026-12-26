@@ -27,6 +27,14 @@ public enum TerrainQuality
     Ultra = 2
 }
 
+public enum GeometryDetail
+{
+    Low = 0,
+    Medium = 1,
+    High = 2,
+    Ultra = 3
+}
+
 public enum ShadowFilterQualityLevel
 {
     SoftVeryLow = 0,
@@ -96,6 +104,12 @@ public readonly record struct TerrainQualityConfig(
     float GroundCoverRing1MaxRadiusM,
     float GroundCoverRing2MaxRadiusM);
 
+public readonly record struct GeometryDetailConfig(
+    float MainErrorBudgetPx,
+    float ShadowErrorBudgetPx,
+    float CityKitFadeStartM,
+    float CityKitFadeEndM);
+
 public sealed record GraphicsSettingsData
 {
     [JsonPropertyName("vfxResolutionScale")]
@@ -112,6 +126,9 @@ public sealed record GraphicsSettingsData
 
     [JsonPropertyName("terrainQuality")]
     public TerrainQuality TerrainQuality { get; init; } = TerrainQuality.High;
+
+    [JsonPropertyName("geometryDetail")]
+    public GeometryDetail GeometryDetail { get; init; } = GeometryDetail.High;
 
     [JsonPropertyName("physicsDebrisGarnish")]
     public bool PhysicsDebrisGarnish { get; init; } = GraphicsSettings.DefaultPhysicsDebrisGarnish;
@@ -146,6 +163,7 @@ public sealed class GraphicsSettings
     public bool BorderlessFullscreen { get; private set; }
     public bool VolumetricCloudsEnabled { get; private set; } = true;
     public TerrainQuality TerrainQuality { get; private set; } = TerrainQuality.High;
+    public GeometryDetail GeometryDetail { get; private set; } = GeometryDetail.High;
     public bool PhysicsDebrisGarnish { get; private set; } = DefaultPhysicsDebrisGarnish;
 
     public string? StoragePath => _storagePath;
@@ -159,6 +177,7 @@ public sealed class GraphicsSettings
         BorderlessFullscreen = BorderlessFullscreen,
         VolumetricCloudsEnabled = VolumetricCloudsEnabled,
         TerrainQuality = TerrainQuality,
+        GeometryDetail = GeometryDetail,
         PhysicsDebrisGarnish = PhysicsDebrisGarnish
     };
 
@@ -213,6 +232,9 @@ public sealed class GraphicsSettings
             TerrainQuality = Enum.IsDefined(parsed.TerrainQuality)
                 ? parsed.TerrainQuality
                 : TerrainQuality.High;
+            GeometryDetail = Enum.IsDefined(parsed.GeometryDetail)
+                ? parsed.GeometryDetail
+                : GeometryDetail.High;
             PhysicsDebrisGarnish = parsed.PhysicsDebrisGarnish;
             return true;
         }
@@ -308,17 +330,40 @@ public sealed class GraphicsSettings
         TerrainQuality terrainQuality,
         bool physicsDebrisGarnish,
         bool persist = true,
+        bool forcePersist = false) =>
+        Apply(
+            vfxResolution,
+            volumetricSamples,
+            borderlessFullscreen,
+            volumetricCloudsEnabled,
+            terrainQuality,
+            GeometryDetail,
+            physicsDebrisGarnish,
+            persist: persist,
+            forcePersist: forcePersist);
+
+    public void Apply(
+        VfxResolutionScale vfxResolution,
+        VolumetricSamples volumetricSamples,
+        bool borderlessFullscreen,
+        bool volumetricCloudsEnabled,
+        TerrainQuality terrainQuality,
+        GeometryDetail geometryDetail,
+        bool physicsDebrisGarnish,
+        bool persist = true,
         bool forcePersist = false)
     {
         VfxResolutionScale safeRes = Enum.IsDefined(vfxResolution) ? vfxResolution : VfxResolutionScale.Half;
         VolumetricSamples safeSamples = Enum.IsDefined(volumetricSamples) ? volumetricSamples : VolumetricSamples.Medium;
         TerrainQuality safeTerrain = Enum.IsDefined(terrainQuality) ? terrainQuality : TerrainQuality.High;
+        GeometryDetail safeGeometry = Enum.IsDefined(geometryDetail) ? geometryDetail : GeometryDetail.High;
 
         bool changed = VfxResolution != safeRes
             || VolumetricSamples != safeSamples
             || BorderlessFullscreen != borderlessFullscreen
             || VolumetricCloudsEnabled != volumetricCloudsEnabled
             || TerrainQuality != safeTerrain
+            || GeometryDetail != safeGeometry
             || PhysicsDebrisGarnish != physicsDebrisGarnish;
 
         if (!changed)
@@ -335,6 +380,7 @@ public sealed class GraphicsSettings
         BorderlessFullscreen = borderlessFullscreen;
         VolumetricCloudsEnabled = volumetricCloudsEnabled;
         TerrainQuality = safeTerrain;
+        GeometryDetail = safeGeometry;
         PhysicsDebrisGarnish = physicsDebrisGarnish;
 
         if (persist)
@@ -345,22 +391,25 @@ public sealed class GraphicsSettings
     }
 
     public void SetVfxResolution(VfxResolutionScale value, bool persist = true) =>
-        Apply(value, VolumetricSamples, BorderlessFullscreen, VolumetricCloudsEnabled, TerrainQuality, PhysicsDebrisGarnish, persist: persist);
+        Apply(value, VolumetricSamples, BorderlessFullscreen, VolumetricCloudsEnabled, TerrainQuality, GeometryDetail, PhysicsDebrisGarnish, persist: persist);
 
     public void SetVolumetricSamples(VolumetricSamples value, bool persist = true) =>
-        Apply(VfxResolution, value, BorderlessFullscreen, VolumetricCloudsEnabled, TerrainQuality, PhysicsDebrisGarnish, persist: persist);
+        Apply(VfxResolution, value, BorderlessFullscreen, VolumetricCloudsEnabled, TerrainQuality, GeometryDetail, PhysicsDebrisGarnish, persist: persist);
 
     public void SetBorderlessFullscreen(bool value, bool persist = true) =>
-        Apply(VfxResolution, VolumetricSamples, value, VolumetricCloudsEnabled, TerrainQuality, PhysicsDebrisGarnish, persist: persist);
+        Apply(VfxResolution, VolumetricSamples, value, VolumetricCloudsEnabled, TerrainQuality, GeometryDetail, PhysicsDebrisGarnish, persist: persist);
 
     public void SetVolumetricCloudsEnabled(bool value, bool persist = true) =>
-        Apply(VfxResolution, VolumetricSamples, BorderlessFullscreen, value, TerrainQuality, PhysicsDebrisGarnish, persist: persist);
+        Apply(VfxResolution, VolumetricSamples, BorderlessFullscreen, value, TerrainQuality, GeometryDetail, PhysicsDebrisGarnish, persist: persist);
 
     public void SetTerrainQuality(TerrainQuality value, bool persist = true) =>
-        Apply(VfxResolution, VolumetricSamples, BorderlessFullscreen, VolumetricCloudsEnabled, value, PhysicsDebrisGarnish, persist: persist);
+        Apply(VfxResolution, VolumetricSamples, BorderlessFullscreen, VolumetricCloudsEnabled, value, GeometryDetail, PhysicsDebrisGarnish, persist: persist);
+
+    public void SetGeometryDetail(GeometryDetail value, bool persist = true) =>
+        Apply(VfxResolution, VolumetricSamples, BorderlessFullscreen, VolumetricCloudsEnabled, TerrainQuality, value, PhysicsDebrisGarnish, persist: persist);
 
     public void SetPhysicsDebrisGarnish(bool value, bool persist = true) =>
-        Apply(VfxResolution, VolumetricSamples, BorderlessFullscreen, VolumetricCloudsEnabled, TerrainQuality, value, persist: persist);
+        Apply(VfxResolution, VolumetricSamples, BorderlessFullscreen, VolumetricCloudsEnabled, TerrainQuality, GeometryDetail, value, persist: persist);
 
     public void ResetToDefaults(bool persist = true) =>
         Apply(
@@ -369,6 +418,7 @@ public sealed class GraphicsSettings
             borderlessFullscreen: true,
             volumetricCloudsEnabled: true,
             terrainQuality: TerrainQuality.High,
+            geometryDetail: GeometryDetail.High,
             physicsDebrisGarnish: DefaultPhysicsDebrisGarnish,
             persist: persist,
             forcePersist: persist);
@@ -507,6 +557,30 @@ public sealed class GraphicsSettings
             GroundCoverRing2MaxRadiusM: 600f)
     };
 
+    public static GeometryDetailConfig GetGeometryDetailConfig(GeometryDetail detail) => detail switch
+    {
+        GeometryDetail.Low => new GeometryDetailConfig(
+            MainErrorBudgetPx: 2.25f,
+            ShadowErrorBudgetPx: 6.5f,
+            CityKitFadeStartM: 55f,
+            CityKitFadeEndM: 68f),
+        GeometryDetail.Medium => new GeometryDetailConfig(
+            MainErrorBudgetPx: 1.5f,
+            ShadowErrorBudgetPx: 5.0f,
+            CityKitFadeStartM: 72f,
+            CityKitFadeEndM: 86f),
+        GeometryDetail.Ultra => new GeometryDetailConfig(
+            MainErrorBudgetPx: 0.75f,
+            ShadowErrorBudgetPx: 3.0f,
+            CityKitFadeStartM: 105f,
+            CityKitFadeEndM: 120f),
+        _ => new GeometryDetailConfig(
+            MainErrorBudgetPx: 1.0f,
+            ShadowErrorBudgetPx: 4.0f,
+            CityKitFadeStartM: 88f,
+            CityKitFadeEndM: 102f)
+    };
+
     private void ResetFieldsToDefaults()
     {
         VfxResolution = VfxResolutionScale.Half;
@@ -514,6 +588,7 @@ public sealed class GraphicsSettings
         BorderlessFullscreen = true;
         VolumetricCloudsEnabled = true;
         TerrainQuality = TerrainQuality.High;
+        GeometryDetail = GeometryDetail.High;
         PhysicsDebrisGarnish = DefaultPhysicsDebrisGarnish;
     }
 }
