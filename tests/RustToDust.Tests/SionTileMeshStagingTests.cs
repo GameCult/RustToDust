@@ -477,7 +477,7 @@ public sealed class SionTileMeshStagingTests
 
         Assert.Equal(SionTileMeshStaging.KitCornerKind.Convex, span.MinCorner);
         Assert.True(span.HasMinPilaster);
-        Assert.InRange(span.MinInsetM, 0.27f, 0.31f);
+        Assert.InRange(span.MinInsetM, 0.25f, 0.27f);
         Assert.Equal(seg.UMin + span.MinInsetM, span.UStart, precision: 4);
 
         Assert.Equal(SionTileMeshStaging.KitCornerKind.Concave, span.MaxCorner);
@@ -533,7 +533,7 @@ public sealed class SionTileMeshStagingTests
                         zones.Length, eligibleMask, eligibleMask);
                     if (uSpan.HasMinPilaster)
                     {
-                        Assert.True(uSpan.UStart >= s.UMin + 0.27f);
+                        Assert.True(uSpan.UStart >= s.UMin + 0.23f);
                         realConvexChecked++;
                     }
                     if (uSpan.MinCorner == SionTileMeshStaging.KitCornerKind.Concave)
@@ -543,7 +543,7 @@ public sealed class SionTileMeshStagingTests
                     }
                     if (uSpan.HasMaxPilaster)
                     {
-                        Assert.True(uSpan.UEnd <= s.UMax - 0.27f);
+                        Assert.True(uSpan.UEnd <= s.UMax - 0.23f);
                         realConvexChecked++;
                     }
                     if (uSpan.MaxCorner == SionTileMeshStaging.KitCornerKind.Concave)
@@ -599,5 +599,207 @@ public sealed class SionTileMeshStagingTests
         Assert.True(MathF.Abs(min.X + max.X) <= 0.02f, $"Expected symmetric X bounds, got [{min.X:F3}, {max.X:F3}].");
         Assert.True(MathF.Abs(min.Z + max.Z) <= 0.02f, $"Expected symmetric Z bounds, got [{min.Z:F3}, {max.Z:F3}].");
         Assert.True(MathF.Abs(spanX - spanZ) <= 0.02f, $"Expected square symmetric footprint, got {spanX:F3} x {spanZ:F3}.");
+    }
+
+    [Fact]
+    public void PartialYPilasterAndMixedEnds_ZeroUncoveredSlits_AcrossAllSionBuildings()
+    {
+        SionMapData sion = SionMapLoader.Load();
+        SionCityCatalog catalog = Assert.IsType<SionCityCatalog>(sion.CityCatalog);
+        var replaced = SionKitCatalog.GetReplacedLandmarkBids();
+
+        Assert.Equal(0.24f, SionTileMeshStaging.GetCornerPilasterHalfWidthM(SionKitId.OldTownHeritage));
+        Assert.Equal(0.24f, SionTileMeshStaging.GetCornerPilasterHalfWidthM(SionKitId.SwissCrepis));
+        Assert.Equal(0.24f, SionTileMeshStaging.GetCornerPilasterHalfWidthM(SionKitId.VissigenConcrete));
+        Assert.Equal(0.26f, SionTileMeshStaging.GetCornerPilasterHalfWidthM(SionKitId.ModernCommercial));
+        Assert.Equal(0.29f, SionTileMeshStaging.GetCornerPilasterHalfWidthM(SionKitId.RonquozIndustrial));
+
+        var focusPartialBids = new HashSet<int> { 2916, 1606, 3269, 4004 };
+        var seenFocusPartialBids = new HashSet<int>();
+        bool seenBid2969Mixed = false;
+
+        var partialMisses = new List<string>();
+        int partialStoryChecks = 0;
+        int mixedEndChecks = 0;
+        int uncoveredPartialSlits = 0;
+        int uncoveredMixedSlits = 0;
+
+        for (int tz = 0; tz < SionCityCatalog.TileGrid; tz++)
+        {
+            for (int tx = 0; tx < SionCityCatalog.TileGrid; tx++)
+            {
+                if (!catalog.TryGetTileGeometry(tx, tz, out var tile) || tile is null || tile.Buildings.Length == 0)
+                {
+                    continue;
+                }
+                var covered = SionTileMeshStaging.ComputeKitCoveredSegments(catalog, tile, replaced);
+                for (int bi = 0; bi < tile.Buildings.Length; bi++)
+                {
+                    ushort bid = tile.Buildings[bi].BuildingId;
+                    if (replaced.Contains(bid))
+                    {
+                        continue;
+                    }
+                    var bm = catalog.Buildings[bid];
+                    if (!SionTileMeshStaging.IsBuildingKitEligible(in bm, out var kitId))
+                    {
+                        continue;
+                    }
+                    var zones = catalog.GetZonesForBuilding(bid);
+                    int zoneCount = Math.Min((int)tile.Buildings[bi].ZoneCount, zones.Length);
+                    ulong eligibleMask = 0UL;
+                    for (int z = 0; z < zoneCount; z++)
+                    {
+                        ref readonly var zc = ref zones[z];
+                        if (zc.Kind == CgaZoneKind.WallBay && zc.IsExterior && !zc.HasWindowOpenings &&
+                            !zc.IsOverpassDeck && !zc.IsElevatedSpan && zc.MaterialClass != CgaMaterialClass.FortressStone)
+                        {
+                            eligibleMask |= 1UL << z;
+                        }
+                    }
+                    if (eligibleMask == 0UL)
+                    {
+                        continue;
+                    }
+
+                    var topo = catalog.GetConstructiveTopology(bid);
+                    float bayW = SionKitCatalog.GetBayWidthM(kitId);
+                    float storyH = SionKitCatalog.GetStoryHeightM(kitId);
+                    float pilasterHalfW = SionTileMeshStaging.GetCornerPilasterHalfWidthM(kitId);
+                    ulong allMask = zoneCount >= 64 ? ulong.MaxValue : ((1UL << zoneCount) - 1UL);
+
+                    // Collect all emitted WallSolid instances for this building
+                    var wallSolids = new List<(Vector3 Pos, float Yaw, float Width, float Y0, float Y1)>();
+                    int solidSlot = SionKitCatalog.SlotIndex(kitId, SionKitPieceRole.WallSolid);
+                    SionTileMeshStaging.StageBuildingZoneKitInstances(
+                        catalog, bid, allMask, null,
+                        (slot, in inst) =>
+                        {
+                            if (slot == solidSlot)
+                            {
+                                wallSolids.Add((inst.Position, inst.YawRad, inst.Scale.X * bayW, inst.Position.Y, inst.Position.Y + inst.Scale.Y * storyH));
+                            }
+                        },
+                        static (_, in _) => { });
+
+                    bool HasFlushReturnAt(in WallBaySegment seg, float f0, float f1, float y0, float y1)
+                    {
+                        Vector3 exp = seg.LocalToWorld(0.5f * (f0 + f1), y0, -0.04f);
+                        float expW = f1 - f0;
+                        for (int wi = 0; wi < wallSolids.Count; wi++)
+                        {
+                            var ws = wallSolids[wi];
+                            if (MathF.Abs(ws.Pos.X - exp.X) < 0.05f &&
+                                MathF.Abs(ws.Pos.Z - exp.Z) < 0.05f &&
+                                MathF.Abs(ws.Y0 - y0) < 0.05f &&
+                                MathF.Abs(ws.Y1 - y1) < 0.05f &&
+                                ws.Width >= expW - 0.05f)
+                            {
+                                return true;
+                            }
+                        }
+                        return false;
+                    }
+
+                    for (int z = 0; z < zoneCount; z++)
+                    {
+                        if ((eligibleMask & (1UL << z)) == 0UL || !catalog.TryGetConstructiveZoneData(bid, z, out var zData))
+                        {
+                            continue;
+                        }
+                        for (int si = 0; si < zData.Segments.Length; si++)
+                        {
+                            if (!covered.Contains(SionTileMeshStaging.PackCoveredSegmentKey(bid, (byte)z, (ushort)si)))
+                            {
+                                continue;
+                            }
+                            ref readonly var seg = ref zData.Segments[si];
+                            var uSpan = SionTileMeshStaging.ComputeSegmentKitUSpan(
+                                in seg, kitId, z, si, topo.CornerQuoins,
+                                zData.QuoinIndicesMin[si], zData.QuoinIndicesMax[si],
+                                zoneCount, eligibleMask, allMask);
+                            if (uSpan.EffectiveSpanU < 0.20f)
+                            {
+                                continue;
+                            }
+
+                            float spanY = seg.YTop - seg.YBot;
+                            int nStories = kitId == SionKitId.RonquozIndustrial
+                                ? Math.Max(1, (int)MathF.Round(spanY / storyH))
+                                : SegmentCellGrid.ComputeProceduralStoryCount(spanY);
+                            float effStoryH = spanY / nStories;
+
+                            for (int story = 0; story < nStories; story++)
+                            {
+                                float y0 = seg.YBot + story * effStoryH;
+                                float y1 = y0 + effStoryH;
+
+                                // Check min end
+                                if (uSpan.MinInsetM > 0.02f && uSpan.HasMinPilaster)
+                                {
+                                    bool coveredY = SionTileMeshStaging.IsStoryCoveredByActivePilaster(
+                                        topo.CornerQuoins, zData.QuoinIndicesMin[si], y0, y1,
+                                        zoneCount, eligibleMask, allMask);
+                                    bool widerThanPil = uSpan.MinInsetM > pilasterHalfW + 0.02f;
+                                    if (!coveredY)
+                                    {
+                                        partialStoryChecks++;
+                                        if (focusPartialBids.Contains(bid)) seenFocusPartialBids.Add(bid);
+                                        if (!HasFlushReturnAt(in seg, seg.UMin, uSpan.UStart, y0, y1))
+                                        {
+                                            uncoveredPartialSlits++;
+                                            partialMisses.Add($"bid={bid} z={z} si={si} min s={story}/{nStories} y=[{y0:F2},{y1:F2}] u=[{seg.UMin:F2},{uSpan.UStart:F2}]");
+                                        }
+                                    }
+                                    if (widerThanPil)
+                                    {
+                                        mixedEndChecks++;
+                                        if (bid == 2969) seenBid2969Mixed = true;
+                                        if (!HasFlushReturnAt(in seg, seg.UMin, uSpan.UStart, y0, y1))
+                                        {
+                                            uncoveredMixedSlits++;
+                                        }
+                                    }
+                                }
+
+                                // Check max end
+                                if (uSpan.MaxInsetM > 0.02f && uSpan.HasMaxPilaster)
+                                {
+                                    bool coveredY = SionTileMeshStaging.IsStoryCoveredByActivePilaster(
+                                        topo.CornerQuoins, zData.QuoinIndicesMax[si], y0, y1,
+                                        zoneCount, eligibleMask, allMask);
+                                    bool widerThanPil = uSpan.MaxInsetM > pilasterHalfW + 0.02f;
+                                    if (!coveredY)
+                                    {
+                                        partialStoryChecks++;
+                                        if (focusPartialBids.Contains(bid)) seenFocusPartialBids.Add(bid);
+                                        if (!HasFlushReturnAt(in seg, uSpan.UEnd, seg.UMax, y0, y1))
+                                        {
+                                            uncoveredPartialSlits++;
+                                            partialMisses.Add($"bid={bid} z={z} si={si} max s={story}/{nStories} y=[{y0:F2},{y1:F2}] u=[{uSpan.UEnd:F2},{seg.UMax:F2}]");
+                                        }
+                                    }
+                                    if (widerThanPil)
+                                    {
+                                        mixedEndChecks++;
+                                        if (bid == 2969) seenBid2969Mixed = true;
+                                        if (!HasFlushReturnAt(in seg, uSpan.UEnd, seg.UMax, y0, y1))
+                                        {
+                                            uncoveredMixedSlits++;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        Assert.True(partialStoryChecks > 0, "Expected >0 partial-Y pilastered story ends across Sion.");
+        Assert.True(uncoveredPartialSlits == 0, $"Uncovered partial-Y slits ({uncoveredPartialSlits}): {string.Join("; ", partialMisses)}");
+        Assert.Equal(0, uncoveredMixedSlits);
+        Assert.True(seenBid2969Mixed || mixedEndChecks > 0, "Expected mixed concave+convex end checks across Sion.");
+        Assert.True(seenFocusPartialBids.Count > 0, "Expected focus bids (2916, 1606, 3269, 4004) to be exercised.");
     }
 }

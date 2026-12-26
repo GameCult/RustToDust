@@ -313,12 +313,6 @@
       "hx": 31.3914,
       "hz": 13.5342
     },
-    "modern_commercial/modern_commercial_corner_chamfer_loggia.glb": {
-      "minY": 0.0,
-      "maxY": 3.1,
-      "hx": 1.27,
-      "hz": 1.18
-    },
     "modern_commercial/modern_commercial_ground_arcade_glass.glb": {
       "minY": -1.2,
       "maxY": 3.1,

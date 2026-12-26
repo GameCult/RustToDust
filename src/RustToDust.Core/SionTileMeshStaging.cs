@@ -143,9 +143,9 @@ namespace RustToDust.Core
 
         public static float GetCornerPilasterHalfWidthM(SionKitId kit) => kit switch
         {
-            SionKitId.RonquozIndustrial => 0.30f,
-            SionKitId.ModernCommercial => 0.28f,
-            _ => 0.28f,
+            SionKitId.RonquozIndustrial => 0.29f,
+            SionKitId.ModernCommercial => 0.26f,
+            _ => 0.24f,
         };
 
         /// <summary>
@@ -366,6 +366,75 @@ namespace RustToDust.Core
                 kind = KitCornerKind.Concave;
                 insetM = Math.Clamp(innerConcaveMiter + 0.25f, 0.35f, 0.95f);
             }
+        }
+
+        /// <summary>
+        /// Returns true when the vertical story interval <c>[y0, y1]</c> at a segment end is
+        /// fully covered by one or more active convex <c>CornerPilaster</c> quoin nodes.
+        /// </summary>
+        public static bool IsStoryCoveredByActivePilaster(
+            ReadOnlySpan<CornerQuoinNode> quoins,
+            ReadOnlySpan<ushort> qIdxs,
+            float y0,
+            float y1,
+            int zoneCount,
+            ulong eligibleZoneMask,
+            ulong targetZoneMask,
+            ulong deferQuoinZoneMask = 0UL)
+        {
+            const float eps = 0.05f;
+            float needBot = y0 + eps;
+            float needTop = y1 - eps;
+            if (needTop <= needBot)
+            {
+                return true;
+            }
+
+            // Fast path: single active pilaster spans the full story.
+            for (int i = 0; i < qIdxs.Length; i++)
+            {
+                int qi = qIdxs[i];
+                if ((uint)qi >= (uint)quoins.Length)
+                {
+                    continue;
+                }
+                if (!IsQuoinPilasterActive(quoins, qi, zoneCount, eligibleZoneMask, targetZoneMask, deferQuoinZoneMask))
+                {
+                    continue;
+                }
+                ref readonly var qn = ref quoins[qi];
+                if (qn.YBot <= needBot && qn.YTop >= needTop)
+                {
+                    return true;
+                }
+            }
+
+            // Multi-quoin stacked coverage (no allocation): advance coveredTop until >= needTop.
+            float coveredTop = needBot;
+            bool progressed = true;
+            while (progressed && coveredTop < needTop)
+            {
+                progressed = false;
+                for (int i = 0; i < qIdxs.Length; i++)
+                {
+                    int qi = qIdxs[i];
+                    if ((uint)qi >= (uint)quoins.Length)
+                    {
+                        continue;
+                    }
+                    if (!IsQuoinPilasterActive(quoins, qi, zoneCount, eligibleZoneMask, targetZoneMask, deferQuoinZoneMask))
+                    {
+                        continue;
+                    }
+                    ref readonly var qn = ref quoins[qi];
+                    if (qn.YBot <= coveredTop + eps && qn.YTop > coveredTop)
+                    {
+                        coveredTop = qn.YTop;
+                        progressed = true;
+                    }
+                }
+            }
+            return coveredTop >= needTop;
         }
 
         public static SegmentKitUSpan ComputeSegmentKitUSpan(
@@ -1629,6 +1698,7 @@ namespace RustToDust.Core
 
                         bool segFullCoverage = true;
                         int segEmittedBays = 0;
+                        float pilasterHalfW = GetCornerPilasterHalfWidthM(kitId);
 
                         for (int story = 0; story < nStories; story++)
                         {
@@ -1637,29 +1707,39 @@ namespace RustToDust.Core
                             bool isGroundStory = story == 0 && isGroundEntrySeg;
                             bool isTopStory = isTopStorySeg && story == nStories - 1;
 
-                            // At unpilastered inset ends (concave/reflex or acute < 65 deg corners), seal the inset
-                            // masonry strip with a recessed flush WallSolid return so masking the RCGA wall never
-                            // opens a corner slit while protruding facade bays stay strictly inside [UStart, UEnd].
+                            // At inset ends (concave/reflex, acute < 65 deg, mixed concave+convex, or any story not
+                            // fully covered vertically by an active CornerPilaster), seal the inset masonry strip with
+                            // a recessed flush WallSolid return so masking the RCGA wall never opens a corner slit.
                             if (emitInstances)
                             {
-                                if (uSpan.MinInsetM > 0.02f && !uSpan.HasMinPilaster)
+                                bool minNeedsReturn = uSpan.MinInsetM > 0.02f &&
+                                    (!uSpan.HasMinPilaster ||
+                                     uSpan.MinInsetM > pilasterHalfW + 0.02f ||
+                                     !IsStoryCoveredByActivePilaster(
+                                         topo.CornerQuoins, zData.QuoinIndicesMin[si], y0, y1,
+                                         zoneCount, eligibleZoneMask, targetZoneMask, deferQuoinZoneMask));
+                                if (minNeedsReturn)
                                 {
                                     float f0 = seg.UMin;
                                     float f1 = uSpan.UStart;
-                                    if ((segPartialOcc is null || !IsBayOccluded(segPartialOcc, f0, f1, y0, y1)) &&
-                                        (!segDecomp || IsKitBayIntact(in seg, in grid, zData, si, buildingId, (byte)z, f0, f1, y0, y1, destruction, snapshot)))
+                                    if (!segDecomp || IsKitBayIntact(in seg, in grid, zData, si, buildingId, (byte)z, f0, f1, y0, y1, destruction, snapshot))
                                     {
                                         Vector3 fPos = seg.LocalToWorld(0.5f * (f0 + f1), y0, -0.04f);
                                         EmitInstance(kitId, SionKitPieceRole.WallSolid, new StagedKitInstance(
                                             fPos, yawRad, new Vector3((f1 - f0) / bayW, scaleY, 1f), customData));
                                     }
                                 }
-                                if (uSpan.MaxInsetM > 0.02f && !uSpan.HasMaxPilaster)
+                                bool maxNeedsReturn = uSpan.MaxInsetM > 0.02f &&
+                                    (!uSpan.HasMaxPilaster ||
+                                     uSpan.MaxInsetM > pilasterHalfW + 0.02f ||
+                                     !IsStoryCoveredByActivePilaster(
+                                         topo.CornerQuoins, zData.QuoinIndicesMax[si], y0, y1,
+                                         zoneCount, eligibleZoneMask, targetZoneMask, deferQuoinZoneMask));
+                                if (maxNeedsReturn)
                                 {
                                     float f0 = uSpan.UEnd;
                                     float f1 = seg.UMax;
-                                    if ((segPartialOcc is null || !IsBayOccluded(segPartialOcc, f0, f1, y0, y1)) &&
-                                        (!segDecomp || IsKitBayIntact(in seg, in grid, zData, si, buildingId, (byte)z, f0, f1, y0, y1, destruction, snapshot)))
+                                    if (!segDecomp || IsKitBayIntact(in seg, in grid, zData, si, buildingId, (byte)z, f0, f1, y0, y1, destruction, snapshot))
                                     {
                                         Vector3 fPos = seg.LocalToWorld(0.5f * (f0 + f1), y0, -0.04f);
                                         EmitInstance(kitId, SionKitPieceRole.WallSolid, new StagedKitInstance(
