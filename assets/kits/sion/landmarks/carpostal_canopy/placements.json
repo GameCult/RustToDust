@@ -1,0 +1,38 @@
+{
+  "version": 1,
+  "landmark": "sion_carpostal_canopy",
+  "kit": "landmarks/carpostal_canopy",
+  "coordinate_space": "sion_gltf_yup_meters",
+  "reference": "swisstopo swissSURFACE3D 0.5m LiDAR DSM (bid=2110) + Mapillary gare_00_121317947453131.jpg & avfrance_w_00_1159654901629257.jpg",
+  "replaces_cga_bids": [
+    2110
+  ],
+  "replaces_notes": "Suppress RCGA bid=2110 (flat charcoal cantilevered canopy slab) to replace with the architectural CarPostal terminal canopy (beveled anthracite fascia, coffered glulam timber soffit beams, recessed LED strips, CarPostal signage, steel H-columns & departure displays).",
+  "dsm_05m_audit": {
+    "cells": 4038,
+    "coverage": 0.9577798861480076,
+    "median_m": 0.053000450134277344,
+    "p90_m": 0.1979999542236328,
+    "mean_m": 0.0949217900633812
+  },
+  "total_bytes": 231172,
+  "total_tris": 2122,
+  "placements": [
+    {
+      "kit": "landmarks/carpostal_canopy",
+      "asset": "carpostal_canopy",
+      "glb": "carpostal_canopy.glb",
+      "x": -343.31,
+      "y": 7.32,
+      "z": 460.66,
+      "yOffset": 0.0,
+      "yaw_deg": 0.0,
+      "yawDeg": 0.0,
+      "scale": 1.0,
+      "alignToSlope": false,
+      "cullDistM": 2200.0,
+      "shadow": true,
+      "note": "Sion CarPostal bus terminal canopy (replaces bid=2110; encloses pre-baked RCGA slab cleanly)"
+    }
+  ]
+}

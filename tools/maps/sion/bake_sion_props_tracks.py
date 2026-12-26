@@ -27,6 +27,7 @@ from shapely.strtree import STRtree
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import bake_sion  # noqa: E402
+import sion_overrides  # noqa: E402
 from bake_sion_streets_planar import ROAD_SPECS, _is_old_town_xz, _iter_lines, _iter_polys  # noqa: E402
 
 ARENA_SIZE_M = bake_sion.ARENA_SIZE_M
@@ -235,6 +236,7 @@ def main() -> None:
     args = parser.parse_args()
 
     repo_root = Path(args.repo_root).resolve()
+    rdpr_overrides = sion_overrides.load_prop_overrides(repo_root, layer="rdpr")
     out_dir = repo_root / "assets" / "maps" / "sion"
     cache_dir = Path(args.cache_dir)
     tlm_gdb = cache_dir / "swissTLM3D_2026_LV95_LN02.gdb"
@@ -558,6 +560,10 @@ def main() -> None:
     ):
         fx, fy, fz = _find_open_spot(cx, cz)
         add_prop(fkind, fx, fy, fz, fyaw, scale=fscale)
+
+    if rdpr_overrides:
+        props = sion_overrides.apply_rdpr_prop_overrides(props, rdpr_overrides, _prop_y, TILE_GRID, HALF_EXTENT_M, TILE_SIZE_M)
+        print(f"[RDPR] Applied {len(rdpr_overrides)} RDPR prop override(s) from overrides/props/")
 
     # Hard invariant: 0 rotated PROP_POSTAUTO_SHELTER footprints overlapping any carriageway polygon
     shelter_cw_overlaps = [

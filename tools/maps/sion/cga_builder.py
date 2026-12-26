@@ -11458,4 +11458,18 @@ def verify_rcga_outputs(sion_dir, raw_max_y_by_bid: dict[int, float] | None = No
             f"{total_sion_bytes:,} bytes > {MAX_TOTAL_ASSETS_BYTES:,}"
         )
 
+    # Guard against stale buildings_cga.bin shadowing declarative overrides/buildings/*.json
+    repo_root = sion_dir.parent.parent.parent
+    ov_dir = sion_dir / "overrides"
+    if ov_dir.is_dir():
+        import sion_overrides as _sov
+        _sov.check_ground_overrides_disabled(repo_root)
+        b_ov_files = sorted((ov_dir / "buildings").glob("*.json")) if (ov_dir / "buildings").is_dir() else []
+        if b_ov_files:
+            max_ov_m = max(p.stat().st_mtime for p in b_ov_files)
+            if cga_bin.stat().st_mtime < max_ov_m:
+                raise _sov.StaleOverrideCacheError(
+                    f"STALE CACHE GUARD FAIL: {cga_bin} is older than overrides/buildings/*.json"
+                )
+
     return stats

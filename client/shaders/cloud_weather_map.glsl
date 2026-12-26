@@ -112,10 +112,14 @@ void main() {
     float typeN = periodicFbm(advUv + vec2(0.41, 0.87), 5);
     float localType = clamp(cloudType + (typeN - 0.5) * 0.28, 0.0, 1.0);
 
-    // High-altitude wispy cirrus streaks (faster upper-tropospheric drift)
-    vec2 cirrusUv = fract(vec2(uv.x * 2.0 + uv.y * 1.0, uv.y * 4.0 - uv.x * 1.0) - windDriftUv * 1.85);
-    float cirrusN = periodicFbm(cirrusUv, 6);
-    float cirrus = highCover <= 0.01 ? 0.0 : smoothstep(0.44, 0.80, cirrusN) * highCover;
+    // High-altitude organic synoptic cirrus patches (domain-warped periodic fBm, zero straight shear bands)
+    vec2 cAdvUv = fract(uv - windDriftUv * 1.85);
+    vec2 cWarp = vec2(
+        periodicValueNoise(cAdvUv + vec2(0.11, 0.47), 3),
+        periodicValueNoise(cAdvUv + vec2(0.59, 0.23), 3)
+    ) - 0.5;
+    float cirrusN = periodicFbm(fract(cAdvUv + cWarp * 0.18), 4);
+    float cirrus = highCover <= 0.01 ? 0.0 : smoothstep(0.32, 0.74, cirrusN) * highCover;
 
     imageStore(u_weatherMap, px, vec4(coverage, precipCore, localType, cirrus));
 }

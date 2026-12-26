@@ -210,6 +210,18 @@ def _generate_ubs_textures(tex_dir: Path) -> dict[str, dict[str, Path]]:
         "base": _save_jpg(np.stack([gl_r, gl_g, gl_b], axis=-1), tex_dir / "ubs_curtain_glass_base.jpg", quality=84),
     }
 
+    # 4b. Dark reflective ground-floor architectural storefront glazing texture (replaces flat cyan slab!)
+    sf_grad = 0.08 + 0.06 * (1.0 - yy / res) + 0.03 * np.sin((xx / res) * 18.0 + (yy / res) * 5.0)
+    # Subtle interior vertical columns / venetian blinds hint inside banking hall
+    sf_int = np.where((((xx / res) * 3.0) % 1.0) < 0.16, 0.52, 1.0)
+    sf_slat = 0.84 + 0.16 * np.sin((yy / res) * 26.0 * math.pi * 2.0)
+    sf_r = sf_grad * 0.48 * sf_int * sf_slat
+    sf_g = sf_grad * 0.78 * sf_int * sf_slat
+    sf_b = sf_grad * 0.92 * sf_int * sf_slat
+    out["storefront_glass"] = {
+        "base": _save_jpg(np.stack([sf_r, sf_g, sf_b], axis=-1), tex_dir / "ubs_storefront_glass_base.jpg", quality=84),
+    }
+
     # 5. Ground-level weathered grey-brown Valais granite retaining terrace wall (planta_h082 & ubs_south_c5_02)
     n_gr = _tileable_fbm(res, [(8, 0.4), (24, 0.35), (64, 0.25)], 703)
     row_i = np.floor((yy / res) * 5.0).astype(np.int32)
@@ -226,17 +238,15 @@ def _generate_ubs_textures(tex_dir: Path) -> dict[str, dict[str, Path]]:
 
     # 6. UBS Attic Sign Plaque (white precast ground + crisp 3-keys emblem + crimson UBS text)
     sw, sh = 512, 128
-    sign_w = np.ones((sh, sw, 3), dtype=np.float32) * np.array([0.81, 0.81, 0.80], dtype=np.float32)
-    # Draw simplified 3-keys heraldic crest on left (red/charcoal geometric emblem)
+    sign_w = np.ones((sh, sw, 3), dtype=np.float32) * np.array([0.85, 0.845, 0.835], dtype=np.float32)
     sy_g, sx_g = np.mgrid[0:sh, 0:sw].astype(np.float32)
-    # Key heads / shafts on left (x=88..156, y=28..100)
-    em_c = (np.abs(sx_g - 122) < 28) & (np.abs(sy_g - 64) < 34)
-    sign_w[em_c] = np.array([0.74, 0.12, 0.14], dtype=np.float32)
-    for ky in (42, 64, 86):
-        bar = (sx_g >= 100) & (sx_g <= 144) & (np.abs(sy_g - ky) < 4)
+    em_c = (np.abs(sx_g - 110) < 32) & (np.abs(sy_g - 64) < 38)
+    sign_w[em_c] = np.array([0.76, 0.10, 0.12], dtype=np.float32)
+    for ky in (40, 64, 88):
+        bar = (sx_g >= 86) & (sx_g <= 134) & (np.abs(sy_g - ky) < 4)
         sign_w[bar] = np.array([0.86, 0.85, 0.84], dtype=np.float32)
-    _draw_text(sign_w, "UBS", 172, 30, 10, (0.20, 0.21, 0.24), gap=2)
-    out["ubs_sign_light"] = {"base": _save_jpg(sign_w, tex_dir / "ubs_sign_light.jpg", quality=86)}
+    _draw_text(sign_w, "UBS", 162, 24, 12, (0.14, 0.15, 0.18), gap=2)
+    out["ubs_sign_light"] = {"base": _save_jpg(sign_w, tex_dir / "ubs_sign_light.jpg", quality=88)}
 
     # 7. UBS Dark Charcoal Canopy Fascia Sign (charcoal ground + crisp red keys + white UBS text)
     sign_d = np.ones((sh, sw, 3), dtype=np.float32) * np.array([0.16, 0.17, 0.19], dtype=np.float32)
@@ -482,18 +492,35 @@ def _build_ubs_bank_geometry(mb: WorldMeshBuilder):
     # -----------------------------------------------------------------------
     # Deep foundation & dark ground-floor charcoal fascia/arcade base
     mb.add_oriented_box(p_nw, u_n, v_n, 0.0, 32.85, y_skirt, 28.10, -0.20, 15.20, "dark_charcoal", uv_scale=0.25)
-    # Ground-floor storefront reflective teal-blue glass + crisp vertical mullions along North facade
-    mb.add_oriented_box(p_nw, u_n, v_n, 5.80, 31.60, 25.00, 27.65, -0.26, 0.05, "storefront_glass", uv_scale=0.28)
-    for mu in np.arange(6.0, 31.8, 2.55):
-        mb.add_oriented_box(p_nw, u_n, v_n, mu - 0.05, mu + 0.05, 25.00, 27.72, -0.30, -0.22, "dark_charcoal")
+    # Ground-floor storefront reflective teal-blue glass + crisp vertical mullions & transom along North facade
+    mb.add_oriented_box(p_nw, u_n, v_n, 5.80, 31.60, 25.00, 27.65, -0.26, 0.05, "storefront_glass", uv_scale=0.32)
+    mb.add_oriented_box(p_nw, u_n, v_n, 5.80, 31.60, 26.85, 26.95, -0.32, -0.22, "dark_charcoal")
+    for mu in np.arange(6.0, 31.8, 2.05):
+        mb.add_oriented_box(p_nw, u_n, v_n, mu - 0.06, mu + 0.06, 25.00, 27.72, -0.33, -0.22, "dark_charcoal")
     # Dark charcoal horizontal retail canopy fascia band (y=27.75 .. 28.60 m) wrapping North facade
     mb.add_oriented_box(p_nw, u_n, v_n, -0.35, 32.85, 27.75, 28.60, -0.42, 0.40, "dark_charcoal", uv_scale=0.25)
 
     # Floors 2–4 white precast concrete main wing (set back at NW corner [0..5.2] x [0..5.2] on floors 2-3!)
     mb.add_oriented_box(p_nw, u_n, v_n, 5.20, 32.85, 28.60, y_f4_top, -0.20, 15.20, "white_precast", uv_scale=0.22)
     mb.add_oriented_box(p_nw, u_n, v_n, 3.20, 5.20, 28.60, y_f4_top, 3.20, 15.20, "white_precast", uv_scale=0.22)
-    # Cantilevered 4th-floor white precast roof slab extending flush to P_NW corner (y=39.25 .. 42.35)
-    mb.add_oriented_box(p_nw, u_n, v_n, -0.25, 5.30, 39.25, y_f4_top, -0.25, 5.30, "white_precast", uv_scale=0.22)
+    # Recessed dark-charcoal soffit ceiling directly above the concave NW corner rotunda (NO protruding box!)
+    # Plus a flush chamfered 4th-story white precast parapet beam above the curved chord (y=39.28 .. 42.35)!
+    p_jn = (p_nw[0] + 5.20 * u_n[0], p_nw[1] + 5.20 * u_n[1])
+    p_jw = (p_nw[0] + 5.20 * v_w[0], p_nw[1] + 5.20 * v_w[1])
+    ch_dx, ch_dz = p_jw[0] - p_jn[0], p_jw[1] - p_jn[1]
+    ch_len = math.hypot(ch_dx, ch_dz)
+    ch_u = (ch_dx / ch_len, ch_dz / ch_len)
+    # Inward perpendicular (ESE toward building interior, +X/+Z): rotate ch_u=(−0.40,+0.92) -> (+0.92,+0.40)
+    ch_v = (ch_u[1], -ch_u[0])
+    assert ch_v[0] > 0 and ch_v[1] > 0, f"Expected inward ch_v (+X,+Z), got {ch_v}"
+    # Dark soffit slab tucked strictly inside the chamfer chord (cv >= 0.04) over the concave glass bay
+    mb.add_oriented_box(p_jn, ch_u, ch_v, 0.05, ch_len - 0.05, 39.12, 39.32, 0.04, 3.60, "dark_charcoal", uv_scale=0.25)
+    # Chamfered 4th-floor white precast parapet prism spanning cleanly inward from p_jn..p_jw chord (y=39.28..42.35)
+    mb.add_oriented_box(p_jn, ch_u, ch_v, -0.10, ch_len + 0.10, 39.28, y_f4_top, -0.05, 3.80, "white_precast", uv_scale=0.22)
+    mb.add_oriented_box(p_jn, ch_u, ch_v, -0.05, ch_len + 0.05, y_f4_top - 0.10, y_f4_top + 0.06, 0.00, 3.70, "roof_gravel", uv_scale=0.25)
+    # Side white precast cheek returns tying chamfered parapet into N & W wings cleanly
+    mb.add_oriented_box(p_nw, u_n, v_n, 5.00, 6.20, 39.28, y_f4_top, -0.20, 5.20, "white_precast", uv_scale=0.22)
+    mb.add_oriented_box(p_nw, u_w, v_w, -0.25, 5.20, 39.28, y_f4_top, 5.00, 6.20, "white_precast", uv_scale=0.22)
 
     # North facade recessed curtain-wall & louvered window bays (planta_h082!)
     for bay_u0, bay_u1 in [(7.8, 14.2), (16.8, 23.8), (26.2, 31.2)]:
@@ -515,11 +542,12 @@ def _build_ubs_bank_geometry(mb: WorldMeshBuilder):
     #    Outer edge u_w=-0.25 encloses bid=2044 zi=32 roof eaves cleanly!
     # -----------------------------------------------------------------------
     mb.add_oriented_box(p_nw, u_w, v_w, -0.25, 14.50, y_skirt, 28.10, 5.20, 65.14, "dark_charcoal", uv_scale=0.25)
-    # Ground-floor glass storefronts + vertical mullions along Avenue de la Gare
+    # Ground-floor glass storefronts + vertical mullions & transom bars along Avenue de la Gare
     for gv0, gv1 in [(5.8, 18.5), (21.0, 34.0), (37.5, 46.5), (49.5, 62.5)]:
-        mb.add_oriented_box(p_nw, u_w, v_w, -0.32, 0.05, 24.10, 27.60, gv0, gv1, "storefront_glass", uv_scale=0.28)
-        for mv in np.arange(gv0 + 0.3, gv1, 2.50):
-            mb.add_oriented_box(p_nw, u_w, v_w, -0.36, -0.28, 24.10, 27.68, mv - 0.05, mv + 0.05, "dark_charcoal")
+        mb.add_oriented_box(p_nw, u_w, v_w, -0.32, 0.05, 24.10, 27.60, gv0, gv1, "storefront_glass", uv_scale=0.32)
+        mb.add_oriented_box(p_nw, u_w, v_w, -0.38, -0.28, 26.75, 26.86, gv0, gv1, "dark_charcoal")
+        for mv in np.arange(gv0 + 0.25, gv1, 2.05):
+            mb.add_oriented_box(p_nw, u_w, v_w, -0.39, -0.28, 24.10, 27.68, mv - 0.06, mv + 0.06, "dark_charcoal")
     # Dark charcoal canopy fascia wrapping West facade (v_w = -0.35 .. 46.0)
     mb.add_oriented_box(p_nw, u_w, v_w, -0.42, 0.40, 27.75, 28.60, -0.35, 46.00, "dark_charcoal", uv_scale=0.25)
 
@@ -610,7 +638,15 @@ def _build_ubs_bank_geometry(mb: WorldMeshBuilder):
         (p_nw[0] - 0.44 * u_w[0] + 1.0 * v_w[0], 28.56, p_nw[1] - 0.44 * u_w[1] + 1.0 * v_w[1]),
     ), "ubs_sign_dark", [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)])
 
-    # 2) Upper 5th-story attic parapet UBS signs on North face & West face (v_n=1.80, u_w=1.80)
+    # 2) Upper parapet UBS 3-keys signs:
+    #    - Chamfered 4th-story NW parapet face (looking ESE in +ch_v: left is 0.14*ch_u [NE], right is 0.86*ch_u [SW], outward normal -ch_v)
+    mb.add_face((
+        (p_jn[0] + (ch_len * 0.14) * ch_u[0] - 0.08 * ch_v[0], 39.85, p_jn[1] + (ch_len * 0.14) * ch_u[1] - 0.08 * ch_v[1]),
+        (p_jn[0] + (ch_len * 0.86) * ch_u[0] - 0.08 * ch_v[0], 39.85, p_jn[1] + (ch_len * 0.86) * ch_u[1] - 0.08 * ch_v[1]),
+        (p_jn[0] + (ch_len * 0.86) * ch_u[0] - 0.08 * ch_v[0], 41.45, p_jn[1] + (ch_len * 0.86) * ch_u[1] - 0.08 * ch_v[1]),
+        (p_jn[0] + (ch_len * 0.14) * ch_u[0] - 0.08 * ch_v[0], 41.45, p_jn[1] + (ch_len * 0.14) * ch_u[1] - 0.08 * ch_v[1]),
+    ), "ubs_sign_light", [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)])
+    #    - North & West 5th-story attic parapet faces (visible in wider / aerial views)
     mb.add_face((
         (p_nw[0] + 7.2 * u_n[0] + 1.74 * v_n[0], 43.90, p_nw[1] + 7.2 * u_n[1] + 1.74 * v_n[1]),
         (p_nw[0] + 2.0 * u_n[0] + 1.74 * v_n[0], 43.90, p_nw[1] + 2.0 * u_n[1] + 1.74 * v_n[1]),
@@ -810,7 +846,7 @@ def main():
             "rose_precast": _make_mat("ubs_rose_precast", roughness=0.78, tex=tex["rose_precast"]),
             "louver_curtain": _make_mat("ubs_louver_curtain", metallic=0.45, roughness=0.46, tex=tex["louver_curtain"]),
             "curtain_glass": _make_mat("ubs_curtain_glass", metallic=0.22, roughness=0.10, tex=tex["curtain_glass"]),
-            "storefront_glass": _make_mat("ubs_storefront_glass", col=(0.08, 0.16, 0.18, 1.0), metallic=0.22, roughness=0.08),
+            "storefront_glass": _make_mat("ubs_storefront_glass", metallic=0.28, roughness=0.09, tex=tex["storefront_glass"]),
             "dark_charcoal": _make_mat("ubs_dark_charcoal", col=(0.042, 0.046, 0.052, 1.0), metallic=0.35, roughness=0.52),
             "burgundy_stair": _make_mat("ubs_burgundy_stair", col=(0.24, 0.09, 0.11, 1.0), roughness=0.74),
             "granite_terrace": _make_mat("ubs_granite_terrace", roughness=0.84, tex=tex["granite_terrace"]),

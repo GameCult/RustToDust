@@ -199,7 +199,7 @@ def _generate_textures(tex_dir: Path) -> dict[str, dict[str, Path]]:
     base = base * (1.0 - mortar[..., None] * 0.66) + mortar_col * (mortar[..., None] * 0.66)
     height = (0.56 + 0.20 * blk_h[row_i, col_i] + 0.24 * n_grain) * (1.0 - mortar * 0.64)
     rough = 0.85 + 0.10 * n_grain + 0.05 * mortar - 0.04 * blk_hash[row_i, col_i]
-    save_set("limestone_ashlar", base, height, rough, norm_str=3.5, q=82)
+    save_set("limestone_ashlar", base, height, rough, norm_str=3.5, q=80, q_norm=74, q_rough=68)
 
     # 1b. Authentic rough pebbled Valais lime-render (crépis) — 640x640, ZERO airbrushed drywall!
     SP = 640
@@ -241,7 +241,7 @@ def _generate_textures(tex_dir: Path) -> dict[str, dict[str, Path]]:
     ], axis=-1)
     h_pl = 0.48 + 0.18 * np_med + 0.17 * np_trowel + 0.33 * np_pebble + micro_grit * 1.7 - pl_stain * 0.12
     r_pl = 0.90 + 0.07 * np_pebble + 0.04 * pl_stain - 0.03 * np_trowel
-    save_set("weathered_plaster", base_pl, h_pl, r_pl, norm_str=3.9, q=80, q_norm=76, q_rough=70)
+    save_set("weathered_plaster", base_pl, h_pl, r_pl, norm_str=3.9, q=78, q_norm=64, q_rough=64)
 
     # 1c. Warm weathered Romanesque bell-tower coursed limestone ashlar (512x512, calibrated to cathedral_exterior.jpg!)
     # Real Sion clocher-porche is warm silvery-buff/ochre Valais limestone with blue-grey Alpine lichen variation!
@@ -279,7 +279,7 @@ def _generate_textures(tex_dir: Path) -> dict[str, dict[str, Path]]:
     base_tr = base_tr * (1.0 - m_tr[..., None] * 0.64) + tr_mort * (m_tr[..., None] * 0.64)
     h_tr = (0.52 + 0.26 * tr_var[ri_tr, ci_tr] + 0.24 * nt_g) * (1.0 - m_tr * 0.72)
     r_tr = 0.86 + 0.09 * nt_g + 0.05 * m_tr
-    save_set("tower_rubble", base_tr, h_tr, r_tr, norm_str=3.8, q=82, q_norm=78, q_rough=72)
+    save_set("tower_rubble", base_tr, h_tr, r_tr, norm_str=3.8, q=80, q_norm=68, q_rough=66)
 
     # 2. Weathered dressed Valais limestone trim (cornices, archivolts, tracery, sills — muted, NEVER stark white!)
     n1 = _fbm(S, S, 8, 4, 41)
@@ -349,7 +349,7 @@ def _generate_textures(tex_dir: Path) -> dict[str, dict[str, Path]]:
     ], axis=-1) * (1.0 - mp[..., None] * 0.64)
     h_p = (0.48 + 0.36 * p_var[ri_p, ci_p] + 0.26 * np_g) * (1.0 - mp * 0.82)
     r_p = 0.88 + 0.08 * np_g + 0.04 * mp
-    save_set("plinth_stone", base_p, h_p, r_p, norm_str=4.5, q=82)
+    save_set("plinth_stone", base_p, h_p, r_p, norm_str=4.5, q=80, q_norm=74, q_rough=68)
 
     # 4. Steep dark Valaisan grey-blue slate roof (ardoise)
     sr = 22
@@ -379,7 +379,7 @@ def _generate_textures(tex_dir: Path) -> dict[str, dict[str, Path]]:
     ], axis=-1) * (1.0 - edge_shadow[..., None] * 0.62)
     h_s = (0.35 + 0.45 * rf_s + 0.15 * s_var[ri_s, ci_s] + 0.10 * ns_micro) * (1.0 - gap_x * 0.65)
     r_s = 0.48 + 0.18 * ns + 0.14 * (1.0 - s_var[ri_s, ci_s]) + 0.18 * edge_shadow
-    save_set("slate_roof", base_s, h_s, r_s, norm_str=3.8, q=84)
+    save_set("slate_roof", base_s, h_s, r_s, norm_str=3.8, q=82, q_norm=74, q_rough=68)
 
     # 5. Muted weathered taupe-stone/aged-brick spire (calibrated to cathedral_exterior.jpg!)
     br = 28
@@ -408,7 +408,7 @@ def _generate_textures(tex_dir: Path) -> dict[str, dict[str, Path]]:
     base_b = brick_col * (1.0 - bm[..., None] * 0.55) + bm_col * (bm[..., None] * 0.55)
     h_b = (0.55 + 0.24 * bv[ri_b, ci_b] + 0.18 * nb) * (1.0 - bm * 0.55)
     r_b = 0.84 + 0.10 * nb + 0.06 * bm
-    save_set("brick_spire", base_b, h_b, r_b, norm_str=3.0, q=84)
+    save_set("brick_spire", base_b, h_b, r_b, norm_str=3.0, q=82, q_norm=74, q_rough=68)
 
     # 6. Authentic exterior Gothic irregular leaded stained glass (512x512 — organic warped diamond/figurative leadwork, ZERO uniform black circles!)
     GW, GH = 512, 512
@@ -449,25 +449,25 @@ def _generate_textures(tex_dir: Path) -> dict[str, dict[str, Path]]:
 
     ng = _fbm(GH, GW, 10, 4, 91)
     dust = _fbm(GH, GW, 5, 3, 99)
-    # Exterior daylight dusty stained-glass palette (matches refs/cathedral_exterior.jpg & Mapillary closeup!)
+    # Deep dark reflective exterior leaded cathedral glass (matches refs/cathedral_exterior.jpg: dark smoky jewel panes catching sky reflection behind crisp limestone tracery!)
     is_ruby = ((ph < 0.24) & (fig_macro > 0.42)).astype(np.float32)
-    is_blue = (((ph >= 0.24) & (ph < 0.50)) | (fig_macro <= 0.42)).astype(np.float32) * (1.0 - is_ruby)
-    is_amber = ((ph >= 0.50) & (ph < 0.72)).astype(np.float32) * (1.0 - is_ruby) * (1.0 - is_blue)
+    is_blue = (((ph >= 0.24) & (ph < 0.52)) | (fig_macro <= 0.42)).astype(np.float32) * (1.0 - is_ruby)
+    is_amber = ((ph >= 0.52) & (ph < 0.72)).astype(np.float32) * (1.0 - is_ruby) * (1.0 - is_blue)
     is_gris = np.clip(1.0 - is_ruby - is_blue - is_amber, 0.0, 1.0)
-    # Warm-dusty antique exterior stained glass (subtle translucent jewel undertones under alpine dust)
-    glass_r = (0.135 * is_ruby + 0.056 * is_blue + 0.122 * is_amber + 0.078 * is_gris) * (0.74 + 0.46 * pv) + 0.022 * dust
-    glass_g = (0.062 * is_ruby + 0.068 * is_blue + 0.096 * is_amber + 0.080 * is_gris) * (0.74 + 0.46 * pv) + 0.020 * dust
-    glass_b = (0.060 * is_ruby + 0.102 * is_blue + 0.062 * is_amber + 0.086 * is_gris) * (0.74 + 0.46 * pv) + 0.022 * dust
-    # Deep recess vignette around edges + arch-hood shadow across upper 34%
-    edge_v = np.clip(1.0 - 0.36 * (np.abs(gx_g - 0.5) * 2.0) ** 2, 0.52, 1.0)
-    arch_hood_sh = np.clip(0.42 + 0.58 * np.clip(gy_g / 0.34, 0.0, 1.0) ** 1.1, 0.42, 1.0)
+    # Deep smoky exterior stained-glass undertones (low diffuse albedo so stone mullions & tracery POP!)
+    glass_r = (0.062 * is_ruby + 0.016 * is_blue + 0.052 * is_amber + 0.024 * is_gris) * (0.68 + 0.52 * pv) + 0.006 * dust
+    glass_g = (0.020 * is_ruby + 0.024 * is_blue + 0.036 * is_amber + 0.026 * is_gris) * (0.68 + 0.52 * pv) + 0.006 * dust
+    glass_b = (0.024 * is_ruby + 0.048 * is_blue + 0.018 * is_amber + 0.034 * is_gris) * (0.68 + 0.52 * pv) + 0.008 * dust
+    # Deep recess vignette around edges + arch-hood shadow across upper 38%
+    edge_v = np.clip(1.0 - 0.44 * (np.abs(gx_g - 0.5) * 2.0) ** 2, 0.42, 1.0)
+    arch_hood_sh = np.clip(0.32 + 0.68 * np.clip(gy_g / 0.38, 0.0, 1.0) ** 1.15, 0.32, 1.0)
     base_g = np.stack([glass_r, glass_g, glass_b], axis=-1) * (edge_v * arch_hood_sh)[..., None]
-    lead_col = np.array([0.032, 0.031, 0.033], dtype=np.float32)
-    base_g = base_g * (1.0 - lead[..., None] * 0.86) + lead_col * (lead[..., None] * 0.86)
-    h_g = 0.42 + 0.14 * pv + 0.44 * lead
-    # Dusty antique satin-matte exterior leaded glass
-    r_g = 0.46 + 0.12 * dust + 0.36 * lead
-    save_set("stained_glass", base_g, h_g, r_g, norm_str=2.4, q=84)
+    lead_col = np.array([0.012, 0.012, 0.014], dtype=np.float32)
+    base_g = base_g * (1.0 - lead[..., None] * 0.90) + lead_col * (lead[..., None] * 0.90)
+    h_g = 0.36 + 0.14 * pv + 0.50 * lead
+    # Glossy/reflective hand-blown cathedral glass panes (0.12..0.22) with matte dark lead cames (0.76)
+    r_g = (0.13 + 0.09 * dust) * (1.0 - lead) + 0.76 * lead
+    save_set("stained_glass", base_g, h_g, r_g, norm_str=2.6, q=78, q_norm=68, q_rough=64)
 
     # 7. Rich aged dark walnut/oak portal doors (512x512) with crisp forged wrought-iron scrollwork!
     OW = 512
@@ -513,7 +513,7 @@ def _generate_textures(tex_dir: Path) -> dict[str, dict[str, Path]]:
     base_o = oak * (1.0 - strap_f[..., None]) + iron * strap_f[..., None]
     h_o = (0.42 + 0.14 * grain + 0.06 * n_fine) * (1.0 - np.maximum(p_gap * 0.72, center_gap * 0.85)) + 0.36 * strap_f
     r_o = (0.76 + 0.14 * n_wood) * (1.0 - strap_f) + 0.48 * strap_f
-    save_set("oak_door", base_o, h_o, r_o, norm_str=3.4, q=84)
+    save_set("oak_door", base_o, h_o, r_o, norm_str=3.4, q=80, q_norm=68, q_rough=64)
 
     # 8. Clock dial (512x512 authentic aged Sion Venetian-crimson & antique-gold sunburst Roman clock dial!)
     CW = 512
@@ -553,7 +553,7 @@ def _generate_textures(tex_dir: Path) -> dict[str, dict[str, Path]]:
     dial = dial * (1.0 - out_m[..., None]) + np.array([0.12, 0.11, 0.10], dtype=np.float32) * out_m[..., None]
     dial_h = 0.4 + 0.48 * gold_m
     dial_r = 0.42 * (1.0 - gold_m) + 0.28 * gold_m
-    save_set("clock_dial", dial, dial_h, dial_r, norm_str=1.8, q=88)
+    save_set("clock_dial", dial, dial_h, dial_r, norm_str=1.8, q=82, q_norm=68, q_rough=64)
 
     # 9. Painted Trecento Tympanum (Virgin & Child + saints in gold/ultramarine/vermilion/ochre)
     TW, TH = 512, 256
@@ -602,7 +602,30 @@ def _generate_textures(tex_dir: Path) -> dict[str, dict[str, Path]]:
     ch_head = (rc_h < 0.036).astype(np.float32)
     fresco = fresco * (1.0 - ch_head[..., None]) + np.array([0.70, 0.56, 0.44], dtype=np.float32) * ch_head[..., None]
     fresco = np.clip(fresco * (0.82 + 0.22 * n_fr)[..., None], 0.0, 1.0)
-    save_set("tympanum_fresco", fresco, 0.5 + 0.3 * n_fr, 0.86 + 0.1 * n_fr, norm_str=1.5, q=84)
+    save_set("tympanum_fresco", fresco, 0.5 + 0.3 * n_fr, 0.86 + 0.1 * n_fr, norm_str=1.5, q=78, q_norm=68, q_rough=64)
+
+    # 10. Natural dappled dark mossy Valais parvis lawn with autumn leaf/soil breakup (256x256, matches Mapillary 1969702140165070!)
+    LW = 256
+    nl1 = _fbm(LW, LW, 5, 4, 241)
+    nl2 = _fbm(LW, LW, 22, 4, 242)
+    nl3 = _fbm(LW, LW, 48, 3, 243)
+    leaf_mask = np.clip((_fbm(LW, LW, 14, 3, 244) - 0.58) * 3.2, 0.0, 0.65) * np.clip((nl3 - 0.38) * 2.4, 0.0, 1.0)
+    soil_mask = np.clip((_fbm(LW, LW, 4, 3, 245) - 0.56) * 2.0, 0.0, 0.38)
+    gr_r = 0.078 + 0.036 * (nl1 - 0.5) + 0.028 * (nl2 - 0.5) + 0.016 * (nl3 - 0.5)
+    gr_g = 0.132 + 0.046 * (nl1 - 0.5) + 0.034 * (nl2 - 0.5) + 0.020 * (nl3 - 0.5)
+    gr_b = 0.046 + 0.018 * (nl1 - 0.5) + 0.014 * (nl2 - 0.5)
+    lf_r = 0.24 + 0.06 * (nl3 - 0.5)
+    lf_g = 0.16 + 0.04 * (nl3 - 0.5)
+    lf_b = 0.075 + 0.02 * (nl3 - 0.5)
+    sl_r, sl_g, sl_b = 0.125, 0.105, 0.072
+    base_l = np.stack([
+        (gr_r * (1.0 - soil_mask) + sl_r * soil_mask) * (1.0 - leaf_mask) + lf_r * leaf_mask,
+        (gr_g * (1.0 - soil_mask) + sl_g * soil_mask) * (1.0 - leaf_mask) + lf_g * leaf_mask,
+        (gr_b * (1.0 - soil_mask) + sl_b * soil_mask) * (1.0 - leaf_mask) + lf_b * leaf_mask,
+    ], axis=-1)
+    h_l = 0.35 + 0.38 * nl2 + 0.27 * nl3
+    r_l = np.full((LW, LW), 0.93, dtype=np.float32)
+    save_set("parvis_lawn", base_l, h_l, r_l, norm_str=3.0, q=76, q_norm=68, q_rough=60)
 
     return files
 
@@ -667,14 +690,15 @@ def _build_materials(tex_dir: Path) -> dict[str, bpy.types.Material]:
         "plinth_stone": _make_pbr_mat("cathedral_plinth_stone", t["plinth_stone"], spec=0.20),
         "slate_roof": _make_pbr_mat("cathedral_slate_roof", t["slate_roof"], metallic=0.06, spec=0.45),
         "brick_spire": _make_pbr_mat("cathedral_brick_spire", t["brick_spire"], spec=0.22),
-        "stained_glass": _make_pbr_mat("cathedral_stained_glass", t["stained_glass"], metallic=0.02, spec=0.26),
+        "stained_glass": _make_pbr_mat("cathedral_stained_glass", t["stained_glass"], metallic=0.05, spec=0.62),
         "oak_door": _make_pbr_mat("cathedral_oak_door", t["oak_door"], spec=0.28),
         "clock_dial": _make_pbr_mat("cathedral_clock_dial", t["clock_dial"], metallic=0.20, spec=0.46),
         "tympanum_fresco": _make_pbr_mat("cathedral_tympanum_fresco", t["tympanum_fresco"], spec=0.22),
         "gilded_metal": _make_pbr_mat("cathedral_gilded_metal", base_col=(0.82, 0.62, 0.20, 1.0), metallic=0.88, roughness=0.30, spec=0.68),
-        "dark_bronze": _make_pbr_mat("cathedral_dark_bronze", base_col=(0.11, 0.10, 0.095, 1.0), metallic=0.72, roughness=0.48, spec=0.48),
-        "rust_iron": _make_pbr_mat("cathedral_rust_iron", base_col=(0.16, 0.062, 0.034, 1.0), metallic=0.14, roughness=0.82, spec=0.22),
-        "rust_bleed": _make_pbr_mat("cathedral_rust_bleed", base_col=(0.24, 0.14, 0.085, 1.0), metallic=0.0, roughness=0.94, spec=0.08),
+        "dark_bronze": _make_pbr_mat("cathedral_dark_bronze", base_col=(0.085, 0.078, 0.072, 1.0), metallic=0.72, roughness=0.48, spec=0.48),
+        "rust_iron": _make_pbr_mat("cathedral_rust_iron", base_col=(0.088, 0.038, 0.022, 1.0), metallic=0.38, roughness=0.64, spec=0.36),
+        "rust_bleed": _make_pbr_mat("cathedral_rust_bleed", base_col=(0.18, 0.105, 0.065, 1.0), metallic=0.0, roughness=0.94, spec=0.08),
+        "parvis_lawn": _make_pbr_mat("cathedral_parvis_lawn", t["parvis_lawn"], spec=0.06),
         "dark_timber": _make_pbr_mat("cathedral_dark_timber", base_col=(0.11, 0.085, 0.062, 1.0), metallic=0.0, roughness=0.86, spec=0.18),
         "shadow_recess": _make_pbr_mat("cathedral_shadow_recess", base_col=(0.020, 0.019, 0.020, 1.0), metallic=0.0, roughness=0.98, spec=0.0),
     }
@@ -1314,28 +1338,41 @@ class CathedralBuilder:
             self.add_box_rot_y(ab_x, ab_z, y_spring - 0.12, y_spring + 0.08, wall_depth * 0.88, col_gap + 0.16, yaw, "limestone_trim", 2.0, vcol=ao_mid)
 
     def add_iron_tie_cross(self, cx: float, cz: float, y_c: float, out_dx: float, out_dz: float, size: float = 0.92):
-        """Oxidized forged-iron Valais wall tie-rod cross anchor (ancre de tirant) with scrolled fleur-de-lis tips & subtle rust-bleed weathering."""
+        """3D forged-iron Valais Maltese/fleur-de-lis wall tie-rod cross anchor (ancre de tirant) with bold relief & subtle rust-bleed weathering."""
         ln = max(math.hypot(out_dx, out_dz), 1e-4)
         ox, oz = out_dx / ln, out_dz / ln
         px, pz = -oz, ox
         yaw = math.degrees(math.atan2(-oz, ox))
         hs = size * 0.5
         # Subtle weathered oxidized rust-bleed drip streak flush on plaster beneath the anchor
-        self.add_box_rot_y(cx + ox * 0.008, cz + oz * 0.008, y_c - hs - 0.55, y_c + 0.04, 0.012, 0.16, yaw, "rust_bleed", 1.0)
-        # Bold oxidized forged vertical & horizontal iron bars with crisp shadow standoff
-        self.add_box_rot_y(cx + ox * 0.065, cz + oz * 0.065, y_c - hs, y_c + hs, 0.075, 0.072, yaw, "rust_iron", 1.0)
-        self.add_box_rot_y(cx + ox * 0.065, cz + oz * 0.065, y_c - 0.036, y_c + 0.036, 0.075, size, yaw, "rust_iron", 1.0)
-        # Central forged bolt boss + diamond collar
-        self.add_box_rot_y(cx + ox * 0.095, cz + oz * 0.095, y_c - 0.085, y_c + 0.085, 0.095, 0.16, yaw, "rust_iron", 1.0)
-        # Scrolled fleur-de-lis finials on all 4 arms (matching cathedral_exterior.jpg!)
+        self.add_box_rot_y(cx + ox * 0.008, cz + oz * 0.008, y_c - hs - 0.58, y_c + 0.04, 0.012, 0.14, yaw, "rust_bleed", 1.0)
+        # Contact shadow backing collar against plaster so the forged cross reads with crisp 3D relief
+        self.add_box_rot_y(cx + ox * 0.025, cz + oz * 0.025, y_c - hs * 0.72, y_c + hs * 0.72, 0.032, 0.072, yaw, "shadow_recess", 1.0)
+        self.add_box_rot_y(cx + ox * 0.025, cz + oz * 0.025, y_c - 0.036, y_c + 0.036, 0.032, size * 0.72, yaw, "shadow_recess", 1.0)
+        # Bold forged-iron Maltese vertical & horizontal bars with crisp 3D standoff
+        self.add_box_rot_y(cx + ox * 0.082, cz + oz * 0.082, y_c - hs, y_c + hs, 0.095, 0.092, yaw, "rust_iron", 1.0)
+        self.add_box_rot_y(cx + ox * 0.082, cz + oz * 0.082, y_c - 0.046, y_c + 0.046, 0.095, size, yaw, "rust_iron", 1.0)
+        # Flared Maltese arm collars stepping wider toward each tip
+        for dy_m in (-hs * 0.68, hs * 0.68):
+            self.add_box_rot_y(cx + ox * 0.085, cz + oz * 0.085, y_c + dy_m - 0.09, y_c + dy_m + 0.09, 0.090, 0.155, yaw, "rust_iron", 1.0)
+        for ds_m in (-hs * 0.68, hs * 0.68):
+            self.add_box_rot_y(cx + px * ds_m + ox * 0.085, cz + pz * ds_m + oz * 0.085, y_c - 0.078, y_c + 0.078, 0.090, 0.18, yaw, "rust_iron", 1.0)
+        # Central forged diamond collar + proud square bolt head boss
+        self.add_box_rot_y(cx + ox * 0.108, cz + oz * 0.108, y_c - 0.105, y_c + 0.105, 0.095, 0.21, yaw, "rust_iron", 1.0)
+        self.add_box_rot_y(cx + ox * 0.150, cz + oz * 0.150, y_c - 0.062, y_c + 0.062, 0.075, 0.125, yaw, "dark_bronze", 1.0)
+        # Bold 3-petal Maltese/fleur-de-lis flared finials on all 4 arms (matching cathedral_exterior.jpg!)
         for dy in (-hs, hs):
-            self.add_box_rot_y(cx + ox * 0.068, cz + oz * 0.068, y_c + dy - 0.042, y_c + dy + 0.042, 0.068, 0.25, yaw, "rust_iron", 1.0)
-            for s_sc in (-0.12, 0.12):
-                self.add_box_rot_y(cx + px * s_sc + ox * 0.068, cz + pz * s_sc + oz * 0.068, y_c + dy - 0.095, y_c + dy + 0.095, 0.058, 0.055, yaw, "rust_iron", 1.0)
+            sgn_y = 1.0 if dy > 0 else -1.0
+            self.add_box_rot_y(cx + ox * 0.088, cz + oz * 0.088, y_c + dy - 0.052, y_c + dy + 0.052, 0.086, 0.30, yaw, "rust_iron", 1.0)
+            self.add_box_rot_y(cx + ox * 0.088, cz + oz * 0.088, y_c + dy + sgn_y * 0.06 - 0.055, y_c + dy + sgn_y * 0.06 + 0.055, 0.080, 0.10, yaw, "rust_iron", 1.0)
+            for s_sc in (-0.145, 0.145):
+                self.add_box_rot_y(cx + px * s_sc + ox * 0.086, cz + pz * s_sc + oz * 0.086, y_c + dy - 0.115, y_c + dy + 0.115, 0.076, 0.072, yaw, "rust_iron", 1.0)
         for ds in (-hs, hs):
-            self.add_box_rot_y(cx + px * ds + ox * 0.068, cz + pz * ds + oz * 0.068, y_c - 0.12, y_c + 0.12, 0.068, 0.065, yaw, "rust_iron", 1.0)
-            for s_sc in (-0.12, 0.12):
-                self.add_box_rot_y(cx + px * (ds * 0.90) + ox * 0.068, cz + pz * (ds * 0.90) + oz * 0.068, y_c + s_sc - 0.032, y_c + s_sc + 0.032, 0.058, 0.14, yaw, "rust_iron", 1.0)
+            sgn_s = 1.0 if ds > 0 else -1.0
+            self.add_box_rot_y(cx + px * ds + ox * 0.088, cz + pz * ds + oz * 0.088, y_c - 0.15, y_c + 0.15, 0.086, 0.082, yaw, "rust_iron", 1.0)
+            self.add_box_rot_y(cx + px * (ds + sgn_s * 0.06) + ox * 0.088, cz + pz * (ds + sgn_s * 0.06) + oz * 0.088, y_c - 0.052, y_c + 0.052, 0.080, 0.11, yaw, "rust_iron", 1.0)
+            for s_sc in (-0.145, 0.145):
+                self.add_box_rot_y(cx + px * (ds * 0.88) + ox * 0.086, cz + pz * (ds * 0.88) + oz * 0.086, y_c + s_sc - 0.038, y_c + s_sc + 0.038, 0.076, 0.17, yaw, "rust_iron", 1.0)
 
     def add_pointed_portal(self, cx: float, cz: float, out_dx: float, out_dz: float, y_base: float, height: float, width: float):
         """Deeply recessed Gothic pointed-arch stone doorway with multi-order stepped archivolts, aged walnut/oak double doors & 3D forged wrought-iron hardware."""
@@ -1349,8 +1386,8 @@ class CathedralBuilder:
         self.add_box_rot_y(cx + ox * 0.52, cz + oz * 0.52, y_base - 0.35, y_base + 0.16, 1.12, width + 1.12, yaw, "limestone_trim", 2.5)
         # Inner deeply recessed pointed doorway with aged dark walnut/oak doors (0.78m deep archivolt!)
         self.add_lancet_window(cx, cz, ox, oz, y_base + 0.14, y_base + height, width, pointed=True, mullions=0, mat_glass="oak_door", reveal_depth=0.78, hood_mould=True)
-        # Central dark forged-iron astragal meeting seam + 3D wrought-iron hinge straps & pull rings!
-        self.add_box_rot_y(cx + ox * 0.10, cz + oz * 0.10, y_base + 0.14, y_base + height * 0.72, 0.06, 0.075, yaw, "rust_iron", 1.5)
+        # Central dark forged-iron astragal meeting seam + 3D wrought-iron hinge straps!
+        self.add_box_rot_y(cx + ox * 0.10, cz + oz * 0.10, y_base + 0.14, y_base + height * 0.72, 0.05, 0.068, yaw, "dark_bronze", 1.5)
         door_h = height - 0.14
         for strap_f in (0.22, 0.50, 0.74):
             sy_d = y_base + 0.14 + door_h * strap_f
@@ -1358,7 +1395,7 @@ class CathedralBuilder:
                 for side_l in (-1.0, 1.0):
                     sx_d = cx + px * (side_l * hw * 0.52) + ox * 0.095
                     sz_d = cz + pz * (side_l * hw * 0.52) + oz * 0.095
-                    self.add_box_rot_y(sx_d, sz_d, sy_d - 0.032, sy_d + 0.032, 0.042, hw * 0.78, yaw, "rust_iron", 1.0)
+                    self.add_box_rot_y(sx_d, sz_d, sy_d - 0.028, sy_d + 0.028, 0.036, hw * 0.78, yaw, "dark_bronze", 1.0)
         # Outer stepped stone archivolt piers flanking the doorway
         arch_h = min(hw * 1.32, height * 0.42)
         y_spring = y_base + height - arch_h
@@ -1733,9 +1770,12 @@ class CathedralBuilder:
             b = ao_m * (0.86 + 0.14 * t_m)
             return (min(1.0, r), min(1.0, g), min(1.0, b), 1.0)
 
-        self.add_box(nvx0 - 0.20, nvx1 + 0.15, pb, 0.16, as_z0, as_z1 + 0.26, "plinth_stone", 3.6, vcol=_plinth_moss_vcol)
-        self.add_box(nvx0 - 0.15, nvx1 + 0.10, 0.14, pt + 0.06, as_z0, as_z1 + 0.16, "limestone_ashlar", 3.2, vcol=_plinth_moss_vcol)
-        self.add_box(nvx0 - 0.16, nvx1 + 0.12, pt + 0.02, pt + 0.14, as_z0, as_z1 + 0.19, "limestone_trim", 2.8, vcol=(0.82, 0.82, 0.78, 1.0))
+        # South aisle plinth: split raised water-table kerb cleanly around South Nave Portal (bx_c=-14.49, width=2.55) so zero tan strip crosses the oak door!
+        sp_x = nvx0 + 1.5 * ((nvx1 - nvx0) / 4.0)
+        self.add_box(nvx0 - 0.20, nvx1 + 0.15, pb, 0.12, as_z0, as_z1 + 0.26, "plinth_stone", 3.6, vcol=_plinth_moss_vcol)
+        for seg_a, seg_b in [(nvx0 - 0.15, sp_x - 1.46), (sp_x + 1.46, nvx1 + 0.10)]:
+            self.add_box(seg_a, seg_b, 0.10, pt + 0.06, as_z0, as_z1 + 0.16, "limestone_ashlar", 3.2, vcol=_plinth_moss_vcol)
+            self.add_box(seg_a - 0.01, seg_b + 0.01, pt + 0.02, pt + 0.14, as_z0, as_z1 + 0.19, "limestone_trim", 2.8, vcol=(0.82, 0.82, 0.78, 1.0))
         self.add_weathered_wall_box(nvx0, nvx1, pt + 0.06, 9.9, as_z0, as_z1, "weathered_plaster", 4.2, damp_h=1.65, cornice_h=1.20)
         self.add_box(nvx0 - 0.1, nvx1 + 0.1, 9.65, 10.05, as_z0, as_z1 + 0.22, "limestone_trim", 3.0)
         self.add_lean_to_roof_x(nvx0 - 0.1, nvx1 + 0.1, as_z1, as_z0, 9.95, 12.2, "slate_roof", "limestone_trim", 3.8)
@@ -1880,15 +1920,19 @@ class CathedralBuilder:
         # NO towering triangular gable, NO dual giant glass stickers, NO giant front buttresses!
         # Subdivided south face edges so macro plaster weathering clouds vary naturally across the wide facade!
         st_poly = [(1.1, 5.3), (15.9, 5.3), (15.9, 12.8), (11.9, 15.3), (8.3, 15.3), (4.7, 15.3), (1.1, 15.3)]
-        # Stepped Valais stone plinth skirt with basal moss/AO grime & weathered chamfered drip ledge (kills flat cutout skirt!)
+        # Stepped Valais stone plinth skirt with basal moss/AO grime & weathered chamfered drip ledge — GAPPED cleanly at South Transept Portal (x in [5.12, 7.88]) so ZERO tan strip ever cuts across the oak door!
         st_foot_poly = [(0.92, 5.2), (16.08, 5.2), (16.08, 12.92), (12.02, 15.52), (8.3, 15.52), (4.7, 15.52), (0.92, 15.52)]
-        st_kerb_poly = [(1.02, 5.25), (15.98, 5.25), (15.98, 12.86), (11.96, 15.42), (8.3, 15.42), (4.7, 15.42), (1.02, 15.42)]
-        self.add_prism(st_foot_poly, pb, 0.14, "plinth_stone", 3.6, vcol=_plinth_moss_vcol)
-        self.add_prism(st_kerb_poly, 0.12, pt + 0.08, "limestone_ashlar", 3.2, vcol=_plinth_moss_vcol)
-        self.add_prism(st_kerb_poly, pt + 0.04, pt + 0.15, "limestone_trim", 2.8, vcol=(0.84, 0.84, 0.80, 1.0))
+        st_kerb_back_poly = [(1.02, 5.25), (15.98, 5.25), (15.98, 12.86), (11.96, 15.26), (1.02, 15.26)]
+        self.add_prism(st_foot_poly, pb, 0.10, "plinth_stone", 3.6, vcol=_plinth_moss_vcol)
+        self.add_prism(st_kerb_back_poly, 0.08, pt + 0.08, "limestone_ashlar", 3.2, vcol=_plinth_moss_vcol)
+        self.add_prism(st_kerb_back_poly, pt + 0.04, pt + 0.15, "limestone_trim", 2.8, vcol=(0.84, 0.84, 0.80, 1.0))
+        # Raised front plinth kerb ONLY flanking the doorway (x in [1.02, 5.12] and [7.88, 11.96]) — completely clear across oak door!
+        for kx0, kx1 in [(1.02, 5.12), (7.88, 11.96)]:
+            self.add_box(kx0, kx1, 0.08, pt + 0.08, 15.24, 15.42, "limestone_ashlar", 3.2, vcol=_plinth_moss_vcol)
+            self.add_box(kx0, kx1, pt + 0.04, pt + 0.15, 15.24, 15.44, "limestone_trim", 2.8, vcol=(0.84, 0.84, 0.80, 1.0))
         # Subtle irregular weathered pale Valais limestone kerb-stone breakup blocks along south transept frontage (flanking doorway!)
         rng_pk = np.random.default_rng(407)
-        for seg_x0, seg_x1 in [(1.05, 5.15), (7.85, 11.95)]:
+        for seg_x0, seg_x1 in [(1.05, 5.05), (7.95, 11.95)]:
             kx = seg_x0
             while kx < seg_x1 - 0.15:
                 kw = min(float(rng_pk.uniform(0.74, 1.28)), seg_x1 - kx)
@@ -1897,12 +1941,78 @@ class CathedralBuilder:
                 kv = float(rng_pk.uniform(0.84, 0.96))
                 self.add_box(kx, kx + kw - 0.02, -0.35, kh, 15.26, 15.30 + kd, "limestone_ashlar", 2.8, vcol=(kv * 0.94, kv * 0.96, kv * 0.89, 1.0))
                 kx += kw
-        self.add_weathered_prism(st_poly, pt + 0.08, 15.6, "weathered_plaster", 4.2, damp_h=1.95, cornice_h=1.80)
-        # Bold projecting horizontal moulded limestone cornice at y=15.25..15.95 (DSM-calibrated!)
-        st_corn_lo = [(0.92, 5.2), (16.08, 5.2), (16.08, 12.88), (11.98, 15.48), (0.92, 15.48)]
-        st_corn_hi = [(0.74, 5.1), (16.26, 5.1), (16.26, 12.98), (12.10, 15.68), (0.74, 15.68)]
-        self.add_prism(st_corn_lo, 15.25, 15.62, "limestone_trim", 3.0)
-        self.add_prism(st_corn_hi, 15.62, 15.96, "limestone_trim", 3.0)
+        self.add_weathered_prism(st_poly, pt + 0.08, 15.6, "weathered_plaster", 4.2, damp_h=1.95, cornice_h=2.15)
+        # Bold 4-tier projecting moulded limestone cornice + dark zinc/slate weathering cap at y=14.98..16.00 (matches refs/cathedral_exterior.jpg!)
+        st_corn_t1 = [(0.98, 5.2), (16.02, 5.2), (16.02, 12.86), (11.96, 15.42), (0.98, 15.42)]
+        st_corn_t2 = [(0.86, 5.15), (16.14, 5.15), (16.14, 12.92), (12.04, 15.58), (0.86, 15.58)]
+        st_corn_t3 = [(0.60, 5.05), (16.40, 5.05), (16.40, 13.06), (12.22, 15.86), (0.60, 15.86)]
+        st_corn_cap = [(0.54, 5.02), (16.46, 5.02), (16.46, 13.10), (12.26, 15.92), (0.54, 15.92)]
+        self.add_prism(st_corn_t1, 14.98, 15.18, "limestone_trim", 3.0, vcol=(0.76, 0.75, 0.72, 1.0))
+        self.add_prism(st_corn_t2, 15.18, 15.48, "limestone_trim", 3.0, vcol=(0.64, 0.63, 0.60, 1.0))
+        self.add_prism(st_corn_t3, 15.48, 15.86, "limestone_trim", 3.0, vcol=(0.86, 0.85, 0.81, 1.0))
+        self.add_prism(st_corn_cap, 15.86, 16.00, "slate_roof", 3.0, vcol=(0.68, 0.68, 0.70, 1.0))
+
+        # Authentic Parvis Green Lawn Beds with Weathered Valais Granite Curb/Edging around the Cypress & South Nave (matches Mapillary 1969702140165070, kills melted mound!)
+        def _add_parvis_lawn_bed(x0: float, x1: float, z0: float, z1: float, seed: int):
+            rng_lb = np.random.default_rng(seed)
+            def _ground_y(z_val: float) -> float:
+                # Gentle south parvis grade matching DTM: ~-0.06m at z=13.2 sloping to ~-0.24m at z=22.0
+                return -0.05 - 0.020 * max(0.0, z_val - 13.0)
+            # Subdivided organic mossy parvis lawn surface (0 extra texture bytes, crisp vertex-color meadow breakup!)
+            nx_l = max(3, int((x1 - x0) / 2.6))
+            nz_l = max(3, int((z1 - z0) / 2.6))
+            xs_l = np.linspace(x0 + 0.14, x1 - 0.14, nx_l + 1)
+            zs_l = np.linspace(z0 + 0.14, z1 - 0.14, nz_l + 1)
+            pts_g = []
+            vcs_g = []
+            for iz in range(nz_l + 1):
+                row_p = []
+                row_c = []
+                for ix in range(nx_l + 1):
+                    px_v, pz_v = float(xs_l[ix]), float(zs_l[iz])
+                    # Slight natural crown in center of bed, dipping cleanly to curb inner rim
+                    fx = 1.0 - abs((ix / nx_l) * 2.0 - 1.0)
+                    fz = 1.0 - abs((iz / nz_l) * 2.0 - 1.0)
+                    crown = 0.045 * (fx * fz) ** 0.55
+                    py_v = _ground_y(pz_v) + 0.07 + crown + float(rng_lb.uniform(-0.012, 0.012))
+                    edge_ao = 0.74 + 0.26 * min(1.0, min(fx, fz) * 2.2)
+                    tone = float(rng_lb.uniform(0.84, 1.14)) * edge_ao
+                    row_p.append((px_v, py_v, pz_v))
+                    row_c.append((min(1.0, tone * 0.96), min(1.0, tone * 1.04), min(1.0, tone * 0.88), 1.0))
+                pts_g.append(row_p)
+                vcs_g.append(row_c)
+            for iz in range(nz_l):
+                for ix in range(nx_l):
+                    # Upward-facing quad (+Y normal in glTF Y-up)
+                    p00, p10 = pts_g[iz][ix], pts_g[iz][ix + 1]
+                    p11, p01 = pts_g[iz + 1][ix + 1], pts_g[iz + 1][ix]
+                    c00, c10 = vcs_g[iz][ix], vcs_g[iz][ix + 1]
+                    c11, c01 = vcs_g[iz + 1][ix + 1], vcs_g[iz + 1][ix]
+                    self._add_face((p00, p01, p11, p10), "parvis_lawn", 2.0, vcol=tuple((a + b + c + d) * 0.25 for a, b, c, d in zip(c00, c01, c11, c10)))
+            # Jointed weathered Valais granite kerbstones framing all 4 sides of the bed (buried to y=-1.3m so ZERO float!)
+            kw_b = 0.18
+            # Front (south, z=z1) & Back (north, z=z0) kerb runs along X
+            for kz in (z0, z1):
+                gy = _ground_y(kz)
+                kx = x0
+                while kx < x1 - 0.05:
+                    bl = min(float(rng_lb.uniform(1.65, 2.35)), x1 - kx)
+                    kv = float(rng_lb.uniform(0.76, 0.90))
+                    self.add_box(kx, kx + bl - 0.015, -1.30, gy + 0.14, kz - kw_b * 0.5, kz + kw_b * 0.5, "limestone_ashlar", 2.6, vcol=(kv * 0.94, kv * 0.95, kv * 0.92, 1.0))
+                    kx += bl
+            # Left (west, x=x0) & Right (east, x=x1) kerb runs along Z
+            for kx_e in (x0, x1):
+                kz = z0 + kw_b * 0.5
+                while kz < z1 - kw_b * 0.5 - 0.05:
+                    bl = min(float(rng_lb.uniform(1.65, 2.35)), z1 - kw_b * 0.5 - kz)
+                    gy = _ground_y(kz + 0.5 * bl)
+                    kv = float(rng_lb.uniform(0.76, 0.90))
+                    self.add_box(kx_e - kw_b * 0.5, kx_e + kw_b * 0.5, -1.30, gy + 0.14, kz, kz + bl - 0.015, "limestone_ashlar", 2.6, vcol=(kv * 0.94, kv * 0.95, kv * 0.92, 1.0))
+                    kz += bl
+
+        # East parvis lawn bed framing the cypress at (-0.45, 20.64) + West parvis lawn bed (clean cobbled walkway to South Nave Portal in between!)
+        _add_parvis_lawn_bed(-11.4, 1.15, 13.4, 22.1, seed=511)
+        _add_parvis_lawn_bed(-23.4, -17.8, 13.4, 20.6, seed=512)
         # Authentic pitched hipped dark-slate roof rising cleanly behind the flat cornice to meet the crossing ridge!
         # Matches refs/valere_majorie.jpg (crisp pitched hipped slate roof from above) while staying tucked behind
         # the flat cornice from street level in refs/cathedral_exterior.jpg (DSM-fitted to 15.9..18.9m)!

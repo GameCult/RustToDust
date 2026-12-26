@@ -1,0 +1,88 @@
+{
+  "version": 1,
+  "landmark": "sion_ronquoz_landmarks",
+  "kit": "landmarks/ronquoz_landmarks",
+  "coordinate_space": "sion_gltf_yup_meters",
+  "reference": "swisstopo swissSURFACE3D 0.5m LiDAR DSM + scan_city_anomalies.py (EXTREME_ROOF_SPAN bid=2065; under-height Flugdach bids=1925,2587)",
+  "replaces_cga_bids": [
+    2065,
+    1925,
+    2587
+  ],
+  "replaces_notes": "Suppress RCGA bid=2065 (EXTREME_ROOF_SPAN 17.94m), bid=1925 (8.73m vs 15.58m LiDAR), and bid=2587 (7.31m vs 12.97m LiDAR) across unseen Ronquoz industrial corridor.",
+  "dsm_05m_audit": {
+    "bid_2065": {
+      "cells": 1600,
+      "coverage": 0.9937888198757764,
+      "median_m": 0.04900074005126953,
+      "p90_m": 1.3954002857208252,
+      "mean_m": 0.42118456959724426
+    },
+    "bid_1925": {
+      "cells": 3371,
+      "coverage": 0.6583984375,
+      "median_m": 0.3000001907348633,
+      "p90_m": 0.7500009536743164,
+      "mean_m": 0.40880727767944336
+    },
+    "bid_2587": {
+      "cells": 1681,
+      "coverage": 0.5060204695966285,
+      "median_m": 0.2479991912841797,
+      "p90_m": 3.373000144958496,
+      "mean_m": 1.081579566001892
+    }
+  },
+  "total_bytes": 475420,
+  "total_tris": 4278,
+  "placements": [
+    {
+      "kit": "landmarks/ronquoz_landmarks",
+      "asset": "ronquoz_commercial_block_2065",
+      "glb": "ronquoz_commercial_block_2065.glb",
+      "x": -371.0,
+      "y": 1.81,
+      "z": 689.9,
+      "yOffset": 0.0,
+      "yaw_deg": 0.0,
+      "yawDeg": 0.0,
+      "scale": 1.0,
+      "alignToSlope": false,
+      "cullDistM": 2200.0,
+      "shadow": true,
+      "note": "Ronquoz commercial/industrial precast block (replaces bid=2065, fixes EXTREME_ROOF_SPAN 17.94m)"
+    },
+    {
+      "kit": "landmarks/ronquoz_landmarks",
+      "asset": "ronquoz_freight_hall_1925",
+      "glb": "ronquoz_freight_hall_1925.glb",
+      "x": -467.38,
+      "y": 6.29,
+      "z": 538.76,
+      "yOffset": 0.0,
+      "yaw_deg": 0.0,
+      "yawDeg": 0.0,
+      "scale": 1.0,
+      "alignToSlope": false,
+      "cullDistM": 2200.0,
+      "shadow": true,
+      "note": "Ronquoz West SBB railside freight hall (replaces bid=1925, fixes 6.85m LiDAR under-height)"
+    },
+    {
+      "kit": "landmarks/ronquoz_landmarks",
+      "asset": "ronquoz_logistics_hall_2587",
+      "glb": "ronquoz_logistics_hall_2587.glb",
+      "x": -154.94,
+      "y": 4.25,
+      "z": 674.6,
+      "yOffset": 0.0,
+      "yaw_deg": 0.0,
+      "yawDeg": 0.0,
+      "scale": 1.0,
+      "alignToSlope": false,
+      "cullDistM": 2200.0,
+      "shadow": true,
+      "note": "Ronquoz central logistics warehouse (replaces bid=2587, fixes 5.66m LiDAR under-height)"
+    }
+  ]
+}

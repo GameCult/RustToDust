@@ -1889,7 +1889,7 @@ namespace RustToDust.Tests
             var batchA = SionTileMeshStaging.BuildCityKitBatch(catalog);
             var batchB = SionTileMeshStaging.BuildCityKitBatch(catalog);
 
-            Assert.Equal(304_877, batchA.Bays.Length);
+            Assert.Equal(304_754, batchA.Bays.Length);
             Assert.Equal(batchA.Bays.Length, batchB.Bays.Length);
             Assert.Equal(batchA.NonEmptyTileCount, batchB.NonEmptyTileCount);
             Assert.True(batchA.NonEmptyTileCount > 200);

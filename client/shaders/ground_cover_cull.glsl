@@ -209,7 +209,11 @@ bool isInTourbillonPathCorridor(vec2 worldXz) {
     float lat = dot(rel, right);
     float latCurve = (s > 12.0) ? (-0.018 * pow(s - 12.0, 1.35)) : 0.0;
     float dLat = lat - latCurve;
-    return (dLat >= -1.35 && dLat <= 1.80);
+    if (dLat >= -1.35 && dLat <= 1.80) {
+        return true;
+    }
+    // Exclude hero_cliff_mask inward-tucked right cliff overhang (x~216..224, z~-511..-506) so shrubs/tufts never float in empty air past the handrail
+    return (s >= 12.0 && s <= 45.0 && dLat > 1.80 && dLat <= 6.50);
 }
 
 void main() {
@@ -450,17 +454,17 @@ void main() {
                 return;
             }
 
-            // Multi-scale cushion clumping: pack dense tufts into lush cushions on grassy banks & rock-toe crevices
+            // Multi-scale cushion clumping: pack dense tufts into organic cushions on grassy banks & rock-toe crevices (zero scattered loners on bare scree)
             float cushionNoise = valueNoise(worldXz * 0.65 + vec2(groundY * 0.38, -3.1));
             float rockyClump = ecoPatch * 0.52 + cushionNoise * 0.48;
             float nearBoost = isRockySteppe
-                ? mix(1.90, 1.00, smoothstep(22.0, 56.0, camDist))
+                ? mix(2.25, 1.00, smoothstep(22.0, 56.0, camDist))
                 : mix(1.00, 0.62, smoothstep(20.0, 56.0, camDist));
             float driftWeight = isRockySteppe
-                ? smoothstep(0.12, 0.46, rockyClump)
+                ? smoothstep(0.30, 0.62, rockyClump)
                 : smoothstep(0.22, 0.70, ecoPatch);
             float patchFactor = isRockySteppe
-                ? mix(0.68, 1.00, driftWeight)
+                ? mix(0.14, 1.00, driftWeight)
                 : mix(0.22, 1.00, driftWeight);
             float slopeKeep = mix(0.68, 1.0, smoothstep(0.66, 0.80, slopeNy));
             float distKeep = mix(1.0, 0.18, smoothstep(38.0, maxR, camDist));

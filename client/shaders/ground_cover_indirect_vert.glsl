@@ -89,9 +89,9 @@ void main() {
         vec2 bOut = vec2(cos(bAz), sin(bAz));
         vec2 bRight = vec2(bOut.y, -bOut.x); // cross(Up, outDir) in RHS
 
-        // Fine natural alpine fescue tuft blades (slender & crisp, never wide corn/reed ribbons)
+        // Fine natural alpine fescue tuft blades: crisp slender clustered cushions on rocky slopes (never isolated dark reeds or wide ribbons)
         bool isRockyBladePre = (biomeKind >= 0.10 && biomeKind < 0.19);
-        float nearSlim = mix(isRockyBladePre ? 0.36 : 0.44, 0.96, smoothstep(2.5, 16.0, camDist));
+        float nearSlim = mix(isRockyBladePre ? 0.46 : 0.52, 0.96, smoothstep(2.5, 16.0, camDist));
         float tipSlim = mix(1.0, 0.24, tip);
         float segW = (tip < 0.15) ? 1.00 : ((tip < 0.52) ? 0.78 : ((tip < 0.85) ? 0.44 : 0.0));
         float sideSign = (in_uv.x - 0.5) * 2.0; // -1 left, +1 right, 0 apex
@@ -131,12 +131,12 @@ void main() {
                 localP.y *= mix(0.68, 0.94, bladeJitter);
             }
         } else {
-            // Fine alpine fescue/brome: compact low-hugging tufted rosettes (15..26cm height, tight fine turf clusters)
-            localP.y *= isRockyBlade ? mix(0.36, 0.62, bladeJitter) : mix(0.74, 1.14, bladeJitter);
-            float extraDroop = tip * tip * (isRockyBlade ? (0.07 + 0.09 * bladeJitter) : (0.06 + 0.10 * bladeJitter)) * scale;
-            localP.y = max(0.0, localP.y - extraDroop * 0.45);
-            localP.xz *= isRockyBlade ? 1.06 : 1.14;
-            localP.xz += bOut * (extraDroop * (isRockyBlade ? 0.96 : 0.84)) + bRight * (curlSign * sin(tip * 2.4) * 0.015 * scale);
+            // Fine alpine fescue/brome: compact low-hugging tufted cushions (splayed outward softly to hug slopes)
+            localP.y *= isRockyBlade ? mix(0.28, 0.48, bladeJitter) : mix(0.74, 1.14, bladeJitter);
+            float extraDroop = tip * tip * (isRockyBlade ? (0.12 + 0.12 * bladeJitter) : (0.06 + 0.10 * bladeJitter)) * scale;
+            localP.y = max(0.0, localP.y - extraDroop * 0.55);
+            localP.xz *= isRockyBlade ? 1.22 : 1.14;
+            localP.xz += bOut * (extraDroop * (isRockyBlade ? 1.12 : 0.84)) + bRight * (curlSign * sin(tip * 2.4) * 0.018 * scale);
         }
 
         // Subtle width-preservation beyond 22m so opaque blades stay dense and anti-aliased at mid-range

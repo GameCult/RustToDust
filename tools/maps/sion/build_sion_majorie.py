@@ -339,15 +339,15 @@ def _generate_textures(tex_dir: Path) -> dict[str, dict[str, Path]]:
     r_s = 0.46 + 0.16 * ns + 0.14 * (1.0 - s_var[ri_s, ci_s]) + 0.16 * edge_sh
     save_set("valais_slate_roof", base_s, h_s, r_s, norm_str=3.8, q=84)
 
-    # 5. Deep dark recessed medieval paned window glass
+    # 5. Deep dark reflective recessed medieval paned window glass
     SG = 256
     gy_g = np.arange(SG)[:, None] / float(SG)
     gx_g = np.arange(SG)[None, :] / float(SG)
     ng = _fbm(SG, SG, 6, 3, 201)
-    edge_x = np.clip(np.minimum(gx_g, 1.0 - gx_g) / 0.14, 0.35, 1.0)
-    edge_top = np.clip(gy_g / 0.22, 0.30, 1.0)
+    edge_x = np.clip(np.minimum(gx_g, 1.0 - gx_g) / 0.18, 0.24, 1.0)
+    edge_top = np.clip(gy_g / 0.28, 0.20, 1.0)
     recess_ao = edge_x * edge_top
-    sky_g = np.clip(1.0 - gy_g * 0.90, 0.10, 0.85)
+    sky_g = np.clip(1.0 - gy_g * 0.92, 0.08, 0.80)
     munt_x = np.clip(1.0 - np.minimum(np.abs(gx_g - 0.5), np.minimum(gx_g, 1.0 - gx_g)) / 0.036, 0.0, 1.0)
     munt_y = np.maximum(
         np.clip(1.0 - np.abs(gy_g - 0.34) / 0.028, 0.0, 1.0),
@@ -355,35 +355,36 @@ def _generate_textures(tex_dir: Path) -> dict[str, dict[str, Path]]:
     )
     munt = np.maximum(munt_x, munt_y)
     glass_rgb = np.stack([
-        (0.018 + 0.032 * sky_g + 0.012 * ng) * recess_ao,
-        (0.022 + 0.038 * sky_g + 0.014 * ng) * recess_ao,
-        (0.030 + 0.050 * sky_g + 0.018 * ng) * recess_ao,
+        (0.012 + 0.024 * sky_g + 0.009 * ng) * recess_ao,
+        (0.015 + 0.029 * sky_g + 0.010 * ng) * recess_ao,
+        (0.022 + 0.040 * sky_g + 0.014 * ng) * recess_ao,
     ], axis=-1)
-    munt_rgb = np.array([0.10, 0.095, 0.088], dtype=np.float32)
+    munt_rgb = np.array([0.085, 0.080, 0.074], dtype=np.float32)
     base_g = glass_rgb * (1.0 - munt[..., None]) + munt_rgb * munt[..., None]
-    h_g = 0.35 + 0.55 * munt
-    r_g = 0.24 + 0.08 * ng + 0.64 * munt
-    save_set("medieval_window_glass", base_g, h_g, r_g, norm_str=2.0, q=86)
+    h_g = 0.32 + 0.58 * munt
+    r_g = (0.16 + 0.07 * ng) * (1.0 - munt) + 0.86 * munt
+    save_set("medieval_window_glass", base_g, h_g, r_g, norm_str=2.2, q=86)
 
-    # 6. Natural weathered alpine courtyard lawn (matches majorie_burgenwelt.jpg & valere_majorie.jpg)
+    # 6. Weathered Valais alpine courtyard meadow & gravel-edge turf (muted autumn-olive breakup, NO flat green cloth drape!)
     ST = 256
     nt1 = _fbm(ST, ST, 5, 4, 231)
-    nt2 = _fbm(ST, ST, 24, 3, 232)
-    dry_earth = np.clip((_fbm(ST, ST, 4, 3, 233) - 0.54) * 1.6, 0.0, 0.36)
-    grass_r = 0.145 + 0.048 * (nt1 - 0.5) + 0.030 * (nt2 - 0.5)
-    grass_g = 0.215 + 0.055 * (nt1 - 0.5) + 0.035 * (nt2 - 0.5)
-    grass_b = 0.082 + 0.024 * (nt1 - 0.5) + 0.018 * (nt2 - 0.5)
-    earth_r = 0.185 + 0.04 * (nt2 - 0.5)
-    earth_g = 0.165 + 0.03 * (nt2 - 0.5)
-    earth_b = 0.105 + 0.02 * (nt2 - 0.5)
+    nt2 = _fbm(ST, ST, 22, 4, 232)
+    dry_earth = np.clip((_fbm(ST, ST, 4, 3, 233) - 0.46) * 1.85, 0.0, 0.52)
+    pebble = np.clip((_fbm(ST, ST, 18, 3, 234) - 0.56) * 2.2, 0.0, 0.35)
+    grass_r = 0.132 + 0.046 * (nt1 - 0.5) + 0.032 * (nt2 - 0.5)
+    grass_g = 0.178 + 0.048 * (nt1 - 0.5) + 0.034 * (nt2 - 0.5)
+    grass_b = 0.078 + 0.022 * (nt1 - 0.5) + 0.018 * (nt2 - 0.5)
+    earth_r = 0.192 + 0.042 * (nt2 - 0.5)
+    earth_g = 0.172 + 0.036 * (nt2 - 0.5)
+    earth_b = 0.118 + 0.024 * (nt2 - 0.5)
     base_turf = np.stack([
-        grass_r * (1.0 - dry_earth) + earth_r * dry_earth,
-        grass_g * (1.0 - dry_earth) + earth_g * dry_earth,
-        grass_b * (1.0 - dry_earth) + earth_b * dry_earth,
+        (grass_r * (1.0 - dry_earth) + earth_r * dry_earth) * (1.0 - 0.14 * pebble) + 0.22 * pebble * 0.25,
+        (grass_g * (1.0 - dry_earth) + earth_g * dry_earth) * (1.0 - 0.14 * pebble) + 0.21 * pebble * 0.25,
+        (grass_b * (1.0 - dry_earth) + earth_b * dry_earth) * (1.0 - 0.14 * pebble) + 0.19 * pebble * 0.25,
     ], axis=-1)
-    h_turf = 0.45 + 0.35 * nt2 + 0.20 * nt1
-    r_turf = 0.90 + 0.08 * nt2
-    save_set("courtyard_turf", base_turf, h_turf, r_turf, norm_str=2.4, q=82)
+    h_turf = 0.42 + 0.36 * nt2 + 0.22 * nt1
+    r_turf = 0.91 + 0.07 * nt2
+    save_set("courtyard_turf", base_turf, h_turf, r_turf, norm_str=2.8, q=82)
 
     # 7. Aged oak timber for medieval doors
     SO = 256
@@ -966,30 +967,47 @@ class MajorieBuilder:
         wx = cx + u_pos * u_dir[0] + v_pos * v_dir[0]
         wz = cz + u_pos * u_dir[1] + v_pos * v_dir[1]
         hw = 0.5 * w
-        jamb = 0.12
+        jamb = 0.14
+        rev_d = max(reveal, 0.34)
 
+        # Bold projecting chamfered stone sill with deep drip shadow underneath
         self.add_oriented_box(
-            wx, wz, y_sill - 0.12, y_sill + 0.02,
-            w_dir, n_dir, -hw - jamb - 0.04, hw + jamb + 0.04, -0.04, reveal + 0.08,
-            "trim", uv_scale=2.2, vcol_bot=(0.68, 0.67, 0.65, 1.0), vcol_top=(0.80, 0.79, 0.77, 1.0),
+            wx, wz, y_sill - 0.16, y_sill + 0.03,
+            w_dir, n_dir, -hw - jamb - 0.08, hw + jamb + 0.08, -0.04, rev_d + 0.14,
+            "trim", uv_scale=2.2, vcol_bot=(0.54, 0.53, 0.51, 1.0), vcol_top=(0.82, 0.81, 0.78, 1.0),
         )
+        # Outer dressed-stone jamb surrounds + deeply shadowed inner carved stone reveals
         for sgn in (-1.0, 1.0):
             ja = sgn * hw if sgn > 0 else sgn * (hw + jamb)
             jb = sgn * (hw + jamb) if sgn > 0 else sgn * hw
             self.add_oriented_box(
-                wx, wz, y_sill, y_sill + h,
-                w_dir, n_dir, ja, jb, -0.02, reveal * 0.82,
-                "trim", uv_scale=2.4, vcol_bot=(0.70, 0.69, 0.67, 1.0), vcol_top=(0.80, 0.79, 0.77, 1.0),
+                wx, wz, y_sill + 0.02, y_sill + h,
+                w_dir, n_dir, ja, jb, -0.02, rev_d * 0.92,
+                "trim", uv_scale=2.4, vcol_bot=(0.66, 0.65, 0.63, 1.0), vcol_top=(0.80, 0.79, 0.77, 1.0),
             )
+            # Dark inner carved reveal cheek stepping back into the window opening
+            ia = sgn * (hw - 0.06) if sgn > 0 else sgn * (hw + 0.01)
+            ib = sgn * (hw + 0.01) if sgn > 0 else sgn * (hw - 0.06)
+            self.add_oriented_box(
+                wx, wz, y_sill + 0.02, y_sill + h - 0.02,
+                w_dir, n_dir, ia, ib, 0.02, rev_d * 0.72,
+                "rubble_dark", uv_scale=2.2, vcol_bot=(0.34, 0.33, 0.32, 1.0), vcol_top=(0.44, 0.43, 0.42, 1.0),
+            )
+        # Deeply shadowed inner lintel soffit + proud dressed stone header lintel
         self.add_oriented_box(
-            wx, wz, y_sill + h, y_sill + h + 0.18,
-            w_dir, n_dir, -hw - jamb - 0.02, hw + jamb + 0.02, -0.02, reveal * 0.88,
-            "trim", uv_scale=2.2, vcol_bot=(0.66, 0.65, 0.63, 1.0), vcol_top=(0.78, 0.77, 0.75, 1.0),
+            wx, wz, y_sill + h - 0.08, y_sill + h + 0.01,
+            w_dir, n_dir, -hw + 0.01, hw - 0.01, 0.02, rev_d * 0.78,
+            "rubble_dark", uv_scale=2.0, vcol_bot=(0.24, 0.23, 0.23, 1.0), vcol_top=(0.36, 0.35, 0.34, 1.0),
+        )
+        self.add_oriented_box(
+            wx, wz, y_sill + h, y_sill + h + 0.20,
+            w_dir, n_dir, -hw - jamb - 0.05, hw + jamb + 0.05, -0.02, rev_d + 0.05,
+            "trim", uv_scale=2.2, vcol_bot=(0.56, 0.55, 0.53, 1.0), vcol_top=(0.78, 0.77, 0.75, 1.0),
         )
         if arched:
             self.add_oriented_box(
                 wx, wz, y_sill + h + 0.20, y_sill + h + 0.38,
-                w_dir, n_dir, -hw * 0.75, hw * 0.75, -0.02, reveal + 0.04,
+                w_dir, n_dir, -hw * 0.75, hw * 0.75, -0.02, rev_d + 0.06,
                 "trim", uv_scale=2.2,
             )
 
@@ -1003,15 +1021,15 @@ class MajorieBuilder:
             return (wx + su * w_dir[0] + sn * n_dir[0], sy, wz + su * w_dir[1] + sn * n_dir[1])
 
         g_pts = [
-            _wpt(-hw + 0.02, y_sill + 0.02, 0.065),
-            _wpt(hw - 0.02, y_sill + 0.02, 0.065),
-            _wpt(hw - 0.02, y_sill + h - 0.02, 0.065),
-            _wpt(-hw + 0.02, y_sill + h - 0.02, 0.065),
+            _wpt(-hw + 0.05, y_sill + 0.03, 0.065),
+            _wpt(hw - 0.05, y_sill + 0.03, 0.065),
+            _wpt(hw - 0.05, y_sill + h - 0.06, 0.065),
+            _wpt(-hw + 0.05, y_sill + h - 0.06, 0.065),
         ]
         g_uvs = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]
         g_vcs = [
-            (0.88, 0.88, 0.90, 1.0), (0.88, 0.88, 0.90, 1.0),
-            (0.58, 0.58, 0.62, 1.0), (0.58, 0.58, 0.62, 1.0),
+            (0.84, 0.84, 0.86, 1.0), (0.84, 0.84, 0.86, 1.0),
+            (0.46, 0.46, 0.50, 1.0), (0.46, 0.46, 0.50, 1.0),
         ]
         vb_g = [g2b(p) for p in g_pts]
         if (vb_g[1] - vb_g[0]).cross(vb_g[2] - vb_g[0]).dot(g2b((n_dir[0], 0.0, n_dir[1]))) < 0.0:
@@ -1023,15 +1041,15 @@ class MajorieBuilder:
         if mullion:
             self.add_oriented_box(
                 wx, wz, y_sill + 0.02, y_sill + h - 0.02,
-                w_dir, n_dir, -0.06, 0.06, 0.06, reveal * 0.65,
-                "trim", uv_scale=2.0, vcol_bot=(0.68, 0.67, 0.65, 1.0), vcol_top=(0.80, 0.79, 0.76, 1.0),
+                w_dir, n_dir, -0.065, 0.065, 0.06, rev_d * 0.68,
+                "trim", uv_scale=2.0, vcol_bot=(0.64, 0.63, 0.61, 1.0), vcol_top=(0.80, 0.79, 0.76, 1.0),
             )
         if transom:
             yt = y_sill + h * 0.60
             self.add_oriented_box(
                 wx, wz, yt - 0.055, yt + 0.055,
-                w_dir, n_dir, -hw, hw, 0.06, reveal * 0.65,
-                "trim", uv_scale=2.0, vcol_bot=(0.68, 0.67, 0.65, 1.0), vcol_top=(0.80, 0.79, 0.76, 1.0),
+                w_dir, n_dir, -hw, hw, 0.06, rev_d * 0.68,
+                "trim", uv_scale=2.0, vcol_bot=(0.64, 0.63, 0.61, 1.0), vcol_top=(0.80, 0.79, 0.76, 1.0),
             )
 
     def add_arched_portal(
@@ -1125,15 +1143,59 @@ class MajorieBuilder:
                 vcols=[(0.66, 0.65, 0.63, 1.0), (0.66, 0.65, 0.63, 1.0), (0.94, 0.93, 0.91, 1.0), (0.94, 0.93, 0.91, 1.0)],
                 smooth=True,
             )
-        # Top cap
-        c_top = (cx, y1, cz)
+        # Replace flat olive-green turf cap with authentic weathered rubble-stone parapet rim + recessed Valais slate/stone deck!
+        r_in = max(0.5, r_top - 0.44)
+        y_deck = y1 - 0.10
+        y_par = y1 + 0.54
+        y_cop = y1 + 0.64
+        r_cop_out = r_top + 0.06
+        r_cop_in = r_in - 0.04
+
+        ring_par_out_b = [(cx + r_top * math.cos(2.0 * math.pi * i / segs), y_deck, cz + r_top * math.sin(2.0 * math.pi * i / segs)) for i in range(segs)]
+        ring_par_out_t = [(cx + r_top * math.cos(2.0 * math.pi * i / segs), y_par, cz + r_top * math.sin(2.0 * math.pi * i / segs)) for i in range(segs)]
+        ring_par_in_b = [(cx + r_in * math.cos(2.0 * math.pi * i / segs), y_deck, cz + r_in * math.sin(2.0 * math.pi * i / segs)) for i in range(segs)]
+        ring_par_in_t = [(cx + r_in * math.cos(2.0 * math.pi * i / segs), y_par, cz + r_in * math.sin(2.0 * math.pi * i / segs)) for i in range(segs)]
+        ring_cop_out_b = [(cx + r_cop_out * math.cos(2.0 * math.pi * i / segs), y_par, cz + r_cop_out * math.sin(2.0 * math.pi * i / segs)) for i in range(segs)]
+        ring_cop_out_t = [(cx + r_cop_out * math.cos(2.0 * math.pi * i / segs), y_cop, cz + r_cop_out * math.sin(2.0 * math.pi * i / segs)) for i in range(segs)]
+        ring_cop_in_b = [(cx + r_cop_in * math.cos(2.0 * math.pi * i / segs), y_par, cz + r_cop_in * math.sin(2.0 * math.pi * i / segs)) for i in range(segs)]
+        ring_cop_in_t = [(cx + r_cop_in * math.cos(2.0 * math.pi * i / segs), y_cop, cz + r_cop_in * math.sin(2.0 * math.pi * i / segs)) for i in range(segs)]
+
+        ctr_par = Vector((cx, 0.5 * (y_deck + y_par), cz))
         for i in range(segs):
             j = (i + 1) % segs
-            tri = [c_top, rings_t[i], rings_t[j]]
+            # Outer weathered rubble parapet wall
+            self._emit_oriented(
+                [ring_par_out_b[i], ring_par_out_b[j], ring_par_out_t[j], ring_par_out_t[i]], ctr_par, mat_key, uv_scale=3.8,
+                vcols=[(0.82, 0.81, 0.79, 1.0), (0.82, 0.81, 0.79, 1.0), (0.94, 0.93, 0.91, 1.0), (0.94, 0.93, 0.91, 1.0)],
+                smooth=True,
+            )
+            # Inner shadowed rubble parapet wall (faces inward toward ctr_par)
+            q_in = [ring_par_in_b[j], ring_par_in_b[i], ring_par_in_t[i], ring_par_in_t[j]]
+            vb_in = [g2b(p) for p in q_in]
+            n_in = (vb_in[1] - vb_in[0]).cross(vb_in[2] - vb_in[0])
+            if n_in.dot(g2b(ctr_par) - vb_in[0]) < 0.0:
+                q_in = list(reversed(q_in))
+            self._add_face(q_in, "rubble_dark", uv_scale=3.6, vcol=(0.64, 0.63, 0.61, 1.0), smooth=True)
+            # Weathered dark-slate/limestone coping cap ring on top of parapet
+            self._emit_oriented(
+                [ring_cop_out_b[i], ring_cop_out_b[j], ring_cop_out_t[j], ring_cop_out_t[i]], ctr_par, "slate", uv_scale=2.8,
+                vcol=(0.76, 0.75, 0.74, 1.0), smooth=False,
+            )
+            top_cop = [ring_cop_in_t[i], ring_cop_out_t[i], ring_cop_out_t[j], ring_cop_in_t[j]]
+            vb_tc = [g2b(p) for p in top_cop]
+            if (vb_tc[1] - vb_tc[0]).cross(vb_tc[2] - vb_tc[0]).z < 0.0:
+                top_cop = list(reversed(top_cop))
+            self._add_face(top_cop, "slate", uv_scale=3.0, vcol=(0.82, 0.81, 0.80, 1.0))
+
+        # Recessed weathered Valais slate/stone interior bastion deck
+        c_deck = (cx, y_deck, cz)
+        for i in range(segs):
+            j = (i + 1) % segs
+            tri = [c_deck, ring_par_in_b[i], ring_par_in_b[j]]
             vb = [g2b(p) for p in tri]
             if (vb[1] - vb[0]).cross(vb[2] - vb[0]).z < 0.0:
-                tri = [c_top, rings_t[j], rings_t[i]]
-            self._add_face(tri, "turf", uv_scale=4.0, vcol=(0.86, 0.86, 0.84, 1.0))
+                tri = [c_deck, ring_par_in_b[j], ring_par_in_b[i]]
+            self._add_face(tri, "slate", uv_scale=3.4, vcols=[(0.74, 0.73, 0.71, 1.0), (0.56, 0.55, 0.54, 1.0), (0.56, 0.55, 0.54, 1.0)])
 
     def add_chimney(self, cx: float, cz: float, y0: float, y1: float, w: float = 0.95, d: float = 0.72):
         self.add_oriented_box(cx, cz, y0, y1, (1.0, 0.0), (0.0, 1.0), -0.5 * w, 0.5 * w, -0.5 * d, 0.5 * d, "rubble_keep", 3.0)
@@ -1328,6 +1390,10 @@ class MajorieBuilder:
                 ckx, ckz, u_k, v_k, -4.6, 6.2, wy, ww, wh,
                 out_axis="+v", mullion=mul, transom=trn, reveal=0.40,
             )
+        # Keep NE (+u) upper flank windows above the East Connecting Wing roof (carved reveals visible in Valere oblique views!)
+        for wv in (-1.2, 2.8):
+            self.add_recessed_window(ckx, ckz, u_k, v_k, 6.8, wv, 17.4, 1.15, 1.75, out_axis="+u", mullion=True, reveal=0.38)
+            self.add_recessed_window(ckx, ckz, u_k, v_k, 6.8, wv, 20.6, 0.95, 1.45, out_axis="+u", reveal=0.34)
         # Keep SW (-u) narrow end windows (visible from left/courtyard)
         for wv in (-1.2, 3.2):
             for wy in (7.5, 12.0, 16.5, 20.2):
@@ -1376,11 +1442,13 @@ class MajorieBuilder:
             u_dir=u_k, v_dir=v_k, u0=16.0, u1=19.0, v0=-2.6, v1=5.6,
             mat_wall="rubble_turret", mat_roof="slate", overhang=0.22,
         )
-        # East wing windows on NE (+u) & NW (-v) flanks
-        for wv in (-2.5, 1.5):
-            self.add_recessed_window(ckx, ckz, u_k, v_k, 19.0, wv, 5.5, 1.15, 1.65, out_axis="+u", mullion=True, reveal=0.34)
-        for wu in (9.5, 13.5):
-            self.add_recessed_window(ckx, ckz, u_k, v_k, wu, -5.2, 8.5, 1.20, 1.75, out_axis="-v", mullion=True, reveal=0.34)
+        # East wing windows on NE (+u), SE (+v) & NW (-v) flanks (carved recessed medieval reveals & sills!)
+        for wv in (-1.8, 2.0):
+            self.add_recessed_window(ckx, ckz, u_k, v_k, 19.0, wv, 5.4, 1.15, 1.70, out_axis="+u", mullion=True, reveal=0.38)
+            self.add_recessed_window(ckx, ckz, u_k, v_k, 16.4, wv, 11.4, 1.10, 1.55, out_axis="+u", mullion=True, reveal=0.36)
+        for wu in (9.6, 13.4):
+            self.add_recessed_window(ckx, ckz, u_k, v_k, wu, 5.8, 9.6, 1.15, 1.65, out_axis="+v", mullion=True, reveal=0.38)
+            self.add_recessed_window(ckx, ckz, u_k, v_k, wu, -5.2, 8.5, 1.20, 1.75, out_axis="-v", mullion=True, reveal=0.36)
 
         # =====================================================================
         # 3. FRONT GATEHOUSE & VAULTED LOGGIA (bid=2737)
@@ -1585,15 +1653,15 @@ class MajorieBuilder:
         self.add_terrace_wall((-128.8, -255.6), (-119.5, -260.0), y_bot_w=43.0, y_top_w=61.55, thickness=0.82, crenellated=True, batter=0.45)
         self.add_terrace_wall((-119.5, -260.0), (-112.5, -267.2), y_bot_w=43.0, y_top_w=61.55, thickness=0.82, crenellated=True, batter=0.45)
 
-        # 5b. Right/East Grassy Garden Terrace (world Y=61.4m) + Plain Weathered Wall + Round Corner Bastion
+        # 5b. Right/East Grassy Garden Terrace (world Y=60.9m, tucked cleanly inside curtain wall & bastion — kills sharp cliff lawn drape!)
         east_terrace_poly = [
             (-109.5, -269.5),
-            (-101.5, -273.5),
-            (-98.5, -277.0),
-            (-96.0, -285.5),
+            (-102.6, -273.2),
+            (-99.6, -276.4),
+            (-96.4, -285.0),
             (-106.5, -283.5),
         ]
-        self.add_polygon_slab(east_terrace_poly, y_bot_w=43.0, y_top_w=61.4, mat_top="turf", mat_side="rubble_dark")
+        self.add_polygon_slab(east_terrace_poly, y_bot_w=43.0, y_top_w=60.9, mat_top="turf", mat_side="rubble_dark")
 
         # Plain weathered rubble terrace wall from Gatehouse -> Round Bastion (NO crenellations, with 3 small wall slits)
         self.add_terrace_wall((-110.2, -268.8), (-102.6, -273.0), y_bot_w=42.0, y_top_w=62.1, thickness=0.85, crenellated=False, batter=0.45, loopholes=3)
@@ -1601,7 +1669,7 @@ class MajorieBuilder:
         # Small round corner bastion turret at (-101.0, -274.2), top Y=62.2m (local +2.2)
         bx, _, bz = w2l(-101.0, 60.0, -274.2)
         self.add_cylinder_bastion(bx, bz, y0=-18.0, y1=2.15, r_bot=3.1, r_top=2.7, segs=16, mat_key="rubble_rampart", uv_scale=4.4)
-        self.add_recessed_window(bx, bz, (0.0, 1.0), (1.0, 0.0), 0.0, 2.72, -3.2, 0.72, 1.45, out_axis="+v", reveal=0.28)
+        self.add_recessed_window(bx, bz, (0.0, 1.0), (1.0, 0.0), 0.0, 2.54, -3.2, 0.58, 1.38, out_axis="+v", reveal=0.22)
 
         # Plain weathered rubble wall continuing NE from Bastion along east garden edge
         self.add_terrace_wall((-99.6, -276.2), (-95.8, -285.5), y_bot_w=42.0, y_top_w=62.2, thickness=0.85, crenellated=False, batter=0.45, loopholes=4)

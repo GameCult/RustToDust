@@ -62,7 +62,7 @@ float evalScreenSpaceGrassShadow(vec3 worldPos, vec3 sunDir, float camDist, floa
 
     float rayLen = clamp(8.0 + camDist * 0.14, 8.0, 20.0);
     float ign = interleavedGradientNoise(gl_FragCoord.xy);
-    vec3 rayOrigin = worldPos + vec3(0.0, 0.08, 0.0);
+    vec3 rayOrigin = worldPos + vec3(0.0, 0.16, 0.0);
 
     float occ = 0.0;
     const int STEPS = 12;
@@ -72,7 +72,7 @@ float evalScreenSpaceGrassShadow(vec3 worldPos, vec3 sunDir, float camDist, floa
     // so mid-range building/wall/tree shadows blend smoothly with ZERO dot-dithered IGN stipple in single-frame captures.
     for (int i = 0; i < STEPS; ++i) {
         float s = (float(i) + 0.45 + ign * 0.10) * INV_STEPS;
-        float stepDist = 0.55 + rayLen * (0.22 * s + 0.78 * s * s);
+        float stepDist = 0.65 + rayLen * (0.22 * s + 0.78 * s * s);
         vec3 sampleWorld = rayOrigin + sunDir * stepDist;
         vec4 clip = u_frame.viewProj * vec4(sampleWorld, 1.0);
         if (clip.w <= zNear) {
@@ -94,7 +94,7 @@ float evalScreenSpaceGrassShadow(vec3 worldPos, vec3 sunDir, float camDist, floa
         float sampleLinearZ = linearizeReverseZ(sDepth, zNear, zFar);
         float rayLinearZ = clip.w;
         float delta = rayLinearZ - sampleLinearZ;
-        float bias = max(0.09, rayLinearZ * 0.005 + stepDist * 0.015);
+        float bias = max(0.14, rayLinearZ * 0.008 + stepDist * 0.024);
         float maxThick = clamp(0.65 + stepDist * 0.45 + rayLinearZ * 0.025, 0.65, 6.5);
         if (delta > bias && delta < maxThick) {
             float hitNear = smoothstep(bias, bias * 4.0, delta);
@@ -226,10 +226,10 @@ void main() {
         tipAlbedo = mix(vec3(0.104, 0.144, 0.054), vec3(0.162, 0.158, 0.070), bladeHash);
         strawAlbedo = vec3(0.172, 0.154, 0.076);
     } else if (biomeKind < 0.19) {
-        // Valais Rocky Steppe Alpine Fescue: sunlit golden-olive tufts & warm straw tips hugging limestone scree (matched to refs/tourbillon_path.jpg)
-        baseAlbedo = vec3(0.092, 0.136, 0.046);
-        tipAlbedo = mix(vec3(0.175, 0.206, 0.072), vec3(0.235, 0.202, 0.086), bladeHash);
-        strawAlbedo = vec3(0.232, 0.196, 0.092);
+        // Valais Rocky Steppe Alpine Fescue: sunlit olive-green tufts & warm golden straw tips hugging limestone scree (matched to refs/tourbillon_path.jpg)
+        baseAlbedo = vec3(0.128, 0.172, 0.062);
+        tipAlbedo = mix(vec3(0.198, 0.224, 0.088), vec3(0.236, 0.212, 0.102), bladeHash);
+        strawAlbedo = vec3(0.238, 0.205, 0.102);
     } else if (biomeKind < 0.32) {
         // Shaggy Weeds & Dry Seed Stalks (12-16%): dusty grey-green mugwort/thistle/dock -> dry tan seed plumes
         bool isTallStalk = (bladePhase < 0.10 || (bladePhase > 0.30 && bladePhase < 0.50) || bladePhase > 0.70);
@@ -339,8 +339,8 @@ void main() {
         clampedSurf.g = max(0.015, clampedSurf.g - surfGExcess * 0.32);
         clampedSurf.r += surfGExcess * 0.18;
         if (isTurf) {
-            float rootBlend = mix(0.65, 0.15, smoothstep(0.0, 0.58, tip));
-            albedo = mix(albedo, clampedSurf * 0.96, rootBlend);
+            float rootBlend = mix(0.56, 0.12, smoothstep(0.0, 0.58, tip));
+            albedo = mix(albedo, clampedSurf * 0.99, rootBlend);
         } else {
             float rootBlend = isRock
                 ? ((1.0 - tip) * 0.52)
@@ -401,8 +401,8 @@ void main() {
     vec3 sunColor = u_frame.sunColorHorizon.rgb;
     float horizonElev = u_frame.sunColorHorizon.w;
 
-    // Natural root AO (0.70 -> 1.0 on steppe grass/weeds) grounds compact tufts smoothly into turf without dark ribbons.
-    float aoFloor = isRock ? 0.68 : (isShrub ? 0.60 : 0.70);
+    // Natural root AO (0.80 -> 1.0 on steppe grass/weeds) grounds compact tufts smoothly into turf without black toothpick spikes.
+    float aoFloor = isRock ? 0.68 : (isShrub ? 0.64 : 0.80);
     float aoRamp = isShrub ? smoothstep(0.0, 0.72, tip) : smoothstep(0.0, 0.72, tip);
     float atlasAoFloor = isShrub ? 0.72 : 1.0;
     float ao = mix(aoFloor, 1.0, aoRamp) * mix(atlasAoFloor, 1.0, atlasAo);
@@ -413,17 +413,17 @@ void main() {
 
     // Mid-range screen-space building/wall/tree/ridge shadows against pre-grass opaque depth buffer
     float ssShadow = evalScreenSpaceGrassShadow(v_worldPos, sunDir, camDist, nightFactor);
-    float directVis = max(0.18, terrainSunTerm) * ssShadow;
+    float directVis = max(0.24, terrainSunTerm) * ssShadow;
 
-    // Diffuse sun + terrain/screen-space shadow: tightened wrap (0.20 on grass) for crisp sunlit-vs-shaded 3D blade contrast
-    float wrapFloor = isShrub ? 0.26 : 0.26;
+    // Diffuse sun + terrain/screen-space shadow: softer wrap on thin cylindrical blades so shaded facets don't read black
+    float wrapFloor = isShrub ? 0.28 : 0.36;
     float wrapNdotL = clamp(dot(n, sunDir) * (1.0 - wrapFloor) + wrapFloor, 0.0, 1.0);
     float lambert = max(dot(n, sunDir), 0.0);
     float diffTerm = isRock
         ? (lambert * 0.65 + 0.35 * wrapNdotL)
-        : mix(lambert * 0.55 + 0.45 * wrapNdotL, wrapNdotL, leafMask);
+        : mix(lambert * 0.45 + 0.55 * wrapNdotL, wrapNdotL, leafMask);
     // Grounded basal self-shadowing: roots receive softer sun so blades blend smoothly into turf
-    float rootSunOcc = isRock ? 1.0 : mix(isShrub ? 0.72 : 0.78, 1.0, smoothstep(0.0, 0.55, tip));
+    float rootSunOcc = isRock ? 1.0 : mix(isShrub ? 0.74 : 0.86, 1.0, smoothstep(0.0, 0.55, tip));
     vec3 directSun = sunColor * sunEnergy * (diffTerm * directVis * rootSunOcc);
 
     // Subtle dry-steppe backlit translucency (strictly muted warm olive-straw, zero glowing neon green)
@@ -458,9 +458,9 @@ void main() {
     vec3 skyIbl;
     if (camDist < 45.0) {
         vec3 skyDir = sampleSkyViewIbl(normalize(mix(n, vec3(0.0, 1.0, 0.0), 0.65)), sunDir, horizonElev) * skyExposure;
-        skyIbl = mix(skyZenith, skyDir, 0.55) * (isShrub ? 0.74 : (isRock ? 0.62 : 0.56));
+        skyIbl = mix(skyZenith, skyDir, 0.55) * (isShrub ? 0.78 : (isRock ? 0.62 : 0.68));
     } else {
-        skyIbl = skyZenith * (isShrub ? 0.72 : (isRock ? 0.60 : 0.54));
+        skyIbl = skyZenith * (isShrub ? 0.76 : (isRock ? 0.60 : 0.66));
     }
     // Match AtmosphereSystem's night AmbientLightColor=(0.14,0.20,0.34) + moon sky bounce so night grass matches terrain (~21-33 sRGB, cleanly under 35.0 ceiling)
     skyIbl += vec3(0.060, 0.092, 0.134) * nightFactor;

@@ -1193,58 +1193,58 @@ def build_wall_juliette_balcony_lod1(mats: dict[str, bpy.types.Material]) -> bpy
 # ---------------------------------------------------------------------------
 
 def build_eave_timber_bracket(mats: dict[str, bpy.types.Material]) -> bpy.types.Object:
-    """Deep overhanging Swiss roof eave (1.05 m projection!) supported by 3
-    carved Valais timber knee-brackets, exposed rafter tails, slate roof skirt
-    & half-round weathered zinc gutter (matches Valere walkway photo!)."""
+    """Restrained Valais Old Town enclosed cornice-soffit eave (0.44 m soffit,
+    0.53 m total projection with gutter): dressed pale-limestone bed molding,
+    enclosed paneled timber soffit with 5 subtle stepped modillion corbels
+    (ZERO exposed diagonal industrial trusses!), dark Valais slate eave skirt,
+    and slender half-round weathered zinc gutter."""
     kb = KitBuilder("oldtown_heritage_eave_timber_bracket", mats)
     hw = WALL_W * 0.5  # 1.25
 
-    # 1. Wall-top plaster frieze band + timber wall-plate beam
-    kb.add_box(-hw, 0.0, WALL_BACK, hw, 0.92, 0.0, "wall_primary", mat_back="interior_plaster", ao=0.86, ao_back=0.78)
-    kb.add_box(-hw, 0.0, 0.0, hw, 0.14, 0.11, "metal_dark", ao=0.74)
+    # 1. Wall-top plaster frieze band (exact seam X in [-1.25, 1.25], Y in [0.0, 0.92])
+    kb.add_box(-hw, 0.0, WALL_BACK, hw, 0.92, 0.0, "wall_primary", mat_back="interior_plaster", ao=0.88, ao_back=0.78)
 
-    # 2. Three heroic carved Valais timber knee-brackets (consoles)
-    for bx in (-0.96, 0.0, 0.96):
-        bw = 0.068
-        # Vertical wall-mounted post pad
-        kb.add_box(bx - bw, 0.0, 0.0, bx + bw, 0.68, 0.11, "metal_dark", ao=0.72)
-        # Projecting horizontal support strut with stepped Swiss chamfered nose
-        top_prof = [
-            (0.58, 0.0), (0.58, 0.88), (0.62, 0.95), (0.72, 0.95), (0.72, 0.0),
-        ]
-        kb.add_profile_extrude_x(top_prof, bx - bw, bx + bw, "metal_dark", ao=0.70)
-        # Concave-notched diagonal carved knee-brace connecting post to strut (tucks cleanly into strut!)
-        brace_prof = [
-            (0.06, 0.08),
-            (0.14, 0.24),
-            (0.32, 0.44),
-            (0.50, 0.64),
-            (0.60, 0.78),
-            (0.60, 0.56),
-            (0.42, 0.36),
-            (0.24, 0.18),
-            (0.14, 0.08),
-        ]
-        kb.add_profile_extrude_x(brace_prof, bx - bw * 0.82, bx + bw * 0.82, "metal_dark", ao=0.66)
+    # 2. Classical 2-step pale dressed limestone bed molding anchoring the eave to the wall
+    bed_a = [(0.22, 0.0), (0.22, 0.055), (0.31, 0.085), (0.31, 0.0)]
+    bed_b = [(0.31, 0.0), (0.31, 0.085), (0.38, 0.145), (0.46, 0.165), (0.46, 0.0)]
+    kb.add_profile_extrude_x(bed_a, -hw, hw, "stone_trim", ao=0.94)
+    kb.add_profile_extrude_x(bed_b, -hw, hw, "stone_trim", ao=0.96)
 
-    # 3. Continuous deep sloped timber plank soffit deck + dark Valais fascia board
+    # 3. Quiet enclosed paneled timber soffit box (0.42 m projection, zero open truss cavity)
     soffit_prof = [
-        (0.66, 0.0), (0.66, 1.00), (0.76, 1.00), (0.86, 0.0),
+        (0.46, 0.0),
+        (0.46, 0.165),
+        (0.56, 0.420),
+        (0.69, 0.435),
+        (0.73, 0.420),
+        (0.82, 0.0),
     ]
-    kb.add_profile_extrude_x(soffit_prof, -hw, hw, "metal_dark", ao=0.64)
-    # 5 exposed intermediate rafter tails visible along underside overhang
-    for rx in (-1.20, -0.48, 0.48, 1.20):
-        rafter_prof = [(0.59, 0.11), (0.59, 0.98), (0.67, 0.98), (0.67, 0.11)]
-        kb.add_profile_extrude_x(rafter_prof, rx - 0.036, rx + 0.036, "metal_dark", ao=0.68)
+    kb.add_profile_extrude_x(soffit_prof, -hw, hw, "frame_light", ao=0.84)
 
-    # 4. Sloped dark Valais slate roof skirt over timber overhang + zinc drip edge
-    kb.add_profile_extrude_x([(0.72, 1.02), (0.76, 1.02), (0.92, 0.0), (0.86, 0.0)], -hw, hw, "plinth_stone", ao=0.92)
-    kb.add_box(-hw, 0.72, 0.96, hw, 0.765, 1.04, "metal_galv", ao=0.96)
+    # Subtle recessed soffit panel battens (quiet Valais coffered soffit rhythm)
+    for px in (-0.75, -0.25, 0.25, 0.75):
+        kb.add_box(px - 0.022, 0.495, 0.160, px + 0.022, 0.545, 0.390, "frame_light", ao=0.76)
 
-    # 5. Half-round weathered zinc gutter slung cleanly under drip edge + 4 iron straps
-    add_half_round_gutter_x(kb, -hw, hw, cy=0.695, cz=1.055, r_out=0.068, r_in=0.054, segs=6)
-    for hx in (-0.96, -0.32, 0.32, 0.96):
-        kb.add_box(hx - 0.014, 0.61, 0.99, hx + 0.014, 0.75, 1.015, "metal_dark", ao=0.82)
+    # 4. Five compact, quiet stepped stone modillion corbels tucked tight under soffit
+    mod_prof = [
+        (0.39, 0.135),
+        (0.39, 0.215),
+        (0.44, 0.250),
+        (0.49, 0.345),
+        (0.54, 0.345),
+        (0.54, 0.135),
+    ]
+    for mx in (-1.00, -0.50, 0.0, 0.50, 1.00):
+        kb.add_profile_extrude_x(mod_prof, mx - 0.042, mx + 0.042, "stone_trim", ao=0.86)
+
+    # 5. Sloped dark Valais slate roof eave skirt + thin zinc drip flashing
+    kb.add_profile_extrude_x([(0.69, 0.445), (0.74, 0.445), (0.92, 0.0), (0.82, 0.0)], -hw, hw, "plinth_stone", ao=0.92)
+    kb.add_box(-hw, 0.685, 0.415, hw, 0.735, 0.465, "metal_galv", ao=0.95)
+
+    # 6. Slender half-round weathered zinc gutter + 4 discreet zinc clips
+    add_half_round_gutter_x(kb, -hw, hw, cy=0.675, cz=0.485, r_out=0.048, r_in=0.038, segs=6)
+    for hx in (-0.94, -0.31, 0.31, 0.94):
+        kb.add_box(hx - 0.010, 0.620, 0.432, hx + 0.010, 0.700, 0.452, "metal_galv", ao=0.88)
 
     return kb.finish()
 
@@ -1252,12 +1252,11 @@ def build_eave_timber_bracket(mats: dict[str, bpy.types.Material]) -> bpy.types.
 def build_eave_timber_bracket_lod1(mats: dict[str, bpy.types.Material]) -> bpy.types.Object:
     kb = KitBuilder("oldtown_heritage_eave_timber_bracket_lod1", mats)
     hw = WALL_W * 0.5
-    kb.add_box(-hw, 0.0, WALL_BACK, hw, 0.92, 0.0, "wall_primary", mat_back="interior_plaster", ao=0.86)
-    kb.add_profile_extrude_x([(0.66, 0.0), (0.66, 1.00), (0.76, 1.00), (0.86, 0.0)], -hw, hw, "metal_dark", ao=0.66)
-    kb.add_profile_extrude_x([(0.72, 1.02), (0.76, 1.02), (0.92, 0.0), (0.86, 0.0)], -hw, hw, "plinth_stone", ao=0.90)
-    for bx in (-0.96, 0.0, 0.96):
-        kb.add_profile_extrude_x([(0.06, 0.0), (0.06, 0.14), (0.66, 0.88), (0.66, 0.0)], bx - 0.072, bx + 0.072, "metal_dark", ao=0.70)
-    kb.add_box(-hw, 0.627, 0.99, hw, 0.705, 1.123, "metal_galv", ao=0.92)
+    kb.add_box(-hw, 0.0, WALL_BACK, hw, 0.92, 0.0, "wall_primary", mat_back="interior_plaster", ao=0.88)
+    kb.add_box(-hw, 0.24, 0.0, hw, 0.46, 0.165, "stone_trim", ao=0.95)
+    kb.add_profile_extrude_x([(0.46, 0.0), (0.46, 0.165), (0.56, 0.420), (0.72, 0.420), (0.82, 0.0)], -hw, hw, "frame_light", ao=0.84)
+    kb.add_profile_extrude_x([(0.69, 0.445), (0.74, 0.445), (0.92, 0.0), (0.82, 0.0)], -hw, hw, "plinth_stone", ao=0.90)
+    kb.add_box(-hw, 0.630, 0.437, hw, 0.695, 0.533, "metal_galv", ao=0.92)
     return kb.finish()
 
 

@@ -1185,15 +1185,15 @@ def build_corner_pilaster(mats: dict[str, bpy.types.Material]) -> bpy.types.Obje
 
 
 def build_cornice_eave(mats: dict[str, bpy.types.Material]) -> bpy.types.Object:
-    """2.5 x 0.75 m: refined classical pale-limestone cornice + delicate shallow
-    Swiss Valais timber eave overhang (0.33m) + slim rafter tails + slender zinc
-    gutter (140-300 tris)."""
+    """2.5 x 0.75 m: refined classical pale-limestone cornice + quiet enclosed
+    Valais soffit overhang (0.32 m) + subtle rhythmic stone modillions + slender
+    weathered zinc gutter (140-300 tris)."""
     kb = KitBuilder("oldtown_heritage_cornice_eave", mats)
     hw = WALL_W * 0.5
 
     kb.add_box(-hw, 0.0, WALL_BACK, hw, CORNICE_H, 0.0, "wall_primary", mat_back="interior_plaster", ao=0.90, ao_back=0.80)
 
-    # Refined classical Valais pale-limestone cornice (3 convex tiers, 0.22m max proj)
+    # Refined classical Valais pale-limestone cornice (3 convex tiers, 0.22 m max proj)
     bed_a = [(0.00, 0.0), (0.00, 0.045), (0.08, 0.068), (0.08, 0.0)]
     bed_b = [(0.08, 0.0), (0.08, 0.068), (0.14, 0.125), (0.21, 0.150), (0.21, 0.0)]
     corona_prof = [
@@ -1208,29 +1208,23 @@ def build_cornice_eave(mats: dict[str, bpy.types.Material]) -> bpy.types.Object:
     kb.add_profile_extrude_x(bed_b, -hw, hw, "stone_trim", ao=0.96)
     kb.add_profile_extrude_x(corona_prof, -hw, hw, "stone_trim", ao=0.98)
 
-    # Delicate shallow Swiss timber avant-toit soffit (projects +0.33m, warm light soffit)
+    # Quiet enclosed Swiss painted soffit (projects +0.32 m, zero exposed rafter spikes)
     soffit_prof = [
         (0.35, 0.0),
         (0.35, 0.195),
-        (0.56, 0.330),
-        (0.66, 0.330),
+        (0.55, 0.320),
+        (0.66, 0.320),
         (0.75, 0.0),
     ]
     kb.add_profile_extrude_x(soffit_prof, -hw, hw, "frame_light", ao=0.86)
 
-    # 6 slender delicate timber rafter tails tucked snugly beneath the 0.33m eave
+    # 6 subtle rhythmic classical stone modillion blocks tucked cleanly under the soffit
     for i in range(6):
         rx = -1.04 + i * (2.08 / 5.0)
-        prof = [
-            (0.35, 0.190),
-            (0.51, 0.312),
-            (0.55, 0.312),
-            (0.39, 0.190),
-        ]
-        kb.add_profile_extrude_x(prof, rx - 0.018, rx + 0.018, "metal_dark", ao=0.74)
+        kb.add_box(rx - 0.034, 0.345, 0.170, rx + 0.034, 0.440, 0.265, "stone_trim", ao=0.88, ao_sides=0.80)
 
-    # Slender half-round weathered zinc gutter (46mm radius)
-    cx_g, cy_g, r_out, r_in = 0.372, 0.625, 0.046, 0.036
+    # Slender half-round weathered zinc gutter (44 mm radius)
+    cx_g, cy_g, r_out, r_in = 0.362, 0.625, 0.044, 0.034
     segs = 6
     for k in range(segs):
         a0 = -math.pi * k / segs
@@ -1243,10 +1237,10 @@ def build_cornice_eave(mats: dict[str, bpy.types.Material]) -> bpy.types.Object:
         ]
         kb.add_profile_extrude_x(quad_yz, -hw, hw, "metal_galv", ao=0.92, smooth_side_idxs={0, 2})
 
-    # Slim zinc fascia drip strip + 3 fine gutter brackets
-    kb.add_box(-hw, 0.62, 0.320, hw, 0.67, 0.345, "metal_galv", ao=0.94)
+    # Slim zinc fascia drip strip + 3 discreet zinc gutter clips
+    kb.add_box(-hw, 0.62, 0.310, hw, 0.67, 0.335, "metal_galv", ao=0.94)
     for hx in (-0.85, 0.0, 0.85):
-        kb.add_box(hx - 0.010, 0.56, 0.322, hx + 0.010, 0.64, 0.342, "metal_dark", ao=0.84)
+        kb.add_box(hx - 0.010, 0.56, 0.312, hx + 0.010, 0.64, 0.332, "metal_galv", ao=0.88)
 
     return kb.finish()
 

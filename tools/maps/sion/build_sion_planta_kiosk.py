@@ -498,12 +498,12 @@ def _build_planta_kiosk_geometry(mb: WorldMeshBuilder):
     k_depth = 14.50   # inward into Rue de Conthey / east wing (reaches x=-318.9..-315.1)
     k_len = 12.10     # length along Place de la Planta facade (ends at (-328.7, -105.5))
 
-    # 1. Buried granite plinth & stepped base course
-    mb.add_oriented_box(k_origin, u_dir, v_dir, -0.10, k_depth + 0.10, 27.40, 30.15, -0.10, k_len + 0.10, "ashlar_stone", uv_scale=0.30)
-    mb.add_oriented_box(k_origin, u_dir, v_dir, -0.05, k_depth + 0.05, 30.15, 30.35, -0.05, k_len + 0.05, "stone_trim", uv_scale=0.35)
+    # 1. Buried granite plinth & low stepped ground curb (ground is ~29.62-29.80 m!)
+    mb.add_oriented_box(k_origin, u_dir, v_dir, -0.10, k_depth + 0.10, 27.40, 29.84, -0.10, k_len + 0.10, "ashlar_stone", uv_scale=0.30)
+    mb.add_oriented_box(k_origin, u_dir, v_dir, -0.05, k_depth + 0.05, 29.84, 29.96, -0.05, k_len + 0.05, "stone_trim", uv_scale=0.35)
 
-    # 2. Main 1-story pale cream stucco body (y=30.35 .. 33.55 m)
-    mb.add_oriented_box(k_origin, u_dir, v_dir, 0.0, k_depth, 30.35, 33.55, 0.0, k_len, "cream_stucco", uv_scale=0.22)
+    # 2. Main 1-story pale cream stucco body (y=29.96 .. 33.55 m)
+    mb.add_oriented_box(k_origin, u_dir, v_dir, 0.0, k_depth, 29.96, 33.55, 0.0, k_len, "cream_stucco", uv_scale=0.22)
 
     # 3. Grey rusticated granite corner quoin pilasters at NW, SW, NE corners
     for qu0, qu1, qv0, qv1 in [
@@ -511,7 +511,7 @@ def _build_planta_kiosk_geometry(mb: WorldMeshBuilder):
         (-0.06, 0.72, k_len - 0.68, k_len + 0.06),
         (k_depth - 0.72, k_depth + 0.06, -0.06, 0.68),
     ]:
-        mb.add_oriented_box(k_origin, u_dir, v_dir, qu0, qu1, 30.15, 33.58, qv0, qv1, "ashlar_stone", uv_scale=0.45)
+        mb.add_oriented_box(k_origin, u_dir, v_dir, qu0, qu1, 29.84, 33.58, qv0, qv1, "ashlar_stone", uv_scale=0.45)
 
     # 4. Flat roof parapet cornice & dark-grey zinc fascia (y=33.50 .. 33.86 m) + membrane deck (33.76 m)
     mb.add_oriented_box(k_origin, u_dir, v_dir, -0.16, k_depth + 0.12, 33.50, 33.78, -0.16, k_len + 0.16, "stone_trim", uv_scale=0.35)
@@ -519,33 +519,33 @@ def _build_planta_kiosk_geometry(mb: WorldMeshBuilder):
     mb.add_oriented_box(k_origin, u_dir, v_dir, 0.05, k_depth - 0.05, 33.65, 33.78, 0.05, k_len - 0.05, "slate_roof", uv_scale=0.25)
 
     # 5. Three arched windows + open dark slate-blue shutters along Place de la Planta front (u=0)
-    #    Visible clearly in ref_kiosk_crop.png!
+    #    Lowered sills to y=30.28 m matching ref_kiosk_crop.png!
     for w_v in (2.35, 5.85, 9.35):
         # Stone sill & outer window reveal casing
-        mb.add_oriented_box(k_origin, u_dir, v_dir, -0.14, 0.05, 30.65, 30.78, w_v - 0.72, w_v + 0.72, "stone_trim")
+        mb.add_oriented_box(k_origin, u_dir, v_dir, -0.14, 0.05, 30.26, 30.39, w_v - 0.72, w_v + 0.72, "stone_trim")
         # Stone jambs & arched lintel surround
-        mb.add_oriented_box(k_origin, u_dir, v_dir, -0.09, 0.05, 30.78, 32.55, w_v - 0.66, w_v + 0.66, "stone_trim")
+        mb.add_oriented_box(k_origin, u_dir, v_dir, -0.09, 0.05, 30.39, 32.55, w_v - 0.66, w_v + 0.66, "stone_trim")
         # Stepped arch crown hood (approximating rounded arch profile cleanly)
         mb.add_oriented_box(k_origin, u_dir, v_dir, -0.09, 0.05, 32.55, 32.82, w_v - 0.54, w_v + 0.54, "stone_trim")
         mb.add_oriented_box(k_origin, u_dir, v_dir, -0.09, 0.05, 32.82, 33.00, w_v - 0.34, w_v + 0.34, "stone_trim")
         # Dark recessed interior glass + white multi-pane frame & vertical mullion
-        mb.add_oriented_box(k_origin, u_dir, v_dir, -0.10, 0.02, 30.80, 32.55, w_v - 0.50, w_v + 0.50, "glass_dark")
+        mb.add_oriented_box(k_origin, u_dir, v_dir, -0.10, 0.02, 30.40, 32.55, w_v - 0.50, w_v + 0.50, "glass_dark")
         mb.add_oriented_box(k_origin, u_dir, v_dir, -0.11, 0.02, 32.55, 32.85, w_v - 0.36, w_v + 0.36, "glass_dark")
-        mb.add_oriented_box(k_origin, u_dir, v_dir, -0.125, -0.09, 30.78, 32.86, w_v - 0.035, w_v + 0.035, "mullion_white")
-        mb.add_oriented_box(k_origin, u_dir, v_dir, -0.125, -0.09, 31.82, 31.89, w_v - 0.50, w_v + 0.50, "mullion_white")
-        mb.add_oriented_box(k_origin, u_dir, v_dir, -0.125, -0.09, 32.42, 32.49, w_v - 0.50, w_v + 0.50, "mullion_white")
+        mb.add_oriented_box(k_origin, u_dir, v_dir, -0.125, -0.09, 30.39, 32.86, w_v - 0.035, w_v + 0.035, "mullion_white")
+        mb.add_oriented_box(k_origin, u_dir, v_dir, -0.125, -0.09, 31.65, 31.72, w_v - 0.50, w_v + 0.50, "mullion_white")
+        mb.add_oriented_box(k_origin, u_dir, v_dir, -0.125, -0.09, 32.38, 32.45, w_v - 0.50, w_v + 0.50, "mullion_white")
         # Two open slate-blue louvered shutter leaves flanking each window
-        mb.add_oriented_box(k_origin, u_dir, v_dir, -0.12, -0.02, 30.72, 32.72, w_v - 1.18, w_v - 0.70, "blue_shutter", uv_scale=0.55)
-        mb.add_oriented_box(k_origin, u_dir, v_dir, -0.12, -0.02, 30.72, 32.72, w_v + 0.70, w_v + 1.18, "blue_shutter", uv_scale=0.55)
+        mb.add_oriented_box(k_origin, u_dir, v_dir, -0.12, -0.02, 30.32, 32.72, w_v - 1.18, w_v - 0.70, "blue_shutter", uv_scale=0.55)
+        mb.add_oriented_box(k_origin, u_dir, v_dir, -0.12, -0.02, 30.32, 32.72, w_v + 0.70, w_v + 1.18, "blue_shutter", uv_scale=0.55)
 
     # Matching arched windows along north Rue de Conthey flank (v=0)
     for w_u in (2.80, 6.40, 10.00):
-        mb.add_oriented_box(k_origin, u_dir, v_dir, w_u - 0.68, w_u + 0.68, 30.65, 30.78, -0.14, 0.05, "stone_trim")
-        mb.add_oriented_box(k_origin, u_dir, v_dir, w_u - 0.62, w_u + 0.62, 30.78, 32.72, -0.09, 0.05, "stone_trim")
-        mb.add_oriented_box(k_origin, u_dir, v_dir, w_u - 0.46, w_u + 0.46, 30.80, 32.60, -0.11, 0.02, "glass_dark")
-        mb.add_oriented_box(k_origin, u_dir, v_dir, w_u - 0.035, w_u + 0.035, 30.78, 32.62, -0.125, -0.09, "mullion_white")
-        mb.add_oriented_box(k_origin, u_dir, v_dir, w_u - 1.12, w_u - 0.66, 30.72, 32.68, -0.12, -0.02, "blue_shutter", uv_scale=0.55)
-        mb.add_oriented_box(k_origin, u_dir, v_dir, w_u + 0.66, w_u + 1.12, 30.72, 32.68, -0.12, -0.02, "blue_shutter", uv_scale=0.55)
+        mb.add_oriented_box(k_origin, u_dir, v_dir, w_u - 0.68, w_u + 0.68, 30.26, 30.39, -0.14, 0.05, "stone_trim")
+        mb.add_oriented_box(k_origin, u_dir, v_dir, w_u - 0.62, w_u + 0.62, 30.39, 32.72, -0.09, 0.05, "stone_trim")
+        mb.add_oriented_box(k_origin, u_dir, v_dir, w_u - 0.46, w_u + 0.46, 30.40, 32.60, -0.11, 0.02, "glass_dark")
+        mb.add_oriented_box(k_origin, u_dir, v_dir, w_u - 0.035, w_u + 0.035, 30.39, 32.62, -0.125, -0.09, "mullion_white")
+        mb.add_oriented_box(k_origin, u_dir, v_dir, w_u - 1.12, w_u - 0.66, 30.32, 32.68, -0.12, -0.02, "blue_shutter", uv_scale=0.55)
+        mb.add_oriented_box(k_origin, u_dir, v_dir, w_u + 0.66, w_u + 1.12, 30.32, 32.68, -0.12, -0.02, "blue_shutter", uv_scale=0.55)
 
     # -----------------------------------------------------------------------
     # B. Attached 3.5-story salmon-pink rear wing (bid=2155 east wing, x=[-316.61,-308.00], z=[-119.58,-106.30])
@@ -620,10 +620,10 @@ def _build_planta_kiosk_geometry(mb: WorldMeshBuilder):
     e1 = (math.cos(ang), math.sin(ang))
     e2 = (-math.sin(ang), math.cos(ang))
     S = 3.18  # 2x2 bays of 3.18m x 3.18m -> total 6.36m x 6.36m canopy!
-    y_col_bot = 27.60   # deeply buried in plaza pavement (~29.6m)
+    y_col_bot = 27.40   # deeply buried in plaza pavement (~29.5-29.8m)
     y_fascia_bot = 33.10
     y_fascia_top = 33.60
-    y_apex = 34.76
+    y_apex = 35.02
 
     def cp(u: float, y: float, v: float) -> tuple[float, float, float]:
         return (cx + u * e1[0] + v * e2[0], y, cz + u * e1[1] + v * e2[1])
@@ -679,9 +679,9 @@ def _build_planta_kiosk_geometry(mb: WorldMeshBuilder):
 
             # Silver-grey aluminum hip rafters along all 4 diagonal ridges & base curb
             for corner in (c0, c1, c2, c3):
-                mb.add_cylinder_between(corner, ap_out, 0.052, 0.044, 6, "alu_mullion")
+                mb.add_cylinder_between(corner, ap_out, 0.058, 0.048, 6, "alu_mullion")
             for a, b in [(c0, c1), (c1, c2), (c2, c3), (c3, c0)]:
-                mb.add_cylinder_between(a, b, 0.042, 0.042, 6, "alu_mullion")
+                mb.add_cylinder_between(a, b, 0.046, 0.046, 6, "alu_mullion")
             # Apex cap finial
             mb.add_cylinder_between(cp(buc, y_apex - 0.02, bvc), cp(buc, y_apex + 0.09, bvc), 0.11, 0.04, 8, "alu_mullion")
 
@@ -1128,7 +1128,7 @@ def main():
             "truss_steel": _make_mat("kiosk_truss_steel", col=(0.18, 0.19, 0.21, 1.0), metallic=0.72, roughness=0.38),
             "mullion_white": _make_mat("kiosk_mullion_white", col=(0.82, 0.81, 0.78, 1.0), roughness=0.55),
             "glass_dark": _make_mat("kiosk_glass_dark", col=(0.08, 0.12, 0.15, 1.0), metallic=0.18, roughness=0.10),
-            "window_glass": _make_mat("window_glass", col=(0.24, 0.34, 0.42, 1.0), metallic=0.08, roughness=0.06, alpha=0.46),
+            "window_glass": _make_mat("window_glass", col=(0.24, 0.36, 0.46, 1.0), metallic=0.10, roughness=0.06, alpha=0.50),
             "globe_lamp": _make_mat("kiosk_globe_lamp", col=(0.94, 0.86, 0.68, 1.0), roughness=0.35, emission=(0.95, 0.82, 0.55), emission_strength=0.45),
             "poster_vitrine": _make_mat("kiosk_poster_vitrine", roughness=0.48, tex=tex["poster_vitrine"]),
         }

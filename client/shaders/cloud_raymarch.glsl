@@ -337,7 +337,7 @@ void main() {
         int emptyStreak = 0;
 
         for (int i = 0; i < 64 && t < tEnd && T > 0.015; i++) {
-            float adaptiveDs = clamp(48.0 + t * 0.016, minDs, 380.0);
+            float adaptiveDs = max(minDs, clamp(48.0 + t * 0.016, 64.0, 480.0));
             float ds = emptyStreak >= 2 ? min(adaptiveDs * 1.8, tEnd - t) : min(adaptiveDs, tEnd - t);
             ds = max(ds, 16.0);
             vec3 p = ro + rd * t;
@@ -365,8 +365,8 @@ void main() {
                     densityScale, true, wSample, hNorm, precipDens);
 
                 if (dens > 0.001) {
-                    // Sun light marching: 3+1 taps on Low/Medium (maxSteps <= 10), 5+1 on High/Ultra
-                    int sunShortSteps = (u_frame.qualityParams.x <= 10u) ? 3 : 5;
+                    // Sun light marching: 2+1 on fair clear sky (cloudCover < 0.15), 3+1 on Low/Medium storm, 5+1 on High/Ultra
+                    int sunShortSteps = (u_frame.qualityParams.x <= 10u) ? (cloudCover < 0.15 ? 2 : 3) : 5;
                     float tauSun = 0.0;
                     float sunStep = max(35.0, slabHeight * 0.025);
                     for (int s = 1; s <= sunShortSteps; s++) {
@@ -380,8 +380,8 @@ void main() {
                                 densityScale, false, sw, sh, spDens) * sunStep * spDens;
                         }
                     }
-                    float farMult = (sunShortSteps == 3) ? 6.5 : 9.0;
-                    float farWeight = (sunShortSteps == 3) ? 3.5 : 4.0;
+                    float farMult = (sunShortSteps <= 3) ? 6.5 : 9.0;
+                    float farWeight = (sunShortSteps <= 3) ? 3.5 : 4.0;
                     vec3 spFar = p + sunDir * (farMult * sunStep);
                     float sAltFar = length(spFar - planetCenter) - EARTH_BASE_R;
                     if (sAltFar <= cloudTopY) {
@@ -441,30 +441,47 @@ void main() {
             if (tCirrus > 20.0 && tCirrus < min(tSceneMax, 75000.0)) {
                 vec3 pCirrus = ro + rd * tCirrus;
                 float cCov = textureLod(u_cloudWeatherTex, pCirrus.xz * (1.0 / 32768.0), 0.0).a;
-                if (cCov > 0.01) {
+                float macroBand = smoothstep(0.04, 0.42, cCov);
+                float horizonCirrusFade = smoothstep(0.015, 0.10, rd.y);
+                if (macroBand * horizonCirrusFade > 0.005) {
+                    // Translation-invariant curved upper-tropospheric wind frame (zero 6:1 straight streaks or zenith pole-pinch)
                     vec2 cAxis = safeNorm(vec3(windDirXZ.x * 0.76 - windDirXZ.y * 0.65, windDirXZ.x * 0.65 + windDirXZ.y * 0.76, 0.0)).xy;
                     vec2 cOrtho = vec2(-cAxis.y, cAxis.x);
-                    vec2 cLocal = vec2(dot(pCirrus.xz, cAxis), dot(pCirrus.xz, cOrtho)) + vec2(elapsed * 18.0, 0.0);
-                    vec3 warp = textureLod(u_cloudShapeTex, vec3(pCirrus.xz * 0.000038, 0.31), 0.0).rgb;
-                    vec2 streakUv = vec2(cLocal.x * 0.000032, cLocal.y * 0.00019) + (warp.xy - 0.5) * 0.18;
-                    float fiberMacro = textureLod(u_cloudShapeTex, vec3(streakUv, 0.19 + warp.z * 0.25), 0.0).r;
-                    float fiberMid = textureLod(u_cloudShapeTex, vec3(cLocal.x * 0.000085, cLocal.y * 0.00042, 0.67) + (warp.yzx - 0.5) * 0.14, 0.0).g;
-                    float fiberFine = textureLod(u_cloudDetailTex, vec3(cLocal.x * 0.00016, cLocal.y * 0.00082, 0.42) + (warp.zxy - 0.5) * 0.10, 0.0).r;
-                    float wispMask = smoothstep(0.35, 0.80, fiberMacro * 0.40 + fiberMid * 0.32 + fiberFine * 0.28);
-                    float macroBand = smoothstep(0.05, 0.46, cCov);
-                    float horizonCirrusFade = smoothstep(0.015, 0.095, rd.y);
-                    float cAlpha = clamp(macroBand * mix(0.08, 1.0, wispMask) * 0.62 * horizonCirrusFade, 0.0, 0.62);
-                    vec3 cCol = mix(
-                        max(crestSky * 1.40, vec3(0.58, 0.65, 0.78) * daySkyScale),
-                        sunRad * (0.62 + 0.30 * hgPhase(cosTheta, 0.55)),
-                        0.74);
-                    float aerialC = exp(-tCirrus * 0.000003);
-                    cCol = mix(horizonHaze, cCol, aerialC);
-                    L += T * cCol * cAlpha;
-                    float wC = T * cAlpha;
-                    depthAccum += tCirrus * wC;
-                    depthW += wC;
-                    T *= (1.0 - cAlpha);
+                    vec2 advP = pCirrus.xz + windDirXZ * (elapsed * 18.0);
+                    vec2 cPos = vec2(dot(advP, cAxis), dot(advP, cOrtho));
+
+                    vec3 macroWarp = textureLod(u_cloudShapeTex, vec3(advP * 0.000024, 0.27), 0.0).rgb;
+                    vec2 flowWarp = (macroWarp.rg - 0.5) * vec2(1750.0, 2600.0);
+
+                    vec2 wPos1 = cPos + flowWarp;
+                    vec2 wPos2 = vec2(cPos.x * 0.84 - cPos.y * 0.54, cPos.x * 0.54 + cPos.y * 0.84) + flowWarp.yx * 0.85;
+
+                    vec3 sMacro    = textureLod(u_cloudShapeTex,  vec3(wPos1.x * 0.000080, wPos1.y * 0.00018, 0.21 + macroWarp.b * 0.18), 0.0).rgb;
+                    float nFeather = textureLod(u_cloudShapeTex,  vec3(wPos2.x * 0.00014,  wPos2.y * 0.00031, 0.67 + sMacro.b * 0.14), 0.0).r;
+                    float nFine    = textureLod(u_cloudDetailTex, vec3(wPos1.x * 0.00026,  wPos1.y * 0.00056, 0.44), 0.0).r;
+
+                    float spineA = 1.0 - abs(sMacro.r * 2.0 - 1.0);
+                    float spineB = 1.0 - abs(nFeather * 2.0 - 1.0);
+                    float wispySignal = spineA * 0.50 + spineB * 0.32 + nFine * 0.18;
+                    float tuftPatch = smoothstep(0.20, 0.72, macroWarp.r * 0.60 + sMacro.r * 0.40);
+                    float silk = smoothstep(0.34, 0.82, wispySignal);
+                    float veil = smoothstep(0.34, 0.78, sMacro.r) * 0.32;
+                    float wispMask = clamp(max(silk, veil) * tuftPatch, 0.0, 1.0);
+
+                    float cAlpha = clamp(macroBand * wispMask * 0.56 * horizonCirrusFade, 0.0, 0.56);
+                    if (cAlpha > 0.003) {
+                        vec3 cCol = mix(
+                            max(crestSky * 1.65, vec3(0.64, 0.72, 0.84) * daySkyScale),
+                            sunRad * (0.72 + 0.24 * hgPhase(cosTheta, 0.55)),
+                            0.78);
+                        float aerialC = exp(-tCirrus * 0.0000025);
+                        cCol = mix(horizonHaze, cCol, aerialC);
+                        L += T * cCol * cAlpha;
+                        float wC = T * cAlpha;
+                        depthAccum += tCirrus * wC;
+                        depthW += wC;
+                        T *= (1.0 - cAlpha);
+                    }
                 }
             }
         }

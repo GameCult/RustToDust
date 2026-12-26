@@ -13,10 +13,10 @@
     "coverage": 0.7424860853432282,
     "median_m": 0.7239990234375,
     "p90_m": 2.4767637252807617,
-    "mean_m": 1.1062737703323364
+    "mean_m": 1.1062637567520142
   },
-  "total_bytes": 508624,
-  "total_tris": 6402,
+  "total_bytes": 527392,
+  "total_tris": 6596,
   "placements": [
     {
       "kit": "landmarks/ubs_bank",

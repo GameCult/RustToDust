@@ -1211,19 +1211,79 @@ def build_salmon_1927(tex_dir: Path, out_glb: Path) -> tuple[int, int]:
 
     mats = {
         "salmon_plaster": _make_mat("s1927_salmon_plaster", roughness=0.85, tex=t_salmon),
+        "reveal_plaster": _make_mat("s1927_reveal_plaster", col=(0.74, 0.58, 0.50, 1.0), roughness=0.88),
         "blind_gable": _make_mat("s1927_blind_gable", roughness=0.86, tex=t_gable),
         "striped_stone": _make_mat("s1927_striped_stone", roughness=0.78, tex=t_stripe),
         "apt_glass": _make_mat("s1927_apt_glass", metallic=0.22, roughness=0.10, tex={"base": t_win}),
         "shopfront": _make_mat("s1927_shopfront", metallic=0.14, roughness=0.14, tex={"base": t_shop}),
+        "window_frame": _make_mat("s1927_window_frame", col=(0.86, 0.85, 0.82, 1.0), metallic=0.05, roughness=0.45),
+        "shutter_box": _make_mat("s1927_shutter_box", col=(0.14, 0.15, 0.17, 1.0), metallic=0.35, roughness=0.50),
         "dark_iron": _make_mat("s1927_dark_iron", col=(0.11, 0.12, 0.14, 1.0), metallic=0.65, roughness=0.38),
         "terrace_red": _make_mat("s1927_terrace_red", col=(0.48, 0.14, 0.14, 1.0), metallic=0.35, roughness=0.45),
-        "concrete_slab": _make_mat("s1927_concrete_slab", col=(0.56, 0.56, 0.55, 1.0), metallic=0.0, roughness=0.82),
+        "concrete_slab": _make_mat("s1927_concrete_slab", col=(0.64, 0.63, 0.61, 1.0), metallic=0.0, roughness=0.80),
         "dark_plinth": _make_mat("s1927_dark_plinth", col=(0.20, 0.21, 0.22, 1.0), metallic=0.0, roughness=0.86),
         "slate_roof": _make_mat("s1927_slate_roof", col=(0.20, 0.22, 0.25, 1.0), metallic=0.05, roughness=0.72),
         "zinc_hood": _make_mat("s1927_zinc_hood", col=(0.35, 0.37, 0.40, 1.0), metallic=0.55, roughness=0.40),
     }
 
     b = WorldBuilder(LEFT_1927_ANCHOR, mats)
+
+    def add_swiss_window(
+        origin_xz: tuple[float, float],
+        u_dir: tuple[float, float],
+        out_dir: tuple[float, float],
+        u_center: float,
+        y_sill: float,
+        width: float = 1.28,
+        height: float = 1.48,
+        double_casement: bool = True,
+    ):
+        """Authentic 3D Swiss recessed window reveal: projecting stone sill, deep surround jambs/lintel,
+        upper roller-shutter box, recessed off-white casement frame + center mullion, and recessed dark glazing."""
+        hw = width * 0.5
+        y_top = y_sill + height
+        # Projecting bevelled stone/concrete sill (wider than opening)
+        b.add_oriented_box(origin_xz, u_dir, out_dir, u_center - hw - 0.10, u_center + hw + 0.10, y_sill - 0.10, y_sill + 0.01, -0.04, 0.21, "concrete_slab")
+        # Deep plastered reveal jambs (left & right) + lintel head projecting +0.14m to cast real 3D reveal shadows
+        b.add_oriented_box(origin_xz, u_dir, out_dir, u_center - hw - 0.09, u_center - hw, y_sill, y_top + 0.09, -0.04, 0.14, "reveal_plaster")
+        b.add_oriented_box(origin_xz, u_dir, out_dir, u_center + hw, u_center + hw + 0.09, y_sill, y_top + 0.09, -0.04, 0.14, "reveal_plaster")
+        b.add_oriented_box(origin_xz, u_dir, out_dir, u_center - hw - 0.09, u_center + hw + 0.09, y_top, y_top + 0.10, -0.04, 0.15, "reveal_plaster")
+        # Dark roller-shutter box (caisson de store) tucked under lintel
+        b.add_oriented_box(origin_xz, u_dir, out_dir, u_center - hw, u_center + hw, y_top - 0.20, y_top, -0.02, 0.10, "shutter_box")
+        # Recessed off-white Swiss casement frame (outer rails + center mullion)
+        y_gl_top = y_top - 0.20
+        b.add_oriented_box(origin_xz, u_dir, out_dir, u_center - hw, u_center - hw + 0.075, y_sill, y_gl_top, -0.02, 0.075, "window_frame")
+        b.add_oriented_box(origin_xz, u_dir, out_dir, u_center + hw - 0.075, u_center + hw, y_sill, y_gl_top, -0.02, 0.075, "window_frame")
+        b.add_oriented_box(origin_xz, u_dir, out_dir, u_center - hw, u_center + hw, y_sill, y_sill + 0.075, -0.02, 0.075, "window_frame")
+        b.add_oriented_box(origin_xz, u_dir, out_dir, u_center - hw, u_center + hw, y_gl_top - 0.070, y_gl_top, -0.02, 0.075, "window_frame")
+        if double_casement:
+            b.add_oriented_box(origin_xz, u_dir, out_dir, u_center - 0.035, u_center + 0.035, y_sill + 0.05, y_gl_top - 0.05, -0.01, 0.075, "window_frame")
+        # Deeply recessed reflective glazing sitting BEHIND the white casement frame (+0.02..+0.04)
+        b.add_oriented_box(origin_xz, u_dir, out_dir, u_center - hw + 0.05, u_center + hw - 0.05, y_sill + 0.05, y_gl_top - 0.05, -0.02, 0.040, "apt_glass")
+
+    def add_balcony_door(
+        origin_xz: tuple[float, float],
+        u_dir: tuple[float, float],
+        out_dir: tuple[float, float],
+        u_center: float,
+        y_floor: float,
+        width: float = 2.40,
+        height: float = 2.26,
+    ):
+        """Recessed Swiss balcony French door with white casement frames, center mullion & upper shutter box."""
+        hw = width * 0.5
+        y_top = y_floor + height
+        b.add_oriented_box(origin_xz, u_dir, out_dir, u_center - hw - 0.08, u_center - hw, y_floor, y_top + 0.08, -0.04, 0.13, "reveal_plaster")
+        b.add_oriented_box(origin_xz, u_dir, out_dir, u_center + hw, u_center + hw + 0.08, y_floor, y_top + 0.08, -0.04, 0.13, "reveal_plaster")
+        b.add_oriented_box(origin_xz, u_dir, out_dir, u_center - hw - 0.08, u_center + hw + 0.08, y_top, y_top + 0.09, -0.04, 0.14, "reveal_plaster")
+        b.add_oriented_box(origin_xz, u_dir, out_dir, u_center - hw, u_center + hw, y_top - 0.22, y_top, -0.02, 0.095, "shutter_box")
+        y_gl_top = y_top - 0.22
+        b.add_oriented_box(origin_xz, u_dir, out_dir, u_center - hw, u_center - hw + 0.08, y_floor, y_gl_top, -0.02, 0.075, "window_frame")
+        b.add_oriented_box(origin_xz, u_dir, out_dir, u_center + hw - 0.08, u_center + hw, y_floor, y_gl_top, -0.02, 0.075, "window_frame")
+        b.add_oriented_box(origin_xz, u_dir, out_dir, u_center - hw, u_center + hw, y_floor, y_floor + 0.08, -0.02, 0.075, "window_frame")
+        b.add_oriented_box(origin_xz, u_dir, out_dir, u_center - hw, u_center + hw, y_gl_top - 0.07, y_gl_top, -0.02, 0.075, "window_frame")
+        b.add_oriented_box(origin_xz, u_dir, out_dir, u_center - 0.04, u_center + 0.04, y_floor + 0.05, y_gl_top - 0.05, -0.01, 0.075, "window_frame")
+        b.add_oriented_box(origin_xz, u_dir, out_dir, u_center - hw + 0.06, u_center + hw - 0.06, y_floor + 0.06, y_gl_top - 0.05, -0.02, 0.040, "apt_glass")
 
     # Exact swisstopo bid=1927 corners (clean parcel boundary, ZERO overlap with neighbor villa bid=1893!)
     p_sw = (-477.05, 428.75)
@@ -1280,7 +1340,7 @@ def build_salmon_1927(tex_dir: Path, out_glb: Path) -> tuple[int, int]:
         "salmon_plaster", [(0, 0), (2.2, 0), (2.2, 2.5), (0, 2.5)],
     )
 
-    # C) South Rear Facade (SW -> SE)
+    # C) South Rear / Flank Facade (SW -> SE, visible at x~0-12% in av_de_france.png & mly_gare_wsw.png!)
     s_dx, s_dz = p_se[0] - p_sw[0], p_se[1] - p_sw[1]
     s_len = math.hypot(s_dx, s_dz)
     s_ux, s_uz = s_dx / s_len, s_dz / s_len
@@ -1289,8 +1349,12 @@ def build_salmon_1927(tex_dir: Path, out_glb: Path) -> tuple[int, int]:
         s_out = (-s_out[0], -s_out[1])
 
     b.add_face(
-        [(p_sw[0], y_buried, p_sw[1]), (p_se[0], y_buried, p_se[1]), (p_se[0], y_eave, p_se[1]), (p_sw[0], y_eave, p_sw[1])],
-        "salmon_plaster", [(0, 0), (4.0, 0), (4.0, 4.0), (0, 4.0)],
+        [(p_sw[0], y_buried, p_sw[1]), (p_se[0], y_buried, p_se[1]), (p_se[0], y_gf_top, p_se[1]), (p_sw[0], y_gf_top, p_sw[1])],
+        "striped_stone", [(0, 0), (5.0, 0), (5.0, 1.0), (0, 1.0)],
+    )
+    b.add_face(
+        [(p_sw[0], y_gf_top, p_sw[1]), (p_se[0], y_gf_top, p_se[1]), (p_se[0], y_eave, p_se[1]), (p_sw[0], y_eave, p_sw[1])],
+        "salmon_plaster", [(0, 0), (4.2, 0), (4.2, 2.5), (0, 2.5)],
     )
 
     # D) PLAIN BLIND WEST GABLE WALL (NW -> SW, facing the two little Valais villas — ZERO MURAL!)
@@ -1379,21 +1443,18 @@ def build_salmon_1927(tex_dir: Path, out_glb: Path) -> tuple[int, int]:
                 for pi in range(13):
                     pu = (bu - bw * 0.5) + bw * (pi / 12.0)
                     b.add_oriented_box(p_ne, (n_ux, n_uz), n_out, pu - 0.015, pu + 0.015, sy + 0.08, sy + 0.96, 1.08, 1.12, "dark_iron")
-                b.add_oriented_box(p_ne, (n_ux, n_uz), n_out, bu - 1.35, bu + 1.35, sy, sy + 2.25, -0.08, 0.08, "dark_iron")
-                b.add_oriented_box(p_ne, (n_ux, n_uz), n_out, bu - 1.25, bu + 1.25, sy + 0.06, sy + 2.18, -0.04, 0.10, "apt_glass")
+                add_balcony_door(p_ne, (n_ux, n_uz), n_out, bu, sy, width=2.60, height=2.26)
         else:
             # Ground-above-restaurant large window under balcony stack
-            b.add_oriented_box(p_ne, (n_ux, n_uz), n_out, 13.1, 16.1, sy + 0.70, sy + 2.25, -0.08, 0.08, "dark_iron")
-            b.add_oriented_box(p_ne, (n_ux, n_uz), n_out, 13.2, 16.0, sy + 0.78, sy + 2.18, -0.04, 0.10, "apt_glass")
+            add_swiss_window(p_ne, (n_ux, n_uz), n_out, 14.6, sy + 0.78, width=2.90, height=1.52, double_casement=True)
 
         # Regular Swiss apartment window columns across the peach-salmon North facade
         for wu in (2.4, 5.2, 8.0, 10.8, 19.6):
-            b.add_oriented_box(p_ne, (n_ux, n_uz), n_out, wu - 0.72, wu + 0.72, sy + 0.80, sy + 0.90, -0.05, 0.16, "concrete_slab")
-            b.add_oriented_box(p_ne, (n_ux, n_uz), n_out, wu - 0.64, wu + 0.64, sy + 0.90, sy + 2.25, -0.08, 0.08, "dark_iron")
-            b.add_oriented_box(p_ne, (n_ux, n_uz), n_out, wu - 0.56, wu + 0.56, sy + 0.96, sy + 2.18, -0.04, 0.10, "apt_glass")
+            add_swiss_window(p_ne, (n_ux, n_uz), n_out, wu, sy + 0.88, width=1.24, height=1.42, double_casement=True)
 
     # Rooftop parapet cornice & 4 ROUNDED BARREL-VAULTED ROOFTOP DORMERS along North edge!
-    b.add_oriented_box(p_ne, (n_ux, n_uz), n_out, -0.08, n_len + 0.08, y_eave - 0.18, y_eave + 0.12, -0.15, 0.25, "concrete_slab")
+    b.add_oriented_box(p_ne, (n_ux, n_uz), n_out, -0.14, n_len + 0.14, y_eave - 0.22, y_eave + 0.14, -0.15, 0.30, "concrete_slab")
+    b.add_oriented_box(p_ne, (n_ux, n_uz), n_out, -0.16, n_len + 0.16, y_eave + 0.10, y_eave + 0.18, -0.15, 0.34, "zinc_hood")
     for du in (4.2, 9.2, 14.2, 19.2):
         b.add_barrel_dormer(
             p_ne, (n_ux, n_uz), n_out,
@@ -1405,8 +1466,8 @@ def build_salmon_1927(tex_dir: Path, out_glb: Path) -> tuple[int, int]:
     # 3. EAST INTERSECTION FACADE ARTICULATION (SE -> NE, seen on far left of av_de_france.jpg!)
     b.add_oriented_box(p_se, (e_ux, e_uz), e_out, -0.10, e_len + 0.10, y_gf_top - 0.10, y_gf_top + 0.25, -0.15, 0.55, "dark_iron")
     for gu in (2.6, 6.8):
-        b.add_oriented_box(p_se, (e_ux, e_uz), e_out, gu - 1.5, gu + 1.5, 6.95, 9.45, -0.10, 0.10, "dark_iron")
-        b.add_oriented_box(p_se, (e_ux, e_uz), e_out, gu - 1.4, gu + 1.4, 7.05, 9.35, -0.06, 0.12, "shopfront")
+        b.add_oriented_box(p_se, (e_ux, e_uz), e_out, gu - 1.5, gu + 1.5, 6.95, 9.45, -0.10, 0.12, "dark_iron")
+        b.add_oriented_box(p_se, (e_ux, e_uz), e_out, gu - 1.38, gu + 1.38, 7.05, 9.35, -0.06, 0.08, "shopfront")
 
     for sy in story_ys:
         # Stacked dark rectangular balcony on East facade (matches far left of refs/av_de_france.jpg!)
@@ -1420,14 +1481,13 @@ def build_salmon_1927(tex_dir: Path, out_glb: Path) -> tuple[int, int]:
         for pi in range(11):
             pu = (bu - bw * 0.5) + bw * (pi / 10.0)
             b.add_oriented_box(p_se, (e_ux, e_uz), e_out, pu - 0.015, pu + 0.015, sy + 0.08, sy + 0.96, 1.08, 1.12, "dark_iron")
-        b.add_oriented_box(p_se, (e_ux, e_uz), e_out, bu - 1.15, bu + 1.15, sy, sy + 2.25, -0.08, 0.08, "dark_iron")
-        b.add_oriented_box(p_se, (e_ux, e_uz), e_out, bu - 1.05, bu + 1.05, sy + 0.06, sy + 2.18, -0.04, 0.10, "apt_glass")
-        # Flanking window on SE side
-        wu = 2.2
-        b.add_oriented_box(p_se, (e_ux, e_uz), e_out, wu - 0.65, wu + 0.65, sy + 0.90, sy + 2.25, -0.08, 0.08, "dark_iron")
-        b.add_oriented_box(p_se, (e_ux, e_uz), e_out, wu - 0.57, wu + 0.57, sy + 0.96, sy + 2.18, -0.04, 0.10, "apt_glass")
+        add_balcony_door(p_se, (e_ux, e_uz), e_out, bu, sy, width=2.24, height=2.26)
+        # Flanking recessed Swiss window on SE side (no flat blue rectangle!)
+        add_swiss_window(p_se, (e_ux, e_uz), e_out, 2.2, sy + 0.88, width=1.28, height=1.42, double_casement=True)
 
-    # East rooftop parapet iron railing + rounded barrel-vaulted dormer (matches top-left of av_de_france.jpg!)
+    # East rooftop cornice + parapet iron railing + rounded barrel-vaulted dormer (matches top-left of av_de_france.jpg!)
+    b.add_oriented_box(p_se, (e_ux, e_uz), e_out, -0.14, e_len + 0.14, y_eave - 0.22, y_eave + 0.14, -0.15, 0.30, "concrete_slab")
+    b.add_oriented_box(p_se, (e_ux, e_uz), e_out, -0.16, e_len + 0.16, y_eave + 0.10, y_eave + 0.18, -0.15, 0.34, "zinc_hood")
     b.add_oriented_box(p_se, (e_ux, e_uz), e_out, 0.1, e_len - 0.1, y_eave + 0.85, y_eave + 0.91, -0.04, 0.04, "dark_iron")
     for pi in range(10):
         pu = 0.2 + (e_len - 0.4) * (pi / 9.0)
@@ -1438,6 +1498,25 @@ def build_salmon_1927(tex_dir: Path, out_glb: Path) -> tuple[int, int]:
         depth_back=2.10, depth_front=0.15,
         hood_mat="zinc_hood", frame_mat="dark_iron", glass_mat="apt_glass", segs=10,
     )
+
+    # 4. SOUTH FLANK ARTICULATION (SW -> SE, visible at x~0-12% in av_de_france.png & mly_gare_wsw.png!)
+    # Wrap dark cantilevered restaurant fascia band around SE corner onto South flank
+    b.add_oriented_box(p_sw, (s_ux, s_uz), s_out, -0.10, s_len + 0.10, y_gf_top - 0.10, y_gf_top + 0.25, -0.15, 0.50, "dark_iron")
+    # Ground-floor recessed commercial bays on the striped-stone base
+    for gu in (4.5, 9.8, 15.1):
+        b.add_oriented_box(p_sw, (s_ux, s_uz), s_out, gu - 1.55, gu + 1.55, 6.85, 9.45, -0.10, 0.12, "dark_iron")
+        b.add_oriented_box(p_sw, (s_ux, s_uz), s_out, gu - 1.42, gu + 1.42, 6.95, 9.35, -0.06, 0.08, "shopfront")
+    # 4 upper residential floors x 4 authentic recessed Swiss window columns (frames, sills, shutter boxes, reveals)
+    for sy in story_ys:
+        for wu in (3.2, 7.4, 11.6, 15.8):
+            add_swiss_window(p_sw, (s_ux, s_uz), s_out, wu, sy + 0.88, width=1.34, height=1.44, double_casement=True)
+    # Projecting concrete roof cornice + dark zinc eave drip trim + parapet rail wrapping South eave
+    b.add_oriented_box(p_sw, (s_ux, s_uz), s_out, -0.14, s_len + 0.14, y_eave - 0.22, y_eave + 0.14, -0.15, 0.30, "concrete_slab")
+    b.add_oriented_box(p_sw, (s_ux, s_uz), s_out, -0.16, s_len + 0.16, y_eave + 0.10, y_eave + 0.18, -0.15, 0.34, "zinc_hood")
+    b.add_oriented_box(p_sw, (s_ux, s_uz), s_out, 0.2, s_len - 0.2, y_eave + 0.85, y_eave + 0.91, -0.04, 0.04, "dark_iron")
+    for pi in range(15):
+        pu = 0.2 + (s_len - 0.4) * (pi / 14.0)
+        b.add_oriented_box(p_sw, (s_ux, s_uz), s_out, pu - 0.018, pu + 0.018, y_eave, y_eave + 0.88, -0.03, 0.03, "dark_iron")
 
     obj, tris = b.finalize("AvDeFrance_Salmon_1927")
     return _export_glb(obj, out_glb), tris

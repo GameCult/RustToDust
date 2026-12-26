@@ -21,6 +21,8 @@ import zlib
 from collections import Counter
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[4]
+sys.path.insert(0, str(REPO_ROOT / "tools" / "maps" / "sion"))
+import sion_overrides  # noqa: E402
 SION_DIR = REPO_ROOT / "assets" / "maps" / "sion"
 TILES_DIR = SION_DIR / "tiles"
 KITS_DIR = REPO_ROOT / "assets" / "kits" / "sion"
@@ -631,12 +633,16 @@ def validate_and_filter(candidates: list[dict], rstr: RstrIndex, rcga: RcgaIndex
 
 
 def main() -> int:
+    prop_overrides = sion_overrides.load_prop_overrides(REPO_ROOT, layer="curated")
     rstr = RstrIndex(SION_DIR / "streets_sion.rstr")
     rcga = RcgaIndex(TILES_DIR)
     rdpr = load_rdpr_props(SION_DIR / "props_sion.rdpr")
 
     candidates = build_candidates(rstr, rcga)
     accepted, rejected = validate_and_filter(candidates, rstr, rcga, rdpr)
+    if prop_overrides:
+        accepted = sion_overrides.apply_curated_prop_overrides(accepted, prop_overrides)
+        print(f"Applied {len(prop_overrides)} curated prop override(s) from overrides/props/")
 
     payload = {
         "version": 1,

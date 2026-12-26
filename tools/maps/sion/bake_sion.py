@@ -127,6 +127,7 @@ MAX_SINGLE_TILE_RCGA_BYTES = 2 * 1024 * 1024  # 2 MiB/tile streaming ceiling
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import cga_builder  # noqa: E402
 import mine_swisssurface3d  # noqa: E402
+import sion_overrides  # noqa: E402
 
 
 # ---------------------------------------------------------------------------
@@ -3764,6 +3765,7 @@ def sync_replaced_landmark_bids(
     all_cga_buildings: list[cga_builder.CgaBuildingResult],
     out_dir: Path,
     write_manifests: bool = False,
+    protected_bids: set[int] | None = None,
 ) -> set[int]:
     """
     Match each of the 9 `assets/kits/sion/landmarks/*/placements.json` packs against
@@ -3841,6 +3843,8 @@ def sync_replaced_landmark_bids(
                 matched_bids.append(int(b.building_id))
 
         matched_bids = sorted(set(matched_bids))
+        if protected_bids:
+            matched_bids = [b_id for b_id in matched_bids if b_id not in protected_bids]
         existing_bids = doc.get("replaces_cga_bids")
         if existing_bids != matched_bids:
             if write_manifests:
@@ -3937,6 +3941,10 @@ def bake_cga_city(
 
     rstr_sampler = RstrGroundSampler(out_dir / "streets_sion.rstr", hm)
     sample_fn = lambda xs, zs: sample_heightmap(hm, xs, zs)
+    repo_root = out_dir.parent.parent.parent
+    building_overrides = sion_overrides.load_building_overrides(repo_root)
+    if building_overrides:
+        print(f"[Sion CGA] Loaded {len(building_overrides)} declarative building override(s)")
 
     tlm_footprints = _load_tlm_building_footprints(cache_dir, cE, cN, e0, n0, e1, n1)
     lidar_constraints = mine_swisssurface3d.ensure_landmark_constraints(cache_dir)
@@ -4190,8 +4198,12 @@ def bake_cga_city(
         f"{len(tile_buildings)}/{TILE_GRID*TILE_GRID} 192m tiles | microZones={dict(sorted(micro_counts.items()))}"
     )
 
-    # Sync landmark replaces_cga_bids
-    sync_replaced_landmark_bids(all_cga_buildings, out_dir)
+    overridden_bids = sion_overrides.apply_building_overrides(all_cga_buildings, building_overrides)
+    if overridden_bids:
+        print(f"[Sion CGA] Applied {len(overridden_bids)} building override(s) cleanly (non-destructive post-CGA pass)")
+
+    # Sync landmark replaces_cga_bids (never clobbering active overrides)
+    sync_replaced_landmark_bids(all_cga_buildings, out_dir, protected_bids=overridden_bids)
 
     # Emit lockstep buildings_manifest.json directly from all_cga_buildings in exact 0..N-1 bIdx order
     arch_names = {

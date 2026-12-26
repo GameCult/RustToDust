@@ -10,8 +10,8 @@
     1828
   ],
   "replaces_notes": "Suppress swisstopo bid=1857 (C&A rotunda), bid=1927 (peach-salmon restaurant block with plain west gable & barrel dormers), and bid=1828 (lavender-grey apartment block with iconic pastel geometric mural & semicircular teal balconies).",
-  "total_bytes": 1234172,
-  "total_tris": 10996,
+  "total_bytes": 1612432,
+  "total_tris": 16578,
   "placements": [
     {
       "kit": "landmarks/av_de_france_heroes",

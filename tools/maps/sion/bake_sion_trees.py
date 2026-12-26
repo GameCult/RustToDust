@@ -22,10 +22,14 @@ import math
 import os
 import struct
 import subprocess
+import sys
 import urllib.request
 import zipfile
 import zlib
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import sion_overrides  # noqa: E402
 
 import numpy as np
 try:
@@ -934,11 +938,21 @@ def main() -> None:
                         help="Preserve existing trees_sion.bin and run fast offline alpine hillside fill (0 network downloads)")
     parser.add_argument("--curate-only", action="store_true",
                         help="Apply deterministic Cycle 2 lookdev pruning & landmark framing curation to existing trees_sion.bin")
+    parser.add_argument("--check-freshness", action="store_true",
+                        help="Verify trees_sion.bin is not older than active overrides/foliage/*.json and exit")
     parser.add_argument("--target-trees", type=int, default=19500)
     args = parser.parse_args()
 
     script_dir = Path(__file__).resolve().parent
     sion_dir: Path = args.sion_dir
+    repo_root = sion_dir.parent.parent.parent
+    if args.check_freshness:
+        sion_overrides.check_overrides_freshness(repo_root)
+        print("[TreeBaker] Overrides freshness check PASS")
+        return
+    foliage_overrides = sion_overrides.load_foliage_overrides(repo_root)
+    if foliage_overrides:
+        print(f"[TreeBaker] Loaded {len(foliage_overrides)} foliage override(s) from overrides/foliage/")
     cache_dir: Path = args.cache_dir
     cache_dir.mkdir(parents=True, exist_ok=True)
 
@@ -1007,6 +1021,12 @@ def main() -> None:
             is_blocked_xz, target_total=min(MAX_TREES - 120, max(args.target_trees, 22200)),
         )
         placed = apply_sion_lookdev_tree_curation(placed, hm, is_blocked_xz)
+        if foliage_overrides:
+            placed = sion_overrides.apply_foliage_overrides(
+                placed, foliage_overrides, lambda wx, wz: sample_bilinear(hm, wx, wz),
+                TILE_GRID, HALF_EXTENT_M, TILE_SIZE_M,
+            )
+            print(f"[TreeBaker] Applied {len(foliage_overrides)} foliage override(s) (non-destructive post-curation)")
         placed.sort(key=lambda t: (
             t["tx"], t["tz"],
             morton2d(
@@ -1125,6 +1145,12 @@ def main() -> None:
             is_blocked_xz, target_total=min(MAX_TREES - 120, max(args.target_trees, 22200)),
         )
         placed = apply_sion_lookdev_tree_curation(placed, hm, is_blocked_xz)
+        if foliage_overrides:
+            placed = sion_overrides.apply_foliage_overrides(
+                placed, foliage_overrides, lambda wx, wz: sample_bilinear(hm, wx, wz),
+                TILE_GRID, HALF_EXTENT_M, TILE_SIZE_M,
+            )
+            print(f"[TreeBaker] Applied {len(foliage_overrides)} foliage override(s) (non-destructive post-curation)")
 
         placed.sort(key=lambda t: (
             t["tx"], t["tz"],
@@ -1532,6 +1558,12 @@ def main() -> None:
         is_blocked_xz, target_total=min(MAX_TREES - 120, max(args.target_trees, 22200)),
     )
     placed = apply_sion_lookdev_tree_curation(placed, hm, is_blocked_xz)
+    if foliage_overrides:
+        placed = sion_overrides.apply_foliage_overrides(
+            placed, foliage_overrides, lambda wx, wz: sample_bilinear(hm, wx, wz),
+            TILE_GRID, HALF_EXTENT_M, TILE_SIZE_M,
+        )
+        print(f"[TreeBaker] Applied {len(foliage_overrides)} foliage override(s) (non-destructive post-curation)")
 
     # Sort deterministically by (Tx, Tz, MortonIdx)
     placed.sort(key=lambda t: (
