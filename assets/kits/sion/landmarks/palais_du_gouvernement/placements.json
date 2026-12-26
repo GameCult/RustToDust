@@ -3,8 +3,8 @@
   "kit": "landmarks/palais_du_gouvernement",
   "coordinate_space": "sion_gltf_yup_meters",
   "reference": "pnp_specs/place_de_la_planta.json + refs/place_de_la_planta.jpg",
-  "total_bytes": 292980,
-  "total_tris": 928,
+  "total_bytes": 638428,
+  "total_tris": 5616,
   "placements": [
     {
       "kit": "landmarks/palais_du_gouvernement",
@@ -20,7 +20,23 @@
       "alignToSlope": false,
       "cullDistM": 1200.0,
       "shadow": true,
-      "note": "Palais du Gouvernement neoclassical pediment with weathered gilded Valais crest, ochre pilasters, sandstone cornice, 2nd-floor wrought-iron balcony, grounded plinth & draped roof pennant"
+      "note": "Palais du Gouvernement neoclassical pediment with weathered gilded Valais crest, ochre pilasters, sandstone cornice, 2nd-floor wrought-iron balcony, grounded plinth & 13-star Valais roof pennant"
+    },
+    {
+      "kit": "landmarks/palais_du_gouvernement",
+      "asset": "palais_terrace_railing",
+      "glb": "palais_terrace_railing.glb",
+      "x": -341.0,
+      "y": 45.65,
+      "z": -140.13,
+      "yOffset": 0.0,
+      "yaw_deg": 0.0,
+      "yawDeg": 0.0,
+      "scale": 1.0,
+      "alignToSlope": false,
+      "cullDistM": 900.0,
+      "shadow": true,
+      "note": "Ground-level weathered limestone retaining terrace wall, coping, central stone steps & cheek piers, and wrought-iron balustrade railing along Palais du Gouvernement forecourt"
     }
   ]
 }

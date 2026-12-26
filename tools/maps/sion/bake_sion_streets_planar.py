@@ -137,6 +137,7 @@ TILE_SEAM_OVERLAP_M = 0.010
 KNOWN_ARENA_PITS: tuple[tuple[str, float, float, float, float], ...] = (
     ("sion-plaza-trench-pit", -412.5, -400.5, 692.5, 710.5),
     ("sion-riverbank-foundation-pit", 379.0, 415.0, -48.5, -8.5),
+    ("sion-planta-kiosk-crater", -341.0, -332.0, -113.0, -104.5),
 )
 
 
@@ -2490,10 +2491,11 @@ def _build_planta_inlay_families(poly_plaza, poly_ot=None, bldg_union=None) -> l
 
     # Family 1 (-24 deg from +X, aligned with Palais du Gouvernement terrace) &
     # Family 2 (+34 deg from +X, diagonal cross-bands seen in foreground of place_de_la_planta.jpg).
-    # Tight architectural paired bands (0.42 m main + 0.20 m companion @ 0.62 m center offset).
+    # Crisp architectural paired bands (0.56 m primary + 0.28 m companion @ 0.86 m center offset ->
+    # 0.44 m dark porphyry cobble strip between each pair, unmistakable at grazing perspective).
     families_spec = (
-        (math.radians(-24.0), 8.2, 0.42, 0.20, 0.62),
-        (math.radians(+34.0), 9.6, 0.40, 0.20, 0.60),
+        (math.radians(-24.0), 8.2, 0.56, 0.28, 0.86),
+        (math.radians(+34.0), 9.6, 0.54, 0.26, 0.84),
     )
     out: list[tuple[Polygon, tuple[float, float]]] = []
     claimed = Polygon()
@@ -2893,43 +2895,127 @@ def _emit_tourbillon_cobbled_path(
         r_dir = np.array([n_right[k, 0], 0.0, n_right[k, 1]], dtype=np.float64)
         l_dir = -r_dir
 
-        # 1. Darker, rougher, irregular Valais schist flagstones (SURF_RAIL_BALLAST -> 02_scree_rubble
-        #    dark grey Alpine stone, killing the modern tan interlocking paver ribbon!)
-        #    Worn medieval Alpine step undulation + per-station stone-to-stone AO contrast.
-        und0 = 0.024 * math.sin(u0 * 1.45) + 0.014 * math.cos(u0 * 2.85) + (0.026 if (k % 3 == 0) else 0.0)
-        und1 = 0.024 * math.sin(u1 * 1.45) + 0.014 * math.cos(u1 * 2.85) + (0.026 if ((k + 1) % 3 == 0) else 0.0)
-        verge_w0 = 0.17 + 0.08 * math.sin(u0 * 2.35 + 0.7)
-        verge_w1 = 0.17 + 0.08 * math.sin(u1 * 2.35 + 0.7)
+        # 1. Irregular dark Valais schist flagstone mountain footpath (refs/tourbillon_path.jpg):
+        #    - Continuous pale weathered limestone-mortar bed (`SURF_GRANITE_CURB` @ bright ao=226..242,
+        #      collision-enabled) so crevices between slabs read as bright pale Valais mortar.
+        #    - Ragged stone-and-turf left verge (`SURF_ROUNDABOUT_ISLAND` @ ao=250..255 so collar_w == 0.0 ->
+        #      pure alpine turf + soil + scree instead of a wavy tan gravel ribbon!), tucked beneath outer slabs.
+        #    - Individual staggered 3D dark Valais schist flagstones (`SURF_GRANITE_CURB` @ dark cool schist
+        #      ao=96..182 + ~20% worn pale slabs ao=196..218) with organic step drops every ~3rd course.
+        step_lift0 = 0.028 if (k % 3 == 0) else 0.0
+        step_lift1 = 0.028 if ((k + 1) % 3 == 0) else 0.0
+        und0 = 0.020 * math.sin(u0 * 1.45) + 0.012 * math.cos(u0 * 2.85) + step_lift0
+        und1 = 0.020 * math.sin(u1 * 1.45) + 0.012 * math.cos(u1 * 2.85) + step_lift1
+        verge_w0 = 0.28 + 0.12 * math.sin(u0 * 2.35 + 0.7)
+        verge_w1 = 0.28 + 0.12 * math.sin(u1 * 2.35 + 0.7)
 
-        sl0 = _pt3(k, -hwl0 - verge_w0, -0.15)
-        sl1 = _pt3(k + 1, -hwl1 - verge_w1, -0.15)
-        dl0 = _pt3(k, -hwl0, und0 - 0.022)
-        dl1 = _pt3(k + 1, -hwl1, und1 - 0.022)
-        dc0 = _pt3(k, 0.0, und0 + 0.028)
-        dc1 = _pt3(k + 1, 0.0, und1 + 0.028)
+        sl0 = _pt3(k, -hwl0 - verge_w0, -0.14)
+        sl1 = _pt3(k + 1, -hwl1 - verge_w1, -0.14)
+        dl0 = _pt3(k, -hwl0, und0 - 0.024)
+        dl1 = _pt3(k + 1, -hwl1, und1 - 0.024)
+        dc0 = _pt3(k, 0.0, und0 + 0.012)
+        dc1 = _pt3(k + 1, 0.0, und1 + 0.012)
         dr0 = _pt3(k, +hwr0, und0 - 0.020)
         dr1 = _pt3(k + 1, +hwr1, und1 - 0.020)
-        sr0 = _pt3(k, +hwr0 + 0.48, +0.06)
-        sr1 = _pt3(k + 1, +hwr1 + 0.48, +0.06)
+        sr0 = _pt3(k, +hwr0 + 0.52, +0.06)
+        sr1 = _pt3(k + 1, +hwr1 + 0.52, +0.06)
 
-        ao_c = int(round(212 + 24 * math.sin(k * 1.73 + 0.5) + 12 * math.cos(k * 3.11)))
-        ao_c = max(176, min(244, ao_c))
-        ao_l = max(150, ao_c - 28)
-        ao_r = max(150, ao_c - 32)
-
-        # Left ragged stone-and-turf verge (SURF_ROUNDABOUT_ISLAND blends 02_scree_rubble + 01_alpine_turf,
-        # eliminating the sharp geometric paver chamfer and organically feathering into the left hillside)
+        # Left organic alpine turf-and-scree verge (ao >= 250 disables pale gravel collar in shader!)
         tb.add_quad_up(sl0, dl0, dl1, sl1, u0, u1, -hwl0 - verge_w0, -hwl0,
-                       SURF_ROUNDABOUT_ISLAND, PATH_FEAT, 18, ao_a=232, ao_b=196, add_collision=False)
-        # Main walkable Valais schist flagstone tread (left + right irregular crowned halves, collision-enabled)
+                       SURF_ROUNDABOUT_ISLAND, PATH_FEAT, 18, ao_a=255, ao_b=248, add_collision=False)
+        # Continuous pale limestone-mortar bed underneath flagstones (collision-enabled)
         tb.add_quad_up(dl0, dc0, dc1, dl1, u0, u1, -hwl0, 0.0,
-                       SURF_RAIL_BALLAST, PATH_FEAT, 18, ao_a=ao_l, ao_b=ao_c, add_collision=emit_collision)
+                       SURF_GRANITE_CURB, PATH_FEAT, 18, ao_a=218, ao_b=238, add_collision=emit_collision)
         tb.add_quad_up(dc0, dr0, dr1, dc1, u0, u1, 0.0, +hwr0,
-                       SURF_RAIL_BALLAST, PATH_FEAT, 18, ao_a=ao_c, ao_b=ao_r, add_collision=emit_collision)
+                       SURF_GRANITE_CURB, PATH_FEAT, 18, ao_a=238, ao_b=214, add_collision=emit_collision)
         # Right schist-to-cliff toe tuck (tucked directly into the rising limestone cliff face, zero green ditch)
-        tb.add_quad_up(dr0, sr0, sr1, dr1, u0, u1, +hwr0, +hwr0 + 0.48,
-                       SURF_RAIL_BALLAST, PATH_FEAT, 18, ao_a=172, ao_b=122, add_collision=False)
+        tb.add_quad_up(dr0, sr0, sr1, dr1, u0, u1, +hwr0, +hwr0 + 0.52,
+                       SURF_GRANITE_CURB, PATH_FEAT, 18, ao_a=152, ao_b=108, add_collision=False)
         n_tris += 8
+
+        # 1b. Sculpted staggered irregular dark Valais schist flagstone slabs (2-3 irregular stones per course,
+        #     separated by 5-7 cm pale mortar crevices, with bevel risers & ragged turf-verge stones).
+        def _pt3_interp(t_s: float, lat: float, dy: float) -> np.ndarray:
+            px = pts[k, 0] + (pts[k + 1, 0] - pts[k, 0]) * t_s
+            pz = pts[k, 1] + (pts[k + 1, 1] - pts[k, 1]) * t_s
+            nrx = n_right[k, 0] + (n_right[k + 1, 0] - n_right[k, 0]) * t_s
+            nrz = n_right[k, 1] + (n_right[k + 1, 1] - n_right[k, 1]) * t_s
+            nrl = max(1e-6, math.hypot(nrx, nrz))
+            nrx /= nrl
+            nrz /= nrl
+            yp = y_path[k] + (y_path[k + 1] - y_path[k]) * t_s
+            und = und0 + (und1 - und0) * t_s
+            return np.array([px + nrx * lat, yp + und + dy, pz + nrz * lat], dtype=np.float64)
+
+        def _h01(a: int, b: int) -> float:
+            v = math.sin(a * 127.1 + b * 311.7 + 0.37) * 43758.5453
+            return v - math.floor(v)
+
+        n_stones = 3 if (k % 2 == 0) else 2
+        hwl_m = 0.5 * (hwl0 + hwl1)
+        hwr_m = 0.5 * (hwr0 + hwr1)
+        span_w = hwl_m + hwr_m
+        # Stagger stone widths irregularly across the path
+        cuts = [-hwl_m]
+        for si in range(1, n_stones):
+            frac = si / float(n_stones) + (_h01(k, si * 13) - 0.5) * 0.16
+            cuts.append(-hwl_m + span_w * max(0.18, min(0.82, frac)))
+        cuts.append(+hwr_m)
+
+        is_step_course = (k % 3 == 0)
+        for si in range(n_stones):
+            h1 = _h01(k * 7 + si, 11)
+            h2 = _h01(k * 7 + si, 29)
+            h3 = _h01(k * 7 + si, 53)
+            h4 = _h01(k * 7 + si, 89)
+            gap_l = 0.028 + 0.022 * h1
+            gap_r = 0.028 + 0.022 * h2
+            # Leftmost stone juts organically out into the turf verge; rightmost tucks toward cliff toe
+            lat_l0 = cuts[si] + (-(0.04 + 0.12 * h3) if si == 0 else gap_l)
+            lat_r0 = cuts[si + 1] - (-(0.04 + 0.06 * h4) if si == n_stones - 1 else gap_r)
+            if lat_r0 - lat_l0 < 0.14:
+                continue
+            # Slight organic polygon skew per corner
+            lat_l1 = lat_l0 + (h2 - 0.5) * 0.09
+            lat_r1 = lat_r0 + (h1 - 0.5) * 0.09
+            ts0 = 0.06 + 0.09 * h3
+            ts1 = 0.94 - 0.09 * h4
+            if ts1 - ts0 < 0.35:
+                ts0, ts1 = 0.08, 0.92
+            slab_h = 0.028 + 0.016 * h1 + (0.016 if is_step_course else 0.0)
+            # Dark cool Valais schist slabs (ao 96..178) with ~22% weathered sunlit grey slabs (192..216)
+            if h4 > 0.78:
+                ao_slab = int(round(192 + 24 * h2))
+            else:
+                ao_slab = int(round(98 + 80 * h2))
+            ao_edge = max(68, ao_slab - 38)
+            u_stone = (k * 3.17 + si * 1.91) % 200.0
+
+            q00 = _pt3_interp(ts0, lat_l0, slab_h)
+            q10 = _pt3_interp(ts0, lat_r0, slab_h)
+            q11 = _pt3_interp(ts1, lat_r1, slab_h - (0.008 if is_step_course else 0.0))
+            q01 = _pt3_interp(ts1, lat_l1, slab_h - (0.008 if is_step_course else 0.0))
+            # Top face of Valais schist flagstone
+            tb.add_quad_up(q00, q10, q11, q01, u_stone, u_stone + 0.45, lat_l0, lat_r0,
+                           SURF_GRANITE_CURB, PATH_FEAT, 18, ao_a=ao_slab, ao_b=max(80, ao_slab - 12),
+                           add_collision=False)
+            n_tris += 2
+            # Downhill front riser bevel (makes Alpine stone steps read with real 3D shadow!)
+            b01 = _pt3_interp(min(0.99, ts1 + 0.04), lat_l1, -0.012)
+            b11 = _pt3_interp(min(0.99, ts1 + 0.04), lat_r1, -0.012)
+            f_dir = np.array([tang[k, 0], 0.35, tang[k, 1]], dtype=np.float64)
+            tb.add_quad_oriented(b01, b11, q11, q01, u_stone, u_stone + 0.45, 0.0, 0.05,
+                                 f_dir, SURF_GRANITE_CURB, PATH_FEAT, 18, ao0=ao_edge, ao1=ao_slab - 14,
+                                 add_collision=False)
+            n_tris += 2
+            # Left ragged outer stone edge bevel (sinks stone into alpine turf verge)
+            if si == 0:
+                bl0 = _pt3_interp(ts0, lat_l0 - 0.04, -0.022)
+                bl1 = _pt3_interp(ts1, lat_l1 - 0.04, -0.022)
+                tb.add_quad_oriented(bl1, bl0, q00, q01, u_stone, u_stone + 0.45, 0.0, 0.05,
+                                     l_dir + np.array([0.0, 0.35, 0.0]), SURF_GRANITE_CURB, PATH_FEAT, 18,
+                                     ao0=ao_edge, ao1=ao_slab - 18, add_collision=False)
+                n_tris += 2
 
         # 2. Weathered rusted tubular iron pipe handrail mounted along the RIGHT limestone cliff face
         #    (matches refs/tourbillon_path.jpg: dark rusted pipe bolted directly into rockface, no concrete curb box)
@@ -3267,6 +3353,188 @@ def _rasterize_polys_mask(polys: list[Polygon], res: int = C2_GRID_RES) -> np.nd
     return mask
 
 
+def _feather_urban_road_embankments(
+    hm_05m: np.ndarray,
+    lidar_field: LidarGroundField,
+    nonrail_paved: Polygon,
+    bldg_union: Polygon,
+    water_mask_2048: np.ndarray | None = None,
+    poly_road_bridge: Polygon | None = None,
+    poly_rail_bridge: Polygon | None = None,
+    feather_m: float = 3.5,
+) -> int:
+    """
+    Smooth stepped urban road & sidewalk embankment seams in `hm_05m` along exposed outer
+    boundaries of ground-level paved decks (`nonrail_paved`), eliminating jagged low-poly
+    triangle cliff steps where sidewalks drop to adjacent parcels/ditches.
+
+    Strictly preserves:
+      - Real retaining walls (`hm - h_deck >= 0.72 m`, e.g., Majorie coursed masonry >= 0.80 m)
+      - Steep limestone cliffs (`slope_hm >= 0.85`)
+      - Rivers/water bodies, building interiors, and elevated bridge footprints
+    """
+    if hm_05m is None or hm_05m.shape[0] < C2_GRID_RES or hm_05m.shape[1] < C2_GRID_RES or nonrail_paved.is_empty:
+        return 0
+    t0 = time.perf_counter()
+    paved_6k = _rasterize_polys_mask(_iter_polys(nonrail_paved), res=C2_GRID_RES)
+    if not np.any(paved_6k):
+        return 0
+
+    excl = np.zeros((C2_GRID_RES, C2_GRID_RES), dtype=bool)
+    if bldg_union is not None and not bldg_union.is_empty:
+        excl |= _rasterize_polys_mask(_iter_polys(bldg_union), res=C2_GRID_RES)
+    if water_mask_2048 is not None and water_mask_2048.shape[0] == 2048:
+        w6k = np.repeat(np.repeat(water_mask_2048.astype(bool), 3, axis=0), 3, axis=1)
+        excl |= ndimage.binary_dilation(w6k, iterations=2)
+    br_polys = []
+    for bg in (poly_road_bridge, poly_rail_bridge):
+        if bg is not None and not bg.is_empty:
+            br_polys.extend(_iter_polys(bg))
+    if br_polys:
+        br_6k = _rasterize_polys_mask(br_polys, res=C2_GRID_RES)
+        excl |= ndimage.binary_dilation(br_6k, iterations=4)
+
+    dist_px, nearest_idx = ndimage.distance_transform_edt(~paved_6k, return_indices=True)
+    dist_m = dist_px.astype(np.float32) * np.float32(C2_CELL_M)
+    in_band = (~paved_6k) & (~excl) & (dist_m > 0.0) & (dist_m <= np.float32(feather_m))
+    if not np.any(in_band):
+        return 0
+
+    h_deck_near = lidar_field.smooth[nearest_idx[0], nearest_idx[1]].astype(np.float32)
+    hm_f32 = hm_05m[:C2_GRID_RES, :C2_GRID_RES].astype(np.float32)
+    gy, gx = np.gradient(hm_f32, C2_CELL_M, C2_CELL_M)
+    slope_hm = np.hypot(gx, gy)
+
+    dy = hm_f32 - h_deck_near
+    # Only feather sub-retaining-wall parcel/ditch seams: [-1.50 m drop .. +0.72 m gentle swell]
+    # and strictly off steep cliffs (slope < 0.85) so Majorie & hill retaining walls stay 100% intact.
+    seam_mask = in_band & (dy >= np.float32(-1.50)) & (dy <= np.float32(0.72)) & (slope_hm < np.float32(0.85))
+    if not np.any(seam_mask):
+        return 0
+
+    # Smooth C1 radial cosine ramp + smooth dy edge taper (zero step discontinuity at thresholds)
+    t_r = np.clip(dist_m / np.float32(feather_m), 0.0, 1.0)
+    w_r = np.float32(0.5) * (np.float32(1.0) + np.cos(np.float32(math.pi) * t_r))
+    # Taper smoothly to 0 as dy approaches +0.72 (uphill retaining wall zone) or -1.50 (deep ravine)
+    w_up = np.clip((np.float32(0.72) - dy) / np.float32(0.22), 0.0, 1.0)
+    w_dn = np.clip((dy - np.float32(-1.50)) / np.float32(0.40), 0.0, 1.0)
+    w_slp = np.clip((np.float32(0.85) - slope_hm) / np.float32(0.25), 0.0, 1.0)
+    w = np.where(seam_mask, w_r * w_up * w_dn * w_slp, np.float32(0.0))
+
+    # Target elevation right at sidewalk edge: 3 cm below deck so terrain meets sidewalk flush
+    # without poking through AND triggers Cut 3's flush_rim_6k (-0.50 m cutout guard).
+    h_target = h_deck_near - np.float32(0.03)
+    hm_new = hm_f32 * (np.float32(1.0) - w) + h_target * w
+
+    # Gentle anti-facet Gaussian smoothing strictly inside the 3.5 m embankment collar so coarse
+    # terrain LOD triangles never form diagonal sawtooth cliff steps beside roads/sidewalks.
+    active = w > np.float32(0.02)
+    if np.any(active):
+        w_blur = np.where(active, np.float32(0.75) * np.sin(np.float32(math.pi) * t_r) * w_up * w_dn * w_slp, np.float32(0.0))
+        hm_blur = ndimage.gaussian_filter(hm_new, sigma=1.1, mode="nearest")
+        hm_new = hm_new * (np.float32(1.0) - w_blur) + hm_blur * w_blur
+
+    n_mod = int(np.count_nonzero(active))
+    hm_05m[:C2_GRID_RES, :C2_GRID_RES] = hm_new
+    if hm_05m.shape[0] > C2_GRID_RES:
+        hm_05m[C2_GRID_RES:, :C2_GRID_RES] = hm_new[-1:, :]
+    if hm_05m.shape[1] > C2_GRID_RES:
+        hm_05m[:C2_GRID_RES, C2_GRID_RES:] = hm_new[:, -1:]
+    print(
+        f"  [EmbankmentFeather] smoothed {n_mod:,} px ({feather_m:.1f}m collar, dy in [-1.50,+0.72]m) "
+        f"in {time.perf_counter() - t0:.2f}s"
+    )
+    return n_mod
+
+
+def _smooth_civic_plaza_and_parvis(
+    hm_05m: np.ndarray,
+    lidar_field: LidarGroundField,
+    bldg_union: Polygon,
+) -> None:
+    """
+    Smooth residual Class-2 LiDAR surface-clutter mounds and DEM creases in two flagship civic zones:
+      1) Place de la Planta & Palais du Gouvernement terrace front (x in [-445..-325], z in [-165..-42]):
+         locks flat plaza cobbles tightly to the smooth bare-earth `hm_05m` plane (after filling the
+         `(-336, -108)` kiosk crater), killing the +/-0.35 m terrace-front cobble waves.
+      2) Cathedral Notre-Dame du Glarier south parvis (x in [-312..-248], z in [-240..-192]):
+         smooths the 35.83 -> 34.55 m parvis crease and levels the lawn-to-cobble curb transition
+         so curbs and parvis decks sit flush without tilted/buried sawtooth edges.
+    Strictly preserves buildings and steep slopes/walls.
+    """
+    if hm_05m is None or hm_05m.shape[0] < C2_GRID_RES or hm_05m.shape[1] < C2_GRID_RES:
+        return
+    t0 = time.perf_counter()
+    hm_f = hm_05m[:C2_GRID_RES, :C2_GRID_RES].astype(np.float32)
+    sm_f = lidar_field.smooth.astype(np.float32)
+    bldg_6k = (
+        _rasterize_polys_mask(_iter_polys(bldg_union), res=C2_GRID_RES)
+        if (bldg_union is not None and not bldg_union.is_empty)
+        else np.zeros((C2_GRID_RES, C2_GRID_RES), dtype=bool)
+    )
+
+    def _apply_zone(
+        name: str,
+        x0: float, x1: float, z0: float, z1: float,
+        max_slope: float,
+        hm_sigma: float,
+        c2_sigma: float,
+        hm_pull_w: float,
+        feather_m: float = 3.0,
+    ) -> None:
+        ix0 = max(2, int(math.floor((x0 + HALF_EXTENT_M) / C2_CELL_M)))
+        ix1 = min(C2_GRID_RES - 3, int(math.ceil((x1 + HALF_EXTENT_M) / C2_CELL_M)))
+        iz0 = max(2, int(math.floor((z0 + HALF_EXTENT_M) / C2_CELL_M)))
+        iz1 = min(C2_GRID_RES - 3, int(math.ceil((z1 + HALF_EXTENT_M) / C2_CELL_M)))
+        if ix1 <= ix0 + 4 or iz1 <= iz0 + 4:
+            return
+        sub_hm = hm_f[iz0 : iz1 + 1, ix0 : ix1 + 1].copy()
+        sub_c2 = sm_f[iz0 : iz1 + 1, ix0 : ix1 + 1].copy()
+        sub_b = bldg_6k[iz0 : iz1 + 1, ix0 : ix1 + 1]
+        gy, gx = np.gradient(sub_hm, C2_CELL_M, C2_CELL_M)
+        slp = np.hypot(gx, gy)
+        # Smooth cosine box feather so there is zero step at the zone boundary
+        ph, pw = sub_hm.shape
+        fpx = max(2.0, feather_m / C2_CELL_M)
+        wx = np.minimum(np.arange(pw, dtype=np.float32), np.arange(pw - 1, -1, -1, dtype=np.float32))
+        wz = np.minimum(np.arange(ph, dtype=np.float32), np.arange(ph - 1, -1, -1, dtype=np.float32))
+        wx = np.float32(0.5) * (np.float32(1.0) - np.cos(np.float32(math.pi) * np.clip(wx / fpx, 0.0, 1.0)))
+        wz = np.float32(0.5) * (np.float32(1.0) - np.cos(np.float32(math.pi) * np.clip(wz / fpx, 0.0, 1.0)))
+        w_box = wz[:, None] * wx[None, :]
+        w_slp = np.clip((np.float32(max_slope) - slp) / np.float32(0.08), 0.0, 1.0)
+        w = np.where(~sub_b, w_box * w_slp, np.float32(0.0))
+
+        hm_out = sub_hm
+        if hm_sigma > 0.0:
+            hm_blur = ndimage.gaussian_filter(sub_hm, sigma=hm_sigma, mode="nearest")
+            hm_out = sub_hm * (np.float32(1.0) - w) + hm_blur * w
+            hm_f[iz0 : iz1 + 1, ix0 : ix1 + 1] = hm_out
+
+        c2_target = sub_c2 * np.float32(1.0 - hm_pull_w) + hm_out * np.float32(hm_pull_w)
+        if c2_sigma > 0.0:
+            c2_target = ndimage.gaussian_filter(c2_target, sigma=c2_sigma, mode="nearest")
+        c2_out = sub_c2 * (np.float32(1.0) - w) + c2_target * w
+        sm_f[iz0 : iz1 + 1, ix0 : ix1 + 1] = c2_out
+        print(
+            f"  [CivicSmooth] {name}: px={int(np.count_nonzero(w > 0.05)):,} "
+            f"max|dHM|={float(np.max(np.abs(hm_out - sub_hm))):.3f}m "
+            f"max|dC2|={float(np.max(np.abs(c2_out - sub_c2))):.3f}m"
+        )
+
+    # 1. Place de la Planta & Palais terrace front (bare-earth HM is already a crisp smooth plane)
+    _apply_zone("planta_terrace", -445.0, -325.0, -165.0, -42.0, max_slope=0.22, hm_sigma=0.8, c2_sigma=1.6, hm_pull_w=0.85)
+    # 2. Cathedral Notre-Dame du Glarier south parvis (smooth parvis crease & level curb/lawn border)
+    _apply_zone("cathedral_parvis", -312.0, -248.0, -240.0, -192.0, max_slope=0.25, hm_sigma=3.0, c2_sigma=2.4, hm_pull_w=0.80)
+
+    hm_05m[:C2_GRID_RES, :C2_GRID_RES] = hm_f
+    if hm_05m.shape[0] > C2_GRID_RES:
+        hm_05m[C2_GRID_RES:, :C2_GRID_RES] = hm_f[-1:, :]
+    if hm_05m.shape[1] > C2_GRID_RES:
+        hm_05m[:C2_GRID_RES, C2_GRID_RES:] = hm_f[:, -1:]
+    lidar_field.smooth[:, :] = sm_f
+    print(f"  [CivicSmooth] done in {time.perf_counter() - t0:.2f}s")
+
+
 # ---------------------------------------------------------------------------
 # Planar Partition Core (shared by CLI baker & unit tests)
 # ---------------------------------------------------------------------------
@@ -3481,6 +3749,9 @@ def build_planar_streets(
     def _y_island(x: float, z: float) -> float:
         return lidar_field.sample_scalar(x, z, use_raw=True)
 
+    if hm_05m is not None:
+        _smooth_civic_plaza_and_parvis(hm_05m, lidar_field, bldg_union)
+
     print(f"[Planar] Built disjoint 2D layers in {time.perf_counter() - t0:.2f}s — triangulating tiles...")
 
     # Emit planar layers (tighter edge/steiner density for crisp Class-2 LiDAR fit)
@@ -3495,24 +3766,45 @@ def build_planar_streets(
     )
     print(f"  [Layer] asphalt={n_cw:,} tris ({time.perf_counter() - t_l:.2f}s)")
     t_l = time.perf_counter()
+    # Partition Place de la Planta's warm porphyry cobble field inside PLANTA_INLAY_BOX so it emits
+    # rich warm SURF_OLD_TOWN_PAVES @ ao=212 (matching refs/place_de_la_planta.jpg and suppressing
+    # SURF_PLAZA_PAVES's competing procedural stripe pattern) with strictly 0.0000 m^2 overlap.
+    planta_field_parts = [
+        g.intersection(PLANTA_INLAY_BOX).buffer(0)
+        for g in (poly_plaza, poly_ot)
+        if not g.is_empty
+    ]
+    planta_field_parts = [g for g in planta_field_parts if not g.is_empty]
+    poly_planta_field = unary_union(planta_field_parts).buffer(0) if planta_field_parts else Polygon()
+    poly_ot_emit = poly_ot.difference(poly_planta_field).buffer(0) if (not poly_ot.is_empty and not poly_planta_field.is_empty) else poly_ot
+    poly_plaza_emit = poly_plaza.difference(poly_planta_field).buffer(0) if (not poly_plaza.is_empty and not poly_planta_field.is_empty) else poly_plaza
+
     n_ot = _emit_planar_layer_tiles(
-        tiles, lidar_field, poly_ot, SURF_OLD_TOWN_PAVES, max_edge=2.2, steiner_step=2.5,
+        tiles, lidar_field, poly_ot_emit, SURF_OLD_TOWN_PAVES, max_edge=2.2, steiner_step=2.5,
         y_fn=_y_flat_c2, ao_val=232, hw_dm_default=25, emit_collision=emit_collision,
     )
+    if not poly_planta_field.is_empty:
+        n_ot += _emit_planar_layer_tiles(
+            tiles, lidar_field, poly_planta_field, SURF_OLD_TOWN_PAVES, max_edge=2.8, steiner_step=3.4,
+            y_fn=_y_flat_c2, ao_val=210, hw_dm_default=35, emit_collision=emit_collision,
+        )
     print(f"  [Layer] old_town={n_ot:,} tris ({time.perf_counter() - t_l:.2f}s)")
     t_l = time.perf_counter()
     n_plz = _emit_planar_layer_tiles(
-        tiles, lidar_field, poly_plaza, SURF_PLAZA_PAVES, max_edge=3.2, steiner_step=3.8,
+        tiles, lidar_field, poly_plaza_emit, SURF_PLAZA_PAVES, max_edge=3.2, steiner_step=3.8,
         y_fn=_y_flat_c2, ao_val=236, hw_dm_default=50, emit_collision=emit_collision,
     )
     print(f"  [Layer] plaza={n_plz:,} tris ({time.perf_counter() - t_l:.2f}s)")
     t_l = time.perf_counter()
     n_inlays = 0
     for fam_poly, fam_axis in planta_inlay_families:
+        # Crisp bright pale dressed Valais granite bands (ao=255, +5mm proud) against dark warm
+        # porphyry cobbles (ao=210) -> >2.0x luminance contrast with 0.0000 m^2 overlap and
+        # tight vertex budget (no thin border-ring triangulation explosion).
         n_inlays += _emit_planar_layer_tiles(
-            tiles, lidar_field, fam_poly, SURF_GRANITE_CURB, max_edge=1.6, steiner_step=2.0,
-            y_fn=_y_flat_c2, ao_val=230, hw_dm_default=30, emit_collision=emit_collision,
-            uv_axis=fam_axis,
+            tiles, lidar_field, fam_poly, SURF_GRANITE_CURB, max_edge=2.2, steiner_step=2.6,
+            y_fn=lambda x, z: _y_flat_c2(x, z) + 0.005, ao_val=255, hw_dm_default=30,
+            emit_collision=emit_collision, uv_axis=fam_axis,
         )
     if not poly_gp_inlay.is_empty:
         # Clean, flat, matte light-grey beveled granite slabs with crisp mortar joints:
@@ -3688,15 +3980,6 @@ def build_planar_streets(
     )
     pitch_y, stade_rect_poly = _emit_stade_pitch(tiles, lidar_field, stade_pitch)
 
-    # Real mortared Valais cobbled Tourbillon cliff path, limestone parapet wall & iron handrail
-    do_tourbillon = (hm_05m is not None) if emit_tourbillon_path is None else bool(emit_tourbillon_path)
-    n_tourbillon_tris = 0
-    if do_tourbillon:
-        n_tourbillon_tris, _ = _emit_tourbillon_cobbled_path(
-            tiles, lidar_field, hm_05m=hm_05m, emit_collision=emit_collision
-        )
-        print(f"  [Layer] tourbillon_cobbled_path={n_tourbillon_tris:,} tris")
-
     poly_curbs = cw_plus_curb.intersection(raised_for_curb.buffer(CURB_TOTAL_W_M + 0.08)) if (not cw_plus_curb.is_empty and not raised_for_curb.is_empty) else Polygon()
     paved_union = unary_union([
         g for g in (
@@ -3706,13 +3989,34 @@ def build_planar_streets(
         ) if not g.is_empty
     ])
 
-    # Watertight vertical outer skirts (FEAT_OUTER_SKIRT, render-only) along exposed outer boundaries
-    # of all non-rail paved decks so outer edges can never expose a skybox crack when terrain is cut.
-    n_deck_skirts = 0
     nonrail_polys = []
     for g in (poly_cw, poly_ot, poly_plaza, poly_inlays, poly_sw, poly_island, poly_curbs):
         nonrail_polys.extend(_iter_polys(g))
     nonrail_paved = unary_union(nonrail_polys).buffer(0) if nonrail_polys else Polygon()
+
+    # Smooth stepped urban road/sidewalk embankment seams in hm_05m BEFORE Tourbillon cliff sculpt
+    # so Tourbillon's own sculpted limestone cliff & slope remain 100% authoritative.
+    if hm_05m is not None and not nonrail_paved.is_empty:
+        _feather_urban_road_embankments(
+            hm_05m, lidar_field, nonrail_paved, bldg_union,
+            water_mask_2048=water_mask_2048,
+            poly_road_bridge=poly_road_bridge,
+            poly_rail_bridge=poly_rail_bridge,
+        )
+
+    # Real mortared Valais schist Tourbillon cliff path & iron handrail
+    do_tourbillon = (hm_05m is not None) if emit_tourbillon_path is None else bool(emit_tourbillon_path)
+    n_tourbillon_tris = 0
+    if do_tourbillon:
+        n_tourbillon_tris, _ = _emit_tourbillon_cobbled_path(
+            tiles, lidar_field, hm_05m=hm_05m, emit_collision=emit_collision
+        )
+        print(f"  [Layer] tourbillon_cobbled_path={n_tourbillon_tris:,} tris")
+
+    # Watertight tucked outer skirts (FEAT_OUTER_SKIRT, render-only) along exposed outer boundaries
+    # of all non-rail paved decks: flush top edge (-4mm) with subtle 8 cm outward batter into the
+    # feathered embankment so outer edges never show protruding sawtooth curb slabs or skybox cracks.
+    n_deck_skirts = 0
     if not nonrail_paved.is_empty and nonrail_paved.boundary is not None:
         exposed_b = nonrail_paved.boundary
         if not bldg_union.is_empty:
@@ -3722,6 +4026,7 @@ def build_planar_streets(
         if not poly_stairs.is_empty:
             exposed_b = exposed_b.difference(poly_stairs.buffer(0.15))
         nr_prep = prep(nonrail_paved)
+        hm_ok = hm_05m is not None and hm_05m.shape[0] >= C2_GRID_RES and hm_05m.shape[1] >= C2_GRID_RES
         for ls in _iter_lines(exposed_b):
             if ls.length < 0.3:
                 continue
@@ -3740,28 +4045,39 @@ def build_planar_streets(
                 tb = _tile_for_xz(tiles, mx, mz)
                 if tb is None:
                     continue
-                ya = lidar_field.sample_scalar(ax, az) + 0.015
-                yb = lidar_field.sample_scalar(bx, bz) + 0.015
+                ya = lidar_field.sample_scalar(ax, az) - 0.004
+                yb = lidar_field.sample_scalar(bx, bz) - 0.004
+                is_flush = False
                 y_bot_a = ya - 0.55
                 y_bot_b = yb - 0.55
-                p_ba = np.array([ax, y_bot_a, az], dtype=np.float64)
-                p_bb = np.array([bx, y_bot_b, bz], dtype=np.float64)
+                if hm_ok:
+                    ix_o = max(0, min(C2_GRID_RES - 1, int(round((mx + onx * 0.35 + HALF_EXTENT_M) / C2_CELL_M))))
+                    iz_o = max(0, min(C2_GRID_RES - 1, int(round((mz + onz * 0.35 + HALF_EXTENT_M) / C2_CELL_M))))
+                    hm_out = float(hm_05m[iz_o, ix_o])
+                    is_flush = abs(0.5 * (ya + yb) - hm_out) <= 0.28
+                    y_bot_a = min(ya - 0.55, hm_out - 0.25)
+                    y_bot_b = min(yb - 0.55, hm_out - 0.25)
+                batter = 0.08 if is_flush else 0.04
+                p_ba = np.array([ax + onx * batter, y_bot_a, az + onz * batter], dtype=np.float64)
+                p_bb = np.array([bx + onx * batter, y_bot_b, bz + onz * batter], dtype=np.float64)
                 p_tb = np.array([bx, yb, bz], dtype=np.float64)
                 p_ta = np.array([ax, ya, az], dtype=np.float64)
-                out_dir = np.array([onx, 0.15, onz], dtype=np.float64)
-                in_dir = np.array([-onx, 0.15, -onz], dtype=np.float64)
-                # Double-sided vertical skirt (cull_back-proof from both sidewalk & exterior sides)
+                out_dir = np.array([onx, 0.22, onz], dtype=np.float64)
+                in_dir = np.array([-onx, 0.22, -onz], dtype=np.float64)
+                sk_surf = SURF_SIDEWALK_GRANITE if is_flush else SURF_GRANITE_CURB
+                ao_b, ao_t = (165, 208) if is_flush else (150, 190)
+                # Double-sided tucked skirt (cull_back-proof from both sidewalk & exterior sides)
                 tb.add_quad_oriented(
                     p_ba, p_bb, p_tb, p_ta,
                     0.0, L, 0.0, 0.55,
-                    out_dir, SURF_GRANITE_CURB, FEAT_OUTER_SKIRT, 20,
-                    ao0=155, ao1=195, add_collision=False,
+                    out_dir, sk_surf, FEAT_OUTER_SKIRT, 20,
+                    ao0=ao_b, ao1=ao_t, add_collision=False,
                 )
                 tb.add_quad_oriented(
                     p_bb, p_ba, p_ta, p_tb,
                     L, 0.0, 0.0, 0.55,
-                    in_dir, SURF_GRANITE_CURB, FEAT_OUTER_SKIRT, 20,
-                    ao0=155, ao1=195, add_collision=False,
+                    in_dir, sk_surf, FEAT_OUTER_SKIRT, 20,
+                    ao0=ao_b, ao1=ao_t, add_collision=False,
                 )
                 n_deck_skirts += 2
 

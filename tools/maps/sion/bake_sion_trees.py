@@ -784,8 +784,11 @@ def apply_sion_lookdev_tree_curation(
     """
     # 1. LDV-L2: Prune Tourbillon path upper-ridge sightline-blocking stems
     #    (camera at (241.35, 157.70, -512.0) looking WSW toward Sion & Mont d'Orge)
+    #    + Cycle 5: Feather distant southern mountainside scatter seam behind Valere (Z>920, Y>26)
     pruned_tourbillon = 0
     converted_valere = 0
+    feathered_south = 0
+    converted_south_conifer = 0
     kept: list[dict] = []
     for t in placed:
         wx, wy, wz = t["x"], t["y"], t["z"]
@@ -793,6 +796,28 @@ def apply_sion_lookdev_tree_curation(
         if (185.0 <= wx <= 230.0) and (-520.0 <= wz <= -476.0) and (wy >= 140.0):
             pruned_tourbillon += 1
             continue
+        # Cycle 5 (valere_tourbillon_hills_clear): Smoothly feather & conifer-blend the distant southern
+        # mountainside behind Valere (Z>920, Y>26) so it never forms an isolated pale-green speckled patch
+        # that stops abruptly against the outer Alps backdrop at Z=1536m.
+        if wz > 920.0 and wy > 26.0:
+            n_contour = (
+                0.55 * math.sin(wx * 0.0065 + wz * 0.0042 + 1.1)
+                + 0.45 * math.cos(wx * 0.0155 - wz * 0.0110 + 0.6)
+            )
+            eff_z = wz + n_contour * 130.0
+            eff_y = wy + n_contour * 28.0
+            # Fade density smoothly from 100% at eff_z=960m down to 0% by eff_z=1320m (or eff_y=145m)
+            t_z = max(0.0, min(1.0, (1320.0 - eff_z) / 360.0))
+            t_y = max(0.0, min(1.0, (148.0 - eff_y) / 118.0))
+            keep_p = (t_z * t_z * (3.0 - 2.0 * t_z)) * (t_y * t_y * (3.0 - 2.0 * t_y))
+            if deterministic_rng(wx * 1.31 + 17.4, wz * 0.97 - 63.8) > keep_p:
+                feathered_south += 1
+                continue
+            if t["species"] not in (SP_PICEA_ABIES, SP_CEDRUS, SP_SEQUOIADENDRON):
+                t = dict(t)
+                t["species"] = SP_PICEA_ABIES
+                t["height"] = min(t["height"], 13.5)
+                converted_south_conifer += 1
         # LDV-L1: Convert the 3 foreground conifers in valere_majorie_clear into golden-autumn broadleaves
         if ((abs(wx - 32.06) < 2.0 and abs(wz - (-216.02)) < 2.0)
                 or (abs(wx - 21.86) < 2.0 and abs(wz - (-226.80)) < 2.0)
@@ -811,41 +836,42 @@ def apply_sion_lookdev_tree_curation(
     # 2. LDV-L3, LDV-L4 & Cycle 3: Curated photo-registered landmark framing trees (idempotent by proximity)
     #    Tuple: (wx, wz, height_m, radius_m, species, variant, yaw_rad)
     CURATED_LANDMARK_TREES = [
-        # --- Place de la Planta (Palais du Gouvernement balustrade & framing, Cycle 3 fuller silhouettes) ---
+        # --- Place de la Planta (Palais du Gouvernement balustrade & framing, Cycle 5 denser rounded plums + clear pediment) ---
         # 13 organically varied dark purple-burgundy ornamental plums (Prunus cerasifera 'Nigra')
-        # varied heights (7.8..12.2m), crown fullness, and yaw rotations strictly inside [-360.5,-340.5]x[-151.0,-119.5]
-        (-356.2, -145.4,  8.6, 0.26, SP_QUERCUS_PUBESCENS, 0, 0.42),
-        (-354.9, -142.8, 11.4, 0.35, SP_QUERCUS_PUBESCENS, 1, 1.87),
-        (-353.6, -140.2,  9.3, 0.28, SP_QUERCUS_PUBESCENS, 0, 3.15),
-        (-352.3, -137.8, 12.1, 0.36, SP_QUERCUS_PUBESCENS, 1, 4.62),
-        (-351.2, -135.4, 10.2, 0.31, SP_QUERCUS_PUBESCENS, 0, 5.74),
-        (-350.0, -132.8, 11.9, 0.35, SP_QUERCUS_PUBESCENS, 1, 1.12),
-        (-348.8, -130.2,  9.4, 0.29, SP_QUERCUS_PUBESCENS, 0, 2.58),
-        (-347.8, -127.6, 11.2, 0.34, SP_QUERCUS_PUBESCENS, 1, 4.05),
-        (-347.6, -125.0,  8.4, 0.25, SP_QUERCUS_PUBESCENS, 0, 5.31),
-        (-346.4, -123.2, 10.7, 0.33, SP_QUERCUS_PUBESCENS, 1, 0.78),
-        (-344.6, -121.6,  8.2, 0.26, SP_QUERCUS_PUBESCENS, 0, 2.24),
+        # lush low rounded heights (7.2..9.8m) hugging the balustrade so the 2nd/3rd floors & gold pediment breathe
+        (-356.2, -145.4,  8.0, 0.26, SP_QUERCUS_PUBESCENS, 0, 0.42),
+        (-354.9, -142.8,  9.5, 0.34, SP_QUERCUS_PUBESCENS, 1, 1.87),
+        (-353.6, -140.2,  8.4, 0.28, SP_QUERCUS_PUBESCENS, 0, 3.15),
+        (-352.3, -137.8,  9.8, 0.35, SP_QUERCUS_PUBESCENS, 1, 4.62),
+        (-351.2, -135.4,  8.8, 0.30, SP_QUERCUS_PUBESCENS, 0, 5.74),
+        (-350.0, -132.8,  9.6, 0.34, SP_QUERCUS_PUBESCENS, 1, 1.12),
+        (-348.8, -130.2,  8.5, 0.29, SP_QUERCUS_PUBESCENS, 0, 2.58),
+        (-347.8, -127.6,  9.4, 0.33, SP_QUERCUS_PUBESCENS, 1, 4.05),
+        (-347.6, -125.0,  7.8, 0.25, SP_QUERCUS_PUBESCENS, 0, 5.31),
+        (-346.4, -123.2,  9.1, 0.32, SP_QUERCUS_PUBESCENS, 1, 0.78),
+        (-344.6, -121.6,  7.6, 0.26, SP_QUERCUS_PUBESCENS, 0, 2.24),
         # Second inner-front stagger plums with lower varied crowns to close balustrade gaps organically
-        (-352.6, -141.6,  7.8, 0.24, SP_QUERCUS_PUBESCENS, 1, 3.71),
-        (-349.0, -131.6,  8.9, 0.28, SP_QUERCUS_PUBESCENS, 0, 5.09),
-        # Twin tall prominent Italian cypresses flanking the central pediment/balcony (routed to arch 8)
-        (-349.6, -137.4, 14.8, 0.23, SP_PICEA_ABIES, 0, 0.8),
-        (-348.2, -134.4, 15.2, 0.23, SP_PICEA_ABIES, 1, 2.3),
+        (-352.6, -141.6,  7.2, 0.24, SP_QUERCUS_PUBESCENS, 1, 3.71),
+        (-349.0, -131.6,  8.0, 0.28, SP_QUERCUS_PUBESCENS, 0, 5.09),
+        # Twin Italian cypresses cleanly flanking the 2nd-floor central balcony BELOW the cornice & gold pediment (routed to arch 8)
+        (-350.2, -138.4, 11.2, 0.22, SP_PICEA_ABIES, 0, 0.8),
+        (-347.8, -133.4, 11.5, 0.22, SP_PICEA_ABIES, 1, 2.3),
         # Far-left and far-right lush green broadleaf framing groves (matching refs/place_de_la_planta.jpg)
         (-364.0, -162.0, 14.8, 0.40, SP_QUERCUS_PUBESCENS, 0, 1.2),
         (-361.2, -156.5, 13.2, 0.36, SP_QUERCUS_PUBESCENS, 1, 2.8),
         (-334.0, -102.0, 11.4, 0.32, SP_QUERCUS_PUBESCENS, 1, 3.9),
         (-337.2, -108.5, 10.6, 0.30, SP_QUERCUS_PUBESCENS, 0, 5.2),
-        # --- Avenue de France (golden-autumn boulevard plane row + left Italian cypress) ---
+        # --- Avenue de France (lush overlapping golden-autumn boulevard plane row + left Italian cypress) ---
         # Left tall upright Italian cypress behind roundabout & clear of traffic light (routed to arch 8)
-        (-455.0,  417.5, 11.0, 0.21, SP_PICEA_ABIES, 0, 1.1),
-        # 6 golden-autumn boulevard plane trees (routed to arch 10)
-        (-426.0,  402.0, 10.8, 0.30, SP_PLATANUS_ACERIFOLIA, 0, 0.5),
-        (-440.0,  403.0, 11.4, 0.32, SP_PLATANUS_ACERIFOLIA, 1, 1.9),
-        (-453.0,  399.5, 11.8, 0.34, SP_PLATANUS_ACERIFOLIA, 0, 3.2),
-        (-467.0,  395.5, 12.2, 0.34, SP_PLATANUS_ACERIFOLIA, 1, 4.4),
-        (-482.0,  391.0, 11.8, 0.32, SP_PLATANUS_ACERIFOLIA, 0, 5.6),
-        (-497.0,  387.5, 11.2, 0.30, SP_PLATANUS_ACERIFOLIA, 1, 0.9),
+        (-455.0,  417.5, 11.2, 0.22, SP_PICEA_ABIES, 0, 1.1),
+        # 7 golden-autumn boulevard plane trees (routed to arch 10) forming a full continuous avenue canopy
+        (-426.0,  402.0, 11.6, 0.32, SP_PLATANUS_ACERIFOLIA, 0, 0.5),
+        (-440.0,  403.0, 12.2, 0.34, SP_PLATANUS_ACERIFOLIA, 1, 1.9),
+        (-453.0,  399.5, 12.6, 0.35, SP_PLATANUS_ACERIFOLIA, 0, 3.2),
+        (-460.0,  397.5, 12.4, 0.34, SP_PLATANUS_ACERIFOLIA, 1, 2.5),
+        (-467.0,  395.5, 13.0, 0.35, SP_PLATANUS_ACERIFOLIA, 1, 4.4),
+        (-482.0,  391.0, 12.4, 0.33, SP_PLATANUS_ACERIFOLIA, 0, 5.6),
+        (-497.0,  387.5, 11.8, 0.31, SP_PLATANUS_ACERIFOLIA, 1, 0.9),
         # --- Cathedral Notre-Dame de Sion (iconic buttress cypress + pink rose bush + left broadleaf, LDV-L4A) ---
         # Tall lush dark-green Italian cypress beside nave/transept buttress (routed to arch 8, low skirt)
         (-258.5, -220.5, 11.2, 0.22, SP_PICEA_ABIES, 0, 2.1),
@@ -893,6 +919,7 @@ def apply_sion_lookdev_tree_curation(
 
     print(
         f"  [LookdevCurate] Pruned {pruned_tourbillon} Tourbillon sightline stems, "
+        f"feathered {feathered_south} / conifer-blended {converted_south_conifer} south-slope trees, "
         f"converted {converted_valere} Valere foreground conifers->broadleaf, "
         f"placed {added_curated} LDV-L3 landmark framing trees (total={len(kept):,d})"
     )

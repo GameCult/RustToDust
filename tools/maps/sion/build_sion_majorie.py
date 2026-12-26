@@ -155,9 +155,9 @@ def _generate_textures(tex_dir: Path) -> dict[str, dict[str, Path]]:
         _save_image_compact(r3, p_r, quality=74, is_data=True)
         out[key] = {"base": p_b, "norm": p_n, "rough": p_r}
 
-    # 1. Muted Weathered Grey-Taupe Valais Rubble Fieldstone (matching majorie_burgenwelt.jpg!)
-    #    Irregular dry-laid/lime-mortared rubble stones with subtle cool-grey & warm-taupe stone diversity,
-    #    soft weathered lime mortar (NOT high-contrast dark-brown brick wallpaper!).
+    # 1. Rough Dry-Laid Valais Rubble Fieldstone (warm sunlit Valais limestone warmth vs cool mortar shadow!)
+    #    Non-uniform variable course heights + strong dual-scale organic stone warp + weathered lime-wash patches
+    #    completely kills repetitive block tiling!
     def make_valais_rubble(
         key: str,
         rows: int,
@@ -168,19 +168,24 @@ def _generate_textures(tex_dir: Path) -> dict[str, dict[str, Path]]:
         mortar_rgb_val: tuple[float, float, float],
         streak_amt: float = 0.12,
         moss_amt: float = 0.09,
-        warp_scale: float = 0.58,
-        norm_str: float = 4.4,
+        warp_scale: float = 0.72,
+        norm_str: float = 4.8,
         q: int = 82,
     ):
-        # Strong organic warping breaks horizontal brick regularity into authentic irregular rubble fieldstone!
-        warp_y = (_fbm(S, S, 6, 3, seed_base) - 0.5) * warp_scale
-        warp_x = (_fbm(S, S, 8, 3, seed_base + 1) - 0.5) * (warp_scale * 0.90)
-        ry = yy * rows + warp_y
-        ri = np.floor(ry).astype(np.int32) % rows
-        rf = ry - np.floor(ry)
         rng = np.random.default_rng(seed_base + 2)
+        # Non-uniform variable course heights (mix of tall fieldstone bands & thin schist leveling courses!)
+        row_h_weights = rng.uniform(0.62, 1.48, size=rows).astype(np.float32)
+        row_h_weights /= row_h_weights.sum()
+        row_edges = np.concatenate([[0.0], np.cumsum(row_h_weights)])
+        # Strong dual-scale organic warp breaks horizontal alignment into rough dry-laid Valais rubble!
+        warp_y = (_fbm(S, S, 5, 4, seed_base) - 0.5) * (warp_scale / float(rows)) + (_fbm(S, S, 14, 3, seed_base + 9) - 0.5) * (0.28 / float(rows))
+        warp_x = (_fbm(S, S, 6, 4, seed_base + 1) - 0.5) * (warp_scale * 0.95) + (_fbm(S, S, 16, 2, seed_base + 10) - 0.5) * 0.26
+        yy_w = (yy + warp_y) % 1.0
+        ri = np.clip(np.searchsorted(row_edges, yy_w, side="right") - 1, 0, rows - 1).astype(np.int32)
+        rf = (yy_w - row_edges[ri]) / np.maximum(row_h_weights[ri], 1e-4)
+
         row_off = rng.random(rows).astype(np.float32)
-        row_scale = rng.uniform(0.75, 1.35, size=rows).astype(np.float32)
+        row_scale = rng.uniform(0.65, 1.45, size=rows).astype(np.float32)
         cx = (xx * row_scale[ri] + row_off[ri]) * cols + warp_x
         ci = np.floor(cx).astype(np.int32) % cols
         cf = cx - np.floor(cx)
@@ -189,75 +194,104 @@ def _generate_textures(tex_dir: Path) -> dict[str, dict[str, Path]]:
         blk_wrm = rng.random((rows, cols)).astype(np.float32)
         blk_gry = rng.random((rows, cols)).astype(np.float32)
 
-        # Irregular weathered lime-mortar crevices
-        m_y = np.clip(1.0 - np.minimum(rf, 1.0 - rf) / 0.14, 0.0, 1.0)
-        m_x = np.clip(1.0 - np.minimum(cf, 1.0 - cf) / 0.10, 0.0, 1.0)
+        # Irregular deep dry-laid crevices + occasional chinking fractures
+        n_grain = _fbm(S, S, 32, 4, seed_base + 3)
+        n_macro = _fbm(S, S, 3, 4, seed_base + 4)
+        n_blotch = _fbm(S, S, 8, 3, seed_base + 5)
+        j_jit = (n_grain - 0.5) * 0.045
+        m_y = np.clip(1.0 - (np.minimum(rf, 1.0 - rf) + j_jit) / 0.15, 0.0, 1.0)
+        m_x = np.clip(1.0 - (np.minimum(cf, 1.0 - cf) + j_jit) / 0.11, 0.0, 1.0)
         mortar = np.maximum(m_y, m_x)
 
-        n_grain = _fbm(S, S, 30, 4, seed_base + 3)
-        n_macro = _fbm(S, S, 4, 3, seed_base + 4)
-        n_blotch = _fbm(S, S, 9, 3, seed_base + 5)
-        n_streak_lo = _tileable_value_noise(S, S, 2, 16, seed_base + 6)
-        n_streak_hi = _tileable_value_noise(S, S, 4, 38, seed_base + 7)
-        streaks = np.clip((n_streak_lo * 0.60 + n_streak_hi * 0.40 - 0.46) * 1.35, 0.0, 1.0) * streak_amt
-        lichen = np.clip((_fbm(S, S, 10, 3, seed_base + 8) - 0.58) * 1.5, 0.0, moss_amt)
+        # Subtle weathered lime-mortar wash patches (authentic Majorie plaster-remnant blotches!)
+        lime_wash = np.clip((_fbm(S, S, 4, 3, seed_base + 11) - 0.56) * 1.45, 0.0, 0.34)
+        n_streak_lo = _tileable_value_noise(S, S, 2, 14, seed_base + 6)
+        n_streak_hi = _tileable_value_noise(S, S, 4, 34, seed_base + 7)
+        streaks = np.clip((n_streak_lo * 0.58 + n_streak_hi * 0.42 - 0.46) * 1.35, 0.0, 1.0) * streak_amt
+        lichen = np.clip((_fbm(S, S, 10, 3, seed_base + 8) - 0.56) * 1.6, 0.0, moss_amt)
 
         tone = (
             mean_tone
-            + 0.13 * (blk_val[ri, ci] - 0.5)
-            + 0.10 * (n_macro - 0.5)
-            + 0.07 * (n_blotch - 0.5)
-            + 0.05 * (n_grain - 0.5)
+            + 0.17 * (blk_val[ri, ci] - 0.5)
+            + 0.12 * (n_macro - 0.5)
+            + 0.08 * (n_blotch - 0.5)
+            + 0.06 * (n_grain - 0.5)
             - streaks
         )
         wrm = blk_wrm[ri, ci]
         gry = blk_gry[ri, ci]
+        # Warm sunlit Valais limestone warmth (golden-buff ochre stones mixed with alpine silver-grey schist)
         stone_rgb = np.stack([
-            tone * (rgb_mult[0] + 0.05 * wrm - 0.05 * gry) + lichen * 0.06,
-            tone * (rgb_mult[1] + 0.02 * wrm - 0.02 * gry) + lichen * 0.08,
-            tone * (rgb_mult[2] - 0.03 * wrm + 0.05 * gry) + lichen * 0.04,
+            tone * (rgb_mult[0] + 0.09 * wrm - 0.06 * gry) + lichen * 0.07,
+            tone * (rgb_mult[1] + 0.04 * wrm - 0.03 * gry) + lichen * 0.09,
+            tone * (rgb_mult[2] - 0.05 * wrm + 0.06 * gry) + lichen * 0.04,
         ], axis=-1)
-        mortar_rgb = np.array(mortar_rgb_val, dtype=np.float32) * (0.86 + 0.20 * n_grain[..., None])
-        base_st = stone_rgb * (1.0 - mortar[..., None] * 0.62) + mortar_rgb * (mortar[..., None] * 0.62)
-        h_st = (0.48 + 0.34 * blk_val[ri, ci] + 0.22 * n_grain) * (1.0 - mortar * 0.80)
-        r_st = np.clip(0.87 + 0.08 * n_grain + 0.05 * mortar + streaks * 0.10, 0.80, 0.99)
+        # Blend subtle warm-buff weathered lime-mortar wash patches across irregular rubble
+        wash_rgb = np.array([0.46, 0.43, 0.38], dtype=np.float32) * (0.90 + 0.18 * n_grain[..., None])
+        stone_rgb = stone_rgb * (1.0 - lime_wash[..., None] * 0.42) + wash_rgb * (lime_wash[..., None] * 0.42)
+        # Cool slate-blue-grey recessed mortar shadow contrasting against warm sunlit limestone faces!
+        mortar_rgb = np.array(mortar_rgb_val, dtype=np.float32) * (0.82 + 0.22 * n_grain[..., None])
+        base_st = stone_rgb * (1.0 - mortar[..., None] * 0.72) + mortar_rgb * (mortar[..., None] * 0.72)
+        h_st = (0.46 + 0.38 * blk_val[ri, ci] + 0.24 * n_grain) * (1.0 - mortar * 0.86)
+        r_st = np.clip(0.88 + 0.07 * n_grain + 0.05 * mortar + streaks * 0.10, 0.80, 0.99)
         save_set(key, base_st, h_st, r_st, norm_str=norm_str, q=q)
         return base_st, h_st, r_st
 
-    # 1a. Musée d'Art Wing: muted grey-taupe weathered Valais rubble limestone
+    # 1a. Musée d'Art Wing: warm sunlit buff-ochre Valais rubble limestone vs cool mortar shadow
     base_st, h_st, r_st = make_valais_rubble(
-        "valais_rubble_musee", rows=26, cols=14, seed_base=101,
-        mean_tone=0.40, rgb_mult=(1.02, 0.99, 0.93), mortar_rgb_val=(0.30, 0.29, 0.27),
-        streak_amt=0.11, moss_amt=0.08, warp_scale=0.56, norm_str=4.4, q=82,
+        "valais_rubble_musee", rows=22, cols=12, seed_base=101,
+        mean_tone=0.44, rgb_mult=(1.07, 1.01, 0.89), mortar_rgb_val=(0.21, 0.23, 0.26),
+        streak_amt=0.11, moss_amt=0.08, warp_scale=0.78, norm_str=4.8, q=82,
     )
-    # 1b. Main Vidomnat Keep: slightly lighter weathered cool-grey/pale-taupe rubble fieldstone
+    # 1b. Main Vidomnat Keep: slightly lighter warm sunlit limestone fieldstone vs cool slate-grey mortar
     make_valais_rubble(
-        "valais_rubble_keep", rows=24, cols=13, seed_base=115,
-        mean_tone=0.43, rgb_mult=(1.01, 0.99, 0.95), mortar_rgb_val=(0.32, 0.31, 0.29),
-        streak_amt=0.12, moss_amt=0.07, warp_scale=0.54, norm_str=4.3, q=82,
+        "valais_rubble_keep", rows=20, cols=11, seed_base=115,
+        mean_tone=0.46, rgb_mult=(1.06, 1.01, 0.91), mortar_rgb_val=(0.22, 0.24, 0.27),
+        streak_amt=0.12, moss_amt=0.07, warp_scale=0.76, norm_str=4.7, q=82,
     )
-    # 1c. Stair Turret, Front Gatehouse & East Wing: slightly cooler weathered grey alpine rubble
+    # 1c. Stair Turret, Front Gatehouse & East Wing: warm-taupe alpine rubble with cool shadowed crevices
     make_valais_rubble(
-        "valais_rubble_turret", rows=28, cols=15, seed_base=131,
-        mean_tone=0.38, rgb_mult=(0.99, 0.98, 0.96), mortar_rgb_val=(0.27, 0.26, 0.25),
-        streak_amt=0.13, moss_amt=0.10, warp_scale=0.60, norm_str=4.6, q=82,
+        "valais_rubble_turret", rows=24, cols=13, seed_base=131,
+        mean_tone=0.42, rgb_mult=(1.05, 1.00, 0.91), mortar_rgb_val=(0.20, 0.22, 0.25),
+        streak_amt=0.13, moss_amt=0.10, warp_scale=0.82, norm_str=4.9, q=82,
     )
-    # 1d. Low Stepped Garden Terrace Wall & Bastion: coarse dry-laid grey Valais rubble with moss & rain streaks
+    # 1d. Low Stepped Garden Terrace Wall & Bastion: coarse dry-laid Valais rubble with moss & rain streaks
     make_valais_rubble(
-        "valais_rubble_rampart", rows=20, cols=11, seed_base=147,
-        mean_tone=0.39, rgb_mult=(0.98, 0.98, 0.95), mortar_rgb_val=(0.25, 0.25, 0.24),
-        streak_amt=0.17, moss_amt=0.18, warp_scale=0.68, norm_str=5.0, q=82,
+        "valais_rubble_rampart", rows=18, cols=10, seed_base=147,
+        mean_tone=0.42, rgb_mult=(1.04, 1.00, 0.90), mortar_rgb_val=(0.19, 0.21, 0.24),
+        streak_amt=0.16, moss_amt=0.18, warp_scale=0.88, norm_str=5.2, q=82,
     )
 
     # 2. Deeper weathered rubble stone for cliff plinths & retaining skirts
-    moss = np.clip((_fbm(S, S, 5, 3, 121) - 0.46) * 1.45, 0.0, 0.34)
+    moss = np.clip((_fbm(S, S, 5, 3, 121) - 0.44) * 1.50, 0.0, 0.36)
     base_dk = np.stack([
         base_st[..., 0] * 0.72 * (1.0 - moss) + 0.14 * moss,
-        base_st[..., 1] * 0.72 * (1.0 - moss) + 0.16 * moss,
-        base_st[..., 2] * 0.74 * (1.0 - moss) + 0.12 * moss,
+        base_st[..., 1] * 0.72 * (1.0 - moss) + 0.17 * moss,
+        base_st[..., 2] * 0.74 * (1.0 - moss) + 0.11 * moss,
     ], axis=-1)
     r_dk = np.clip(r_st + 0.05, 0.86, 0.99)
-    save_set("valais_rubble_dark", base_dk, h_st, r_dk, norm_str=4.6, q=80)
+    save_set("valais_rubble_dark", base_dk, h_st, r_dk, norm_str=4.8, q=80)
+
+    # 2b. Sculpted Valais Alpine Bedrock Cliff Rock (for rocky cliff-skirt transitions under curtain wall & bastion!)
+    nr1 = _fbm(S, S, 4, 4, 151)
+    nr2 = _fbm(S, S, 12, 4, 152)
+    nr3 = _fbm(S, S, 28, 3, 153)
+    # Diagonal alpine gneiss/schist geological strata & deep fractured rock crevices
+    strata = np.sin((yy * 9.0 + xx * 3.5 + nr1 * 2.8) * math.pi * 2.0) * 0.5 + 0.5
+    crack_a = np.clip((0.065 - np.abs(((yy * 5.0 + xx * 2.2 + nr2 * 1.4) % 1.0) - 0.5)) / 0.045, 0.0, 1.0)
+    crack_b = np.clip((0.055 - np.abs(((xx * 6.0 - yy * 3.0 + nr2 * 1.6) % 1.0) - 0.5)) / 0.040, 0.0, 1.0)
+    cracks = np.maximum(crack_a, crack_b * 0.85)
+    cliff_moss = np.clip((_fbm(S, S, 6, 3, 154) - 0.48) * 1.65, 0.0, 0.42)
+    ochre_vein = np.clip((_fbm(S, S, 5, 3, 155) - 0.52) * 1.45, 0.0, 0.35)
+    rk_tone = 0.26 + 0.14 * (nr1 - 0.5) + 0.10 * (nr2 - 0.5) + 0.07 * (strata - 0.5) + 0.05 * (nr3 - 0.5)
+    base_rk = np.stack([
+        (rk_tone * (1.03 + 0.16 * ochre_vein) * (1.0 - cliff_moss) + 0.14 * cliff_moss) * (1.0 - cracks * 0.58),
+        (rk_tone * (0.99 + 0.08 * ochre_vein) * (1.0 - cliff_moss) + 0.19 * cliff_moss) * (1.0 - cracks * 0.56),
+        (rk_tone * (0.91 - 0.06 * ochre_vein) * (1.0 - cliff_moss) + 0.10 * cliff_moss) * (1.0 - cracks * 0.50),
+    ], axis=-1)
+    h_rk = (0.45 + 0.25 * nr2 + 0.18 * strata + 0.18 * nr3) * (1.0 - cracks * 0.82)
+    r_rk = np.clip(0.90 + 0.07 * nr3 + 0.03 * cracks, 0.86, 0.99)
+    save_set("valais_cliff_rock", base_rk, h_rk, r_rk, norm_str=5.4, q=82)
 
     # 3. Weathered grey-taupe dressed Valais limestone trim (subtle, matches majorie_burgenwelt.jpg!)
     n1 = _fbm(S, S, 8, 4, 141)
@@ -481,6 +515,7 @@ def _build_materials(tex_dir: Path) -> dict[str, bpy.types.Material]:
         "rubble_turret": _make_pbr_mat("majorie_rubble_turret", t["valais_rubble_turret"], spec=0.18),
         "rubble_rampart": _make_pbr_mat("majorie_rubble_rampart", t["valais_rubble_rampart"], spec=0.15),
         "rubble_dark": _make_pbr_mat("majorie_rubble_dark", t["valais_rubble_dark"], spec=0.15),
+        "cliff_rock": _make_pbr_mat("majorie_cliff_rock", t["valais_cliff_rock"], spec=0.12),
         "trim": _make_pbr_mat("majorie_limestone_trim", t["cut_limestone_trim"], spec=0.20),
         "slate": _make_pbr_mat("majorie_slate_roof", t["valais_slate_roof"], metallic=0.06, spec=0.48),
         "glass": _make_pbr_mat("majorie_window_glass", t["medieval_window_glass"], metallic=0.06, spec=0.55),
@@ -1573,6 +1608,167 @@ class MajorieBuilder:
 
         # Low diagonal descending cliff buttress wall on the right foreground of bastion (matching majorie_burgenwelt.jpg!)
         self.add_terrace_wall((-99.8, -273.6), (-93.2, -268.2), y_bot_w=42.0, y_top_w=54.5, thickness=0.72, crenellated=False, batter=0.35)
+
+        # =====================================================================
+        # 6. SCULPTED VALAIS BEDROCK CLIFF-SKIRT APRONS UNDER CURTAIN WALL & BASTION
+        #    Swallows all jagged pale DEM terrain pyramid spikes poking out below
+        #    the curtain wall, gatehouse toe, and round corner bastion!
+        # =====================================================================
+        self.add_sculpted_cliff_apron((-132.0, -254.0), (-119.5, -260.0), y_top_w=59.0, y_bot_w=37.5, out_dir_hint=(0.45, 0.89), out_reach_top=1.85, out_reach_bot=9.2, seed=601)
+        self.add_sculpted_cliff_apron((-119.5, -260.0), (-112.5, -267.2), y_top_w=58.6, y_bot_w=37.5, out_dir_hint=(0.68, 0.73), out_reach_top=1.80, out_reach_bot=9.0, seed=602)
+        self.add_sculpted_cliff_apron((-112.5, -267.2), (-102.6, -273.0), y_top_w=57.2, y_bot_w=37.5, out_dir_hint=(0.52, 0.85), out_reach_top=1.55, out_reach_bot=8.6, seed=603)
+        # Sculpted bedrock crag collar anchoring the round corner bastion turret into Valais rock
+        self.add_cliff_crag_collar(bx, bz, y_top_w=56.6, y_bot_w=37.0, r_top=3.25, r_bot=9.2, segs=16, seed=604)
+        # East cliff rock apron beneath right bastion wall & diagonal cliff buttress
+        self.add_sculpted_cliff_apron((-99.8, -273.6), (-93.2, -268.2), y_top_w=54.2, y_bot_w=37.0, out_dir_hint=(0.62, -0.78), out_reach_top=1.35, out_reach_bot=7.2, seed=605)
+        self.add_sculpted_cliff_apron((-99.6, -276.2), (-95.8, -285.5), y_top_w=56.8, y_bot_w=37.5, out_dir_hint=(0.92, 0.39), out_reach_top=1.30, out_reach_bot=6.8, seed=606)
+
+    def add_sculpted_cliff_apron(
+        self,
+        p0_w: tuple[float, float],
+        p1_w: tuple[float, float],
+        y_top_w: float,
+        y_bot_w: float,
+        out_dir_hint: tuple[float, float],
+        out_reach_top: float = 1.2,
+        out_reach_bot: float = 6.8,
+        seed: int = 601,
+    ):
+        """Multi-tiered organic faceted Valais alpine bedrock outcrop skirt sloping down from curtain wall toe."""
+        x0, z0 = p0_w[0] - ANCHOR_X, p0_w[1] - ANCHOR_Z
+        x1, z1 = p1_w[0] - ANCHOR_X, p1_w[1] - ANCHOR_Z
+        dx, dz = x1 - x0, z1 - z0
+        length = math.hypot(dx, dz)
+        if length < 0.3:
+            return
+        u_dir = (dx / length, dz / length)
+        v_dir = (-dz / length, dx / length)
+        if v_dir[0] * out_dir_hint[0] + v_dir[1] * out_dir_hint[1] < 0.0:
+            v_dir = (-v_dir[0], -v_dir[1])
+        ux, uz = u_dir
+        vx, vz = v_dir
+
+        rng = np.random.default_rng(seed)
+        n_u = max(6, int(length / 1.45))
+        n_tiers = 4
+        yb = y_bot_w - ANCHOR_Y
+        yt = y_top_w - ANCHOR_Y
+
+        # Build organic displaced bedrock grid: (n_tiers + 1) rows x (n_u + 1) columns
+        # Row 0 tucked behind the wall (-0.6m) at y_top; subsequent rows step out & down like natural Valais rock strata!
+        grid: list[list[tuple[float, float, float]]] = []
+        vcol_grid: list[list[tuple[float, float, float, float]]] = []
+        for ti in range(n_tiers + 1):
+            frac = ti / float(n_tiers)
+            row_pts = []
+            row_vcs = []
+            for ui in range(n_u + 1):
+                uf = ui / float(n_u)
+                u_pos = -0.35 + uf * (length + 0.70)
+                if ti == 0:
+                    # Tucked cleanly inside/behind masonry wall toe so zero gap can ever open!
+                    v_off = -0.65
+                    y_val = yt + float(rng.uniform(-0.35, 0.25))
+                    vc = (0.76, 0.74, 0.70, 1.0)
+                elif ti == 1:
+                    # Upper rock ledge jutting out directly below the masonry wall base
+                    v_off = out_reach_top + float(rng.uniform(-0.25, 0.55))
+                    y_val = yt - 0.55 - float(rng.uniform(0.0, 0.75))
+                    vc = (0.86, 0.84, 0.79, 1.0)
+                else:
+                    # Stepped diagonal Valais bedrock crag ledges descending down the cliff
+                    t_sub = (ti - 1) / float(n_tiers - 1)
+                    base_reach = out_reach_top + (out_reach_bot - out_reach_top) * (t_sub ** 0.92)
+                    crag_bump = float(rng.uniform(-0.65, 0.95)) * (0.6 + 0.5 * math.sin(uf * math.pi))
+                    v_off = base_reach + crag_bump
+                    y_val = (yt - 0.8) + (yb - (yt - 0.8)) * (t_sub ** 1.05) + float(rng.uniform(-0.65, 0.65))
+                    ao = 0.84 - 0.30 * t_sub + float(rng.uniform(-0.05, 0.05))
+                    vc = (ao * 0.99, ao * 0.98, ao * 0.94, 1.0)
+                px = x0 + u_pos * ux + v_off * vx
+                pz = z0 + u_pos * uz + v_off * vz
+                row_pts.append((px, y_val, pz))
+                row_vcs.append(vc)
+            grid.append(row_pts)
+            vcol_grid.append(row_vcs)
+
+        ctr = Vector((0.5 * (x0 + x1) - 2.0 * vx, yb - 4.0, 0.5 * (z0 + z1) - 2.0 * vz))
+        for ti in range(n_tiers):
+            for ui in range(n_u):
+                p00 = grid[ti][ui]
+                p10 = grid[ti][ui + 1]
+                p11 = grid[ti + 1][ui + 1]
+                p01 = grid[ti + 1][ui]
+                c00 = vcol_grid[ti][ui]
+                c10 = vcol_grid[ti][ui + 1]
+                c11 = vcol_grid[ti + 1][ui + 1]
+                c01 = vcol_grid[ti + 1][ui]
+                # Emit as crisp faceted rock triangles (organic geological planes!)
+                self._emit_oriented([p00, p10, p11], ctr, "cliff_rock", uv_scale=5.2, vcols=[c00, c10, c11], smooth=False)
+                self._emit_oriented([p00, p11, p01], ctr, "cliff_rock", uv_scale=5.2, vcols=[c00, c11, c01], smooth=False)
+
+        # Close left & right side end-caps back into the cliff so zero open edges show from oblique angles!
+        for ui_end in (0, n_u):
+            for ti in range(n_tiers):
+                p_out0 = grid[ti][ui_end]
+                p_out1 = grid[ti + 1][ui_end]
+                p_in0 = (p_out0[0] - vx * (out_reach_bot + 1.2), p_out0[1], p_out0[2] - vz * (out_reach_bot + 1.2))
+                p_in1 = (p_out1[0] - vx * (out_reach_bot + 1.2), p_out1[1], p_out1[2] - vz * (out_reach_bot + 1.2))
+                self._emit_oriented([p_in0, p_out0, p_out1, p_in1], ctr, "cliff_rock", uv_scale=5.2, vcol=(0.62, 0.61, 0.58, 1.0))
+
+    def add_cliff_crag_collar(
+        self,
+        cx: float,
+        cz: float,
+        y_top_w: float,
+        y_bot_w: float,
+        r_top: float = 3.1,
+        r_bot: float = 7.2,
+        segs: int = 14,
+        seed: int = 604,
+    ):
+        """Sculpted circular/polygonal stepped Valais bedrock crag collar anchoring the round corner bastion."""
+        rng = np.random.default_rng(seed)
+        yb = y_bot_w - ANCHOR_Y
+        yt = y_top_w - ANCHOR_Y
+        n_tiers = 4
+        rings: list[list[tuple[float, float, float]]] = []
+        vcs: list[list[tuple[float, float, float, float]]] = []
+        for ti in range(n_tiers + 1):
+            frac = ti / float(n_tiers)
+            r_ring = []
+            c_ring = []
+            for si in range(segs):
+                a = 2.0 * math.pi * si / float(segs)
+                ca, sa = math.cos(a), math.sin(a)
+                if ti == 0:
+                    rad = r_top - 0.55
+                    y_val = yt
+                    vc = (0.76, 0.74, 0.70, 1.0)
+                elif ti == 1:
+                    rad = r_top + float(rng.uniform(0.15, 0.75))
+                    y_val = yt - float(rng.uniform(0.35, 1.05))
+                    vc = (0.86, 0.84, 0.79, 1.0)
+                else:
+                    t_sub = (ti - 1) / float(n_tiers - 1)
+                    rad = r_top + (r_bot - r_top) * (t_sub ** 0.90) + float(rng.uniform(-0.55, 0.85))
+                    y_val = (yt - 0.8) + (yb - (yt - 0.8)) * (t_sub ** 1.05) + float(rng.uniform(-0.60, 0.60))
+                    ao = 0.84 - 0.30 * t_sub + float(rng.uniform(-0.05, 0.05))
+                    vc = (ao * 0.99, ao * 0.98, ao * 0.94, 1.0)
+                r_ring.append((cx + rad * ca, y_val, cz + rad * sa))
+                c_ring.append(vc)
+            rings.append(r_ring)
+            vcs.append(c_ring)
+
+        ctr = Vector((cx, yb - 4.0, cz))
+        for ti in range(n_tiers):
+            for si in range(segs):
+                sj = (si + 1) % segs
+                p00, p10 = rings[ti][si], rings[ti][sj]
+                p11, p01 = rings[ti + 1][sj], rings[ti + 1][si]
+                c00, c10 = vcs[ti][si], vcs[ti][sj]
+                c11, c01 = vcs[ti + 1][sj], vcs[ti + 1][si]
+                self._emit_oriented([p00, p10, p11], ctr, "cliff_rock", uv_scale=5.2, vcols=[c00, c10, c11], smooth=False)
+                self._emit_oriented([p00, p11, p01], ctr, "cliff_rock", uv_scale=5.2, vcols=[c00, c11, c01], smooth=False)
 
     def finalize_object(self, name: str = "ChateauMajorieVidomnat") -> tuple[bpy.types.Object, int]:
         bmesh.ops.triangulate(self.bm, faces=self.bm.faces[:])

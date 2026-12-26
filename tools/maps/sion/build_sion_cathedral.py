@@ -32,6 +32,7 @@ import argparse
 import json
 import math
 import os
+import struct
 import sys
 import tempfile
 from pathlib import Path
@@ -145,7 +146,7 @@ def _generate_textures(tex_dir: Path) -> dict[str, dict[str, Path]]:
     tex_dir.mkdir(parents=True, exist_ok=True)
     files: dict[str, dict[str, Path]] = {}
 
-    def save_set(name: str, base: np.ndarray, height: np.ndarray, rough: np.ndarray, norm_str: float = 2.6, fmt_base: str = "JPEG", q: int = 84, q_norm: int = 80, q_rough: int = 74):
+    def save_set(name: str, base: np.ndarray, height: np.ndarray, rough: np.ndarray, norm_str: float = 2.6, fmt_base: str = "JPEG", q: int = 80, q_norm: int = 70, q_rough: int = 70):
         ext_b = ".jpg" if fmt_base == "JPEG" else ".png"
         pb = tex_dir / f"{name}_base{ext_b}"
         pn = tex_dir / f"{name}_norm.jpg"
@@ -323,29 +324,32 @@ def _generate_textures(tex_dir: Path) -> dict[str, dict[str, Path]]:
     r_q = 0.82 + 0.12 * nq1 + 0.06 * q_seam
     save_set("quoin_stone", base_q, h_q, r_q, norm_str=2.8, q=82)
 
-    # 3. Darker weathered schist/limestone rubble plinth with rising damp & moss
-    rows_p = 10
-    ry_p = yy * rows_p + (_fbm(S, S, 6, 2, 51) - 0.5) * 0.25
+    # 3. Weathered Valais schist/limestone rubble plinth with basal moss & contact grime
+    rows_p = 9
+    ry_p = yy * rows_p + (_fbm(S, S, 5, 3, 51) - 0.5) * 0.34
     ri_p = np.floor(ry_p).astype(np.int32) % rows_p
     rf_p = ry_p - np.floor(ry_p)
     rng_p = np.random.default_rng(52)
     poff = rng_p.random(rows_p).astype(np.float32)
-    cx_p = (xx + poff[ri_p]) * 7.0 + (_fbm(S, S, 10, 2, 53) - 0.5) * 0.18
+    cx_p = (xx + poff[ri_p]) * 6.5 + (_fbm(S, S, 9, 3, 53) - 0.5) * 0.24
     ci_p = np.floor(cx_p).astype(np.int32) % 7
     cf_p = cx_p - np.floor(cx_p)
     p_var = rng_p.random((rows_p, 7)).astype(np.float32)
-    mp = np.clip(1.0 - np.minimum(np.minimum(rf_p, 1 - rf_p) / 0.065, np.minimum(cf_p, 1 - cf_p) / 0.055), 0.0, 1.0)
-    np_g = _fbm(S, S, 16, 4, 54)
-    moss = np.clip((_fbm(S, S, 6, 3, 55) - 0.52) * 1.5, 0.0, 0.38)
-    pt = 0.29 + 0.14 * (p_var[ri_p, ci_p] - 0.5) + 0.09 * (np_g - 0.5)
+    p_wrm = rng_p.random((rows_p, 7)).astype(np.float32)
+    mp = np.clip(1.0 - np.minimum(np.minimum(rf_p, 1 - rf_p) / 0.072, np.minimum(cf_p, 1 - cf_p) / 0.060), 0.0, 1.0)
+    np_g = _fbm(S, S, 18, 4, 54)
+    np_mac = _fbm(S, S, 4, 3, 56)
+    moss = np.clip((_fbm(S, S, 6, 3, 55) - 0.44) * 1.75, 0.0, 0.48)
+    pt = 0.33 + 0.16 * (p_var[ri_p, ci_p] - 0.5) + 0.10 * (np_mac - 0.5) + 0.09 * (np_g - 0.5)
+    pw = p_wrm[ri_p, ci_p]
     base_p = np.stack([
-        pt * 1.02 * (1 - moss) + 0.16 * moss,
-        pt * 0.99 * (1 - moss) + 0.21 * moss,
-        pt * 0.93 * (1 - moss) + 0.12 * moss,
-    ], axis=-1) * (1.0 - mp[..., None] * 0.58)
-    h_p = (0.5 + 0.35 * p_var[ri_p, ci_p] + 0.25 * np_g) * (1.0 - mp * 0.78)
-    r_p = 0.86 + 0.10 * np_g + 0.04 * mp
-    save_set("plinth_stone", base_p, h_p, r_p, norm_str=4.2, q=82)
+        pt * (1.03 + 0.05 * pw) * (1 - moss) + 0.15 * moss,
+        pt * (1.00 + 0.02 * pw) * (1 - moss) + 0.20 * moss,
+        pt * (0.91 - 0.03 * pw) * (1 - moss) + 0.11 * moss,
+    ], axis=-1) * (1.0 - mp[..., None] * 0.64)
+    h_p = (0.48 + 0.36 * p_var[ri_p, ci_p] + 0.26 * np_g) * (1.0 - mp * 0.82)
+    r_p = 0.88 + 0.08 * np_g + 0.04 * mp
+    save_set("plinth_stone", base_p, h_p, r_p, norm_str=4.5, q=82)
 
     # 4. Steep dark Valaisan grey-blue slate roof (ardoise)
     sr = 22
@@ -406,52 +410,64 @@ def _generate_textures(tex_dir: Path) -> dict[str, dict[str, Path]]:
     r_b = 0.84 + 0.10 * nb + 0.06 * bm
     save_set("brick_spire", base_b, h_b, r_b, norm_str=3.0, q=84)
 
-    # 6. Authentic exterior Gothic leaded stained glass (512x512 — deep muted mosaic + fine lead cames, NO flush crosshatch!)
+    # 6. Authentic exterior Gothic irregular leaded stained glass (512x512 — organic warped diamond/figurative leadwork, ZERO uniform black circles!)
     GW, GH = 512, 512
     gy_g = np.linspace(0.0, 1.0, GH)[:, None]
     gx_g = np.linspace(0.0, 1.0, GW)[None, :]
-    # Subtle fine leaded mosaic grid (rectangular & arched lancet panels + fine iron saddle-bars)
-    pan_x = 12
-    pan_y = 26
-    px_f = (gx_g * pan_x) % 1.0
-    py_f = (gy_g * pan_y) % 1.0
-    px_i = np.floor(gx_g * pan_x).astype(np.int32) % pan_x
-    py_i = np.floor(gy_g * pan_y).astype(np.int32) % pan_y
+    # Multi-frequency organic hand-blown glass & lead-came warp
+    warp_u = (_fbm(GH, GW, 6, 3, 93) - 0.5) * 0.042 + (_fbm(GH, GW, 16, 2, 94) - 0.5) * 0.016
+    warp_v = (_fbm(GH, GW, 6, 3, 95) - 0.5) * 0.032 + (_fbm(GH, GW, 16, 2, 96) - 0.5) * 0.014
+    wu = gx_g + warp_u
+    wv = gy_g + warp_v
+
+    # Fine irregular diamond/lozenge leaded quarry lattice (classic Valais cathedral exterior glass!)
+    diag_a = wu * 14.0 + wv * 24.0
+    diag_b = wu * 14.0 - wv * 24.0
+    da_f = diag_a % 1.0
+    db_f = diag_b % 1.0
+    da_i = np.floor(diag_a).astype(np.int32)
+    db_i = np.floor(diag_b).astype(np.int32)
+    lead_da = np.clip((0.042 - np.minimum(da_f, 1.0 - da_f)) / 0.022, 0.0, 1.0)
+    lead_db = np.clip((0.042 - np.minimum(db_f, 1.0 - db_f)) / 0.022, 0.0, 1.0)
+
+    # Secondary organic irregular polygonal figurative stained-glass divisions (breaks diamond monotony!)
     rng_g = np.random.default_rng(92)
-    pane_v = rng_g.random((pan_y, pan_x)).astype(np.float32)
-    pane_h = rng_g.random((pan_y, pan_x)).astype(np.float32)
-    # Fine lead cames around individual stained-glass quarries + subtle organic floral/medallion leadwork
-    lead_v = np.clip((0.045 - np.minimum(px_f, 1.0 - px_f)) / 0.022, 0.0, 1.0)
-    lead_h = np.clip((0.055 - np.minimum(py_f, 1.0 - py_f)) / 0.025, 0.0, 1.0)
-    # Subtle gothic trefoil/medallion ring leadwork in each vertical tier
-    med_x = ((gx_g * 2.0) % 1.0) - 0.5
-    med_y = ((gy_g * 6.0) % 1.0) - 0.5
-    med_r = np.sqrt(med_x * med_x + med_y * med_y)
-    lead_med = np.clip((0.022 - np.abs(med_r - 0.34)) / 0.012, 0.0, 1.0)
-    # Dark horizontal iron saddle-bars (barlotières) across the lancet
-    saddle = np.clip((0.014 - np.abs((gy_g * 9.0 % 1.0) - 0.5)) / 0.007, 0.0, 1.0)
-    lead = np.maximum(np.maximum(lead_v, lead_h), np.maximum(lead_med * 0.85, saddle))
-    ng = _fbm(GH, GW, 8, 3, 91)
-    # Deep exterior daylight palette: dark muted charcoal-slate, antique oxblood, midnight cobalt & olive-amber (NO bright white glare!)
-    pv = pane_v[py_i, px_i]
-    ph = pane_h[py_i, px_i]
-    is_ruby = (ph < 0.22).astype(np.float32)
-    is_blue = ((ph >= 0.22) & (ph < 0.48)).astype(np.float32)
-    is_amber = ((ph >= 0.48) & (ph < 0.66)).astype(np.float32)
-    is_slate = (ph >= 0.66).astype(np.float32)
-    glass_r = (0.125 * is_ruby + 0.048 * is_blue + 0.105 * is_amber + 0.062 * is_slate) * (0.76 + 0.42 * pv) + 0.018 * ng
-    glass_g = (0.052 * is_ruby + 0.060 * is_blue + 0.084 * is_amber + 0.066 * is_slate) * (0.76 + 0.42 * pv) + 0.016 * ng
-    glass_b = (0.052 * is_ruby + 0.095 * is_blue + 0.050 * is_amber + 0.074 * is_slate) * (0.76 + 0.42 * pv) + 0.020 * ng
-    # Deep recess vignette around edges + heavy arch-hood shadow across upper 38% (gy_g=0 is TOP of lancet!)
-    edge_v = np.clip(1.0 - 0.42 * (np.abs(gx_g - 0.5) * 2.0) ** 2, 0.45, 1.0)
-    arch_hood_sh = np.clip(0.36 + 0.64 * np.clip(gy_g / 0.38, 0.0, 1.0) ** 1.15, 0.36, 1.0)
+    # Deterministic per-quarry color & brightness hash
+    q_hash = ((da_i.astype(np.int64) * 73856093) ^ (db_i.astype(np.int64) * 19349663)) & 0xFFFF
+    pv = ((q_hash * 2654435761) & 0xFFFF).astype(np.float32) / 65535.0
+    ph = (((q_hash + 137) * 2246822519) & 0xFFFF).astype(np.float32) / 65535.0
+
+    # Subtle figurative stained-glass color-wash regions (warm muted burgundy, deep cobalt, antique ochre & dusty grisaille)
+    fig_macro = _fbm(GH, GW, 3, 4, 97)
+    fig_med = _fbm(GH, GW, 7, 3, 98)
+    # Fine irregular curved figurative lead seams along fBM isolines (organic stained-glass drapery!)
+    fig_seam_1 = np.clip((0.011 - np.abs(((fig_macro * 3.5 + fig_med * 0.9) % 1.0) - 0.5)) / 0.006, 0.0, 1.0)
+    # Slender horizontal wrought-iron saddle-bars (barlotières) — delicate & weathered, NOT heavy black grid boxes
+    saddle_pos = (gy_g * 11.0 + 0.18) % 1.0
+    saddle = np.clip((0.009 - np.abs(saddle_pos - 0.5)) / 0.005, 0.0, 1.0) * 0.82
+    lead = np.maximum(np.maximum(lead_da * 0.78, lead_db * 0.78), np.maximum(fig_seam_1 * 0.72, saddle))
+
+    ng = _fbm(GH, GW, 10, 4, 91)
+    dust = _fbm(GH, GW, 5, 3, 99)
+    # Exterior daylight dusty stained-glass palette (matches refs/cathedral_exterior.jpg & Mapillary closeup!)
+    is_ruby = ((ph < 0.24) & (fig_macro > 0.42)).astype(np.float32)
+    is_blue = (((ph >= 0.24) & (ph < 0.50)) | (fig_macro <= 0.42)).astype(np.float32) * (1.0 - is_ruby)
+    is_amber = ((ph >= 0.50) & (ph < 0.72)).astype(np.float32) * (1.0 - is_ruby) * (1.0 - is_blue)
+    is_gris = np.clip(1.0 - is_ruby - is_blue - is_amber, 0.0, 1.0)
+    # Warm-dusty antique exterior stained glass (subtle translucent jewel undertones under alpine dust)
+    glass_r = (0.135 * is_ruby + 0.056 * is_blue + 0.122 * is_amber + 0.078 * is_gris) * (0.74 + 0.46 * pv) + 0.022 * dust
+    glass_g = (0.062 * is_ruby + 0.068 * is_blue + 0.096 * is_amber + 0.080 * is_gris) * (0.74 + 0.46 * pv) + 0.020 * dust
+    glass_b = (0.060 * is_ruby + 0.102 * is_blue + 0.062 * is_amber + 0.086 * is_gris) * (0.74 + 0.46 * pv) + 0.022 * dust
+    # Deep recess vignette around edges + arch-hood shadow across upper 34%
+    edge_v = np.clip(1.0 - 0.36 * (np.abs(gx_g - 0.5) * 2.0) ** 2, 0.52, 1.0)
+    arch_hood_sh = np.clip(0.42 + 0.58 * np.clip(gy_g / 0.34, 0.0, 1.0) ** 1.1, 0.42, 1.0)
     base_g = np.stack([glass_r, glass_g, glass_b], axis=-1) * (edge_v * arch_hood_sh)[..., None]
-    lead_col = np.array([0.024, 0.024, 0.026], dtype=np.float32)
-    base_g = base_g * (1.0 - lead[..., None] * 0.90) + lead_col * (lead[..., None] * 0.90)
-    h_g = 0.40 + 0.12 * pv + 0.48 * lead
-    # Matte-satin aged exterior leaded glass (roughness 0.44+ kills bright sky-mirror flash in upper lancet!)
-    r_g = 0.44 + 0.10 * ng + 0.42 * lead
-    save_set("stained_glass", base_g, h_g, r_g, norm_str=2.6, q=84)
+    lead_col = np.array([0.032, 0.031, 0.033], dtype=np.float32)
+    base_g = base_g * (1.0 - lead[..., None] * 0.86) + lead_col * (lead[..., None] * 0.86)
+    h_g = 0.42 + 0.14 * pv + 0.44 * lead
+    # Dusty antique satin-matte exterior leaded glass
+    r_g = 0.46 + 0.12 * dust + 0.36 * lead
+    save_set("stained_glass", base_g, h_g, r_g, norm_str=2.4, q=84)
 
     # 7. Rich aged dark walnut/oak portal doors (512x512) with crisp forged wrought-iron scrollwork!
     OW = 512
@@ -1121,48 +1137,102 @@ class CathedralBuilder:
                 lz = cz + pz * s * (hw + 0.42) + oz * (reveal_depth + 0.05)
                 self.add_box_rot_y(lx, lz, y_spring - 0.10, y_spring + 0.06, 0.22, 0.22, yaw, "limestone_trim", 2.0)
 
-        # Slender deeply recessed dark-shadowed Gothic stone mullions, pointed lancet sub-arches & apex rosette tracery!
-        d_trac = min(0.14, reveal_depth * 0.24)
-        ao_trac = (0.30, 0.29, 0.28, 1.0)
+        # Authentic carved 3D Gothic stone mullions, pointed trefoil sub-arches & Flamboyant 6-lobed rosette tracery!
+        d_trac = min(0.24, reveal_depth * 0.34)
+        ao_trac = (0.72, 0.71, 0.68, 1.0)
+        ao_trac_side = (0.56, 0.55, 0.52, 1.0)
+
+        def _add_tracery_seg(s0_t: float, y0_t: float, s1_t: float, y1_t: float, bar_w: float = 0.072, bar_d: float = 0.16, overlap: float = 0.015):
+            """Continuous tangent-aligned 3D carved limestone tracery bar in the window plane."""
+            ds_t, dy_t = s1_t - s0_t, y1_t - y0_t
+            seg_l = math.hypot(ds_t, dy_t)
+            if seg_l < 1e-4:
+                return
+            ts_t, ty_t = ds_t / seg_l, dy_t / seg_l
+            ns_t, ny_t = -ty_t * (bar_w * 0.5), ts_t * (bar_w * 0.5)
+            es_t, ey_t = ts_t * overlap, ty_t * overlap
+            poly_t = [
+                (s0_t - es_t - ns_t, y0_t - ey_t - ny_t),
+                (s1_t + es_t - ns_t, y1_t + ey_t - ny_t),
+                (s1_t + es_t + ns_t, y1_t + ey_t + ny_t),
+                (s0_t - es_t + ns_t, y0_t - ey_t + ny_t),
+            ]
+            d_f = d_trac + bar_d * 0.5
+            d_b = max(0.055, d_trac - bar_d * 0.5)
+            f_pts = [(cx + px * sp + ox * d_f, yp, cz + pz * sp + oz * d_f) for sp, yp in poly_t]
+            b_pts = [(cx + px * sp + ox * d_b, yp, cz + pz * sp + oz * d_b) for sp, yp in poly_t]
+            self._add_face(f_pts, "limestone_trim", 2.0, vcol=ao_trac)
+            self._add_face(list(reversed(b_pts)), "limestone_trim", 2.0, vcol=ao_trac_side)
+            for vi in range(4):
+                vj = (vi + 1) % 4
+                self._add_face((b_pts[vi], b_pts[vj], f_pts[vj], f_pts[vi]), "limestone_trim", 2.0, vcol=ao_trac_side)
+
         for m in range(1, mullions + 1):
             frac = m / (mullions + 1) - 0.5
             mx = cx + px * (frac * width) + ox * d_trac
             mz = cz + pz * (frac * width) + oz * d_trac
-            self.add_box_rot_y(mx, mz, y_sill, y_spring + arch_h * 0.20, 0.14, 0.080, yaw, "limestone_trim", 2.0, vcol=ao_trac)
+            self.add_box_rot_y(mx, mz, y_sill, y_spring + arch_h * 0.08, 0.16, 0.095, yaw, "limestone_trim", 2.0, vcol=ao_trac)
+            # Slender moulded stone transom bar at mid-height only on very tall choir/transept lancets? No — real Sion lancets have clean full-height stone mullions!
         if mullions >= 1 and pointed and width >= 1.4 and hood_mould:
-            # Pointed sub-arch cusps springing from mullions to jambs + carved apex rosette/oculus (deeply shadowed!)
+            # 1. Continuous pointed Gothic trefoil sub-arches over each lancet light!
             n_lights = mullions + 1
             light_w = width / n_lights
             for li in range(n_lights):
                 lc_s = -hw + (li + 0.5) * light_w
                 l_hw = light_w * 0.5
-                sub_h = min(l_hw * 1.15, arch_h * 0.48)
-                sub_segs = 4
-                for sk in range(sub_segs):
-                    a0 = math.pi * sk / sub_segs
-                    a1 = math.pi * (sk + 1) / sub_segs
-                    s_a0 = lc_s + l_hw * math.cos(a0)
-                    y_a0 = y_spring + sub_h * math.sin(a0)
-                    s_a1 = lc_s + l_hw * math.cos(a1)
-                    y_a1 = y_spring + sub_h * math.sin(a1)
-                    ms = 0.5 * (s_a0 + s_a1)
-                    my_s = 0.5 * (y_a0 + y_a1)
-                    seg_w = max(math.hypot(s_a1 - s_a0, y_a1 - y_a0), 0.08)
-                    self.add_box_rot_y(cx + px * ms + ox * d_trac, cz + pz * ms + oz * d_trac, my_s - 0.038, my_s + 0.038, 0.12, seg_w * 0.80, yaw, "limestone_trim", 2.0, vcol=ao_trac)
-            # Carved stone oculus / rosette ring in the pointed Gothic head (deep shadowed dark stone over dark leaded glass!)
-            oc_y = y_spring + arch_h * 0.56
-            oc_r = min(width * 0.19, arch_h * 0.24)
-            oc_segs = 6
+                sub_h = min(l_hw * 1.45, arch_h * 0.44)
+                sub_y0 = y_spring - 0.08
+                # Left & right pointed sub-arch ribs meeting at a sharp Gothic apex
+                sub_pts_l = []
+                sub_pts_r = []
+                n_sub = 5
+                for sk in range(n_sub + 1):
+                    u = sk / float(n_sub)
+                    s_off = l_hw * (1.0 - u ** 1.35)
+                    y_off = sub_y0 + sub_h * math.sin(u * math.pi * 0.5)
+                    sub_pts_l.append((lc_s - s_off, y_off))
+                    sub_pts_r.append((lc_s + s_off, y_off))
+                for sk in range(n_sub):
+                    _add_tracery_seg(sub_pts_l[sk][0], sub_pts_l[sk][1], sub_pts_l[sk + 1][0], sub_pts_l[sk + 1][1], bar_w=0.075, bar_d=0.16)
+                    _add_tracery_seg(sub_pts_r[sk][0], sub_pts_r[sk][1], sub_pts_r[sk + 1][0], sub_pts_r[sk + 1][1], bar_w=0.075, bar_d=0.16)
+                # Subtle Gothic trefoil cusp lobes projecting inward from each pointed sub-arch
+                cusp_y = sub_y0 + sub_h * 0.56
+                for side_c in (-1.0, 1.0):
+                    s_outer = lc_s + side_c * (l_hw * 0.62)
+                    s_tip = lc_s + side_c * (l_hw * 0.28)
+                    _add_tracery_seg(s_outer, cusp_y + 0.05, s_tip, cusp_y - 0.06, bar_w=0.052, bar_d=0.13)
+
+            # 2. Continuous carved Gothic stone oculus ring + authentic 6-pointed Flamboyant rosette (matches refs/cathedral_exterior.jpg!)
+            oc_y = y_spring + arch_h * 0.55
+            oc_r = min(width * 0.23, arch_h * 0.26)
+            oc_segs = 12
+            oc_ring = [(math.cos(2.0 * math.pi * k / oc_segs) * oc_r, oc_y + math.sin(2.0 * math.pi * k / oc_segs) * oc_r) for k in range(oc_segs)]
             for ok in range(oc_segs):
-                a0 = 2.0 * math.pi * ok / oc_segs
-                a1 = 2.0 * math.pi * (ok + 1) / oc_segs
-                am = 0.5 * (a0 + a1)
-                os_c = math.cos(am) * oc_r
-                oy_c = oc_y + math.sin(am) * oc_r
-                self.add_box_rot_y(cx + px * os_c + ox * d_trac, cz + pz * os_c + oz * d_trac, oy_c - 0.042, oy_c + 0.042, 0.12, 0.085, yaw, "limestone_trim", 2.0, vcol=ao_trac)
-            # Subtle inner star/quatrefoil boss at rosette center
-            self.add_box_rot_y(cx + ox * d_trac, cz + oz * d_trac, oc_y - oc_r * 0.32, oc_y + oc_r * 0.32, 0.11, 0.052, yaw, "limestone_trim", 2.0, vcol=ao_trac)
-            self.add_box_rot_y(cx + ox * d_trac, cz + oz * d_trac, oc_y - 0.026, oc_y + 0.026, 0.11, oc_r * 0.66, yaw, "limestone_trim", 2.0, vcol=ao_trac)
+                p0_o = oc_ring[ok]
+                p1_o = oc_ring[(ok + 1) % oc_segs]
+                _add_tracery_seg(p0_o[0], p0_o[1], p1_o[0], p1_o[1], bar_w=0.074, bar_d=0.16)
+            # 6-lobed Flamboyant star-quatrefoil/sexfoil inner petals radiating from center boss to oculus ring
+            n_petals = 6
+            r_boss = oc_r * 0.22
+            for pk in range(n_petals):
+                a_mid = 2.0 * math.pi * pk / n_petals + math.pi / 6.0
+                a_p = a_mid + math.pi / n_petals * 0.68
+                a_m = a_mid - math.pi / n_petals * 0.68
+                # Curved/chevron trefoil spoke from inner boss to outer ring
+                s_b, y_b = math.cos(a_mid) * r_boss, oc_y + math.sin(a_mid) * r_boss
+                s_t, y_t = math.cos(a_mid) * (oc_r * 0.94), oc_y + math.sin(a_mid) * (oc_r * 0.94)
+                s_l, y_l = math.cos(a_m) * (oc_r * 0.62), oc_y + math.sin(a_m) * (oc_r * 0.62)
+                s_r, y_r = math.cos(a_p) * (oc_r * 0.62), oc_y + math.sin(a_p) * (oc_r * 0.62)
+                _add_tracery_seg(s_b, y_b, s_l, y_l, bar_w=0.048, bar_d=0.13)
+                _add_tracery_seg(s_l, y_l, s_t, y_t, bar_w=0.048, bar_d=0.13)
+                _add_tracery_seg(s_b, y_b, s_r, y_r, bar_w=0.048, bar_d=0.13)
+                _add_tracery_seg(s_r, y_r, s_t, y_t, bar_w=0.048, bar_d=0.13)
+            # Small carved central rosette boss
+            self.add_box_rot_y(cx + ox * d_trac, cz + oz * d_trac, oc_y - r_boss * 0.65, oc_y + r_boss * 0.65, 0.14, r_boss * 1.3, yaw, "limestone_trim", 2.0, vcol=ao_trac)
+            # Curved spandrel tie-bars linking oculus to outer pointed arch flanks & apex
+            _add_tracery_seg(0.0, oc_y + oc_r * 0.92, 0.0, y_head - 0.12, bar_w=0.060, bar_d=0.14)
+            for side_sp in (-1.0, 1.0):
+                _add_tracery_seg(side_sp * oc_r * 0.90, oc_y - oc_r * 0.25, side_sp * hw * 0.88, y_spring + arch_h * 0.34, bar_w=0.056, bar_d=0.14)
 
     def add_romanesque_arcade(self, cx: float, cz: float, out_dx: float, out_dz: float, y_sill: float, y_top: float, n_arches: int, arch_w: float, wall_depth: float = 0.88):
         """TRUE deeply recessed Romanesque bifora/trifora belfry opening: pierced stone piers, deep shadowed arch tunnels, carved colonnettes with cushion capitals, and dark timber belfry beams!"""
@@ -1611,22 +1681,23 @@ class CathedralBuilder:
 
         # ------------------------------------------------------------------
         # 2. NW ANNEX WING (joined north of bell tower): x in [-34.3, -24.0], z in [-23.0, -5.2]
+        #    DSM-calibrated to real ~9.2m eave / ~11.4m ridge height!
         # ------------------------------------------------------------------
         nx0, nx1, nz0, nz1 = -34.3, -24.0, -23.0, -5.2
         self.add_box(nx0 - 0.22, nx1 + 0.22, pb, pt, nz0 - 0.22, nz1 + 0.2, "plinth_stone", 4.0)
-        self.add_box(nx0, nx1, pt, 10.2, nz0, nz1, "limestone_ashlar", 4.5)
-        self.add_box(nx0 - 0.22, nx1 + 0.22, 9.95, 10.35, nz0 - 0.22, nz1 + 0.1, "limestone_trim", 3.0)
-        self.add_gable_roof_z(nx0, nx1, nz0, nz1 + 0.2, 10.2, 15.6, 0.42, 0.42, "slate_roof", "limestone_ashlar", "limestone_trim", 3.8, cap_north=True, cap_south=False)
+        self.add_box(nx0, nx1, pt, 7.8, nz0, nz1, "limestone_ashlar", 4.5)
+        self.add_box(nx0 - 0.22, nx1 + 0.22, 7.6, 7.95, nz0 - 0.22, nz1 + 0.1, "limestone_trim", 3.0)
+        self.add_gable_roof_z(nx0, nx1, nz0, nz1 + 0.2, 7.8, 10.6, 0.42, 0.42, "slate_roof", "limestone_ashlar", "limestone_trim", 3.8, cap_north=True, cap_south=False)
         # NW annex windows & buttresses
         for z_w in (-19.6, -15.2, -10.8):
-            self.add_lancet_window(nx0, z_w, -1, 0, 3.0, 7.6, 1.55, pointed=True, mullions=1)
-            self.add_lancet_window(nx1, z_w, 1, 0, 3.2, 7.6, 1.45, pointed=True, mullions=1)
-        self.add_lancet_window(0.5 * (nx0 + nx1), nz0, 0, -1, 3.6, 8.6, 2.1, pointed=True, mullions=1)
-        self.add_stepped_buttress(nx0, nz0 + 0.2, -1, 0, 0.95, pb, 9.2, 1.35, tiers=2)
-        self.add_stepped_buttress(nx1, nz0 + 0.2, 1, 0, 0.95, pb, 9.2, 1.35, tiers=2)
+            self.add_lancet_window(nx0, z_w, -1, 0, 2.6, 6.8, 1.55, pointed=True, mullions=1)
+            self.add_lancet_window(nx1, z_w, 1, 0, 2.8, 6.8, 1.45, pointed=True, mullions=1)
+        self.add_lancet_window(0.5 * (nx0 + nx1), nz0, 0, -1, 3.0, 7.2, 2.1, pointed=True, mullions=1)
+        self.add_stepped_buttress(nx0, nz0 + 0.2, -1, 0, 0.95, pb, 7.8, 1.35, tiers=2)
+        self.add_stepped_buttress(nx1, nz0 + 0.2, 1, 0, 0.95, pb, 7.8, 1.35, tiers=2)
         # Small stone chimney on NW wing
-        self.add_box(-30.5, -29.5, 12.2, 17.0, -18.5, -17.5, "limestone_ashlar", 3.0)
-        self.add_box(-30.65, -29.35, 16.8, 17.2, -18.65, -17.35, "limestone_trim", 2.0)
+        self.add_box(-30.5, -29.5, 9.6, 12.6, -18.5, -17.5, "limestone_ashlar", 3.0)
+        self.add_box(-30.65, -29.35, 12.4, 12.8, -18.65, -17.35, "limestone_trim", 2.0)
 
         # ------------------------------------------------------------------
         # 3. SW STAIR TURRET REMOVED (real cathedral_exterior.jpg has clean south aisle meeting tower!)
@@ -1637,25 +1708,37 @@ class CathedralBuilder:
         # ------------------------------------------------------------------
         nvx0, nvx1 = -23.9, 1.2
         nvz0, nvz1 = -5.3, 5.3
-        # Central nave clerestory mass (weathered pebbled Valais lime-render with cornice rain-drip AO!)
-        self.add_weathered_wall_box(nvx0, nvx1, pb, 16.0, nvz0, nvz1, "weathered_plaster", 4.2, damp_h=1.2, cornice_h=1.35)
-        self.add_box(nvx0 - 0.1, nvx1 + 0.1, 15.7, 16.2, nvz0 - 0.28, nvz1 + 0.28, "limestone_trim", 3.0)
-        # Low-slope dark grey-blue Valaisan slate nave roof (calibrated to cathedral_exterior_edge_overlay.png!)
-        self.add_gable_roof_x(nvx0, nvx1, nvz0, nvz1, 16.0, 21.8, 0.45, 0.2, "slate_roof", "weathered_plaster", "limestone_trim", 4.0, cap_west=True, cap_east=False)
+        # Central nave clerestory mass (weathered pebbled Valais lime-render with cornice rain-drip AO — DSM-calibrated!)
+        self.add_weathered_wall_box(nvx0, nvx1, pb, 15.1, nvz0, nvz1, "weathered_plaster", 4.2, damp_h=1.2, cornice_h=1.35)
+        self.add_box(nvx0 - 0.1, nvx1 + 0.1, 14.85, 15.30, nvz0 - 0.28, nvz1 + 0.28, "limestone_trim", 3.0)
+        # Low-slope dark grey-blue Valaisan slate nave roof (DSM-calibrated to 0.5m swissSURFACE3D!)
+        self.add_gable_roof_x(nvx0, nvx1, nvz0, nvz1, 15.1, 19.9, 0.45, 0.2, "slate_roof", "weathered_plaster", "limestone_trim", 4.0, cap_west=True, cap_east=False)
 
         # North & South Side Aisles (weathered pebbled lime-render bays with rising damp & cornice streaks!)
         an_z0, an_z1 = -11.3, -5.3
         as_z0, as_z1 = 5.3, 11.2
-        # North aisle
+        # North aisle (DSM-calibrated lean-to roof!)
         self.add_box(nvx0 - 0.15, nvx1 + 0.1, pb, pt, an_z0 - 0.16, an_z1, "plinth_stone", 4.0)
-        self.add_weathered_wall_box(nvx0, nvx1, pt, 10.2, an_z0, an_z1, "weathered_plaster", 4.2, damp_h=1.65, cornice_h=1.20)
-        self.add_box(nvx0 - 0.1, nvx1 + 0.1, 9.95, 10.35, an_z0 - 0.22, an_z1, "limestone_trim", 3.0)
-        self.add_lean_to_roof_x(nvx0 - 0.1, nvx1 + 0.1, an_z0, an_z1, 10.25, 12.6, "slate_roof", "limestone_trim", 3.8)
-        # South aisle
-        self.add_box(nvx0 - 0.15, nvx1 + 0.1, pb, pt, as_z0, as_z1 + 0.16, "plinth_stone", 4.0)
-        self.add_weathered_wall_box(nvx0, nvx1, pt, 10.2, as_z0, as_z1, "weathered_plaster", 4.2, damp_h=1.65, cornice_h=1.20)
-        self.add_box(nvx0 - 0.1, nvx1 + 0.1, 9.95, 10.35, as_z0, as_z1 + 0.22, "limestone_trim", 3.0)
-        self.add_lean_to_roof_x(nvx0 - 0.1, nvx1 + 0.1, as_z1, as_z0, 10.25, 12.6, "slate_roof", "limestone_trim", 3.8)
+        self.add_weathered_wall_box(nvx0, nvx1, pt, 9.7, an_z0, an_z1, "weathered_plaster", 4.2, damp_h=1.65, cornice_h=1.20)
+        self.add_box(nvx0 - 0.1, nvx1 + 0.1, 9.45, 9.85, an_z0 - 0.22, an_z1, "limestone_trim", 3.0)
+        self.add_lean_to_roof_x(nvx0 - 0.1, nvx1 + 0.1, an_z0, an_z1, 9.75, 12.1, "slate_roof", "limestone_trim", 3.8)
+        # South aisle (weathered stepped Valais stone water-table plinth + basal moss/AO grime!)
+        def _plinth_moss_vcol(_x: float, y: float, _z: float):
+            # Deep mossy-earth contact grime at ground level (y<=0.08) rising into weathered pale-grey Valais limestone!
+            t_m = max(0.0, min(1.0, (y + 0.25) / 0.72))
+            ao_m = 0.54 + 0.44 * (t_m ** 0.75)
+            # Slight mossy green-olive cast near ground contact
+            r = ao_m * (0.92 + 0.08 * t_m)
+            g = ao_m * (0.98 + 0.02 * t_m)
+            b = ao_m * (0.86 + 0.14 * t_m)
+            return (min(1.0, r), min(1.0, g), min(1.0, b), 1.0)
+
+        self.add_box(nvx0 - 0.20, nvx1 + 0.15, pb, 0.16, as_z0, as_z1 + 0.26, "plinth_stone", 3.6, vcol=_plinth_moss_vcol)
+        self.add_box(nvx0 - 0.15, nvx1 + 0.10, 0.14, pt + 0.06, as_z0, as_z1 + 0.16, "limestone_ashlar", 3.2, vcol=_plinth_moss_vcol)
+        self.add_box(nvx0 - 0.16, nvx1 + 0.12, pt + 0.02, pt + 0.14, as_z0, as_z1 + 0.19, "limestone_trim", 2.8, vcol=(0.82, 0.82, 0.78, 1.0))
+        self.add_weathered_wall_box(nvx0, nvx1, pt + 0.06, 9.9, as_z0, as_z1, "weathered_plaster", 4.2, damp_h=1.65, cornice_h=1.20)
+        self.add_box(nvx0 - 0.1, nvx1 + 0.1, 9.65, 10.05, as_z0, as_z1 + 0.22, "limestone_trim", 3.0)
+        self.add_lean_to_roof_x(nvx0 - 0.1, nvx1 + 0.1, as_z1, as_z0, 9.95, 12.2, "slate_roof", "limestone_trim", 3.8)
 
         # 4 Gothic Bays along nave & aisles: stepped stone buttresses + deeply recessed lancets + Gothic south portal!
         n_bays = 4
@@ -1691,8 +1774,8 @@ class CathedralBuilder:
                     cap_north=True, cap_south=True,
                 )
             # Understated small dark-recessed clerestory lunettes (matching cathedral_exterior.jpg!)
-            self.add_lancet_window(bx_c, nvz0, 0, -1, 13.5, 15.1, 1.25, pointed=False, mullions=0, mat_glass="shadow_recess", reveal_depth=0.30, hood_mould=False)
-            self.add_lancet_window(bx_c, nvz1, 0, 1, 13.5, 15.1, 1.25, pointed=False, mullions=0, mat_glass="shadow_recess", reveal_depth=0.30, hood_mould=False)
+            self.add_lancet_window(bx_c, nvz0, 0, -1, 13.0, 14.5, 1.25, pointed=False, mullions=0, mat_glass="shadow_recess", reveal_depth=0.30, hood_mould=False)
+            self.add_lancet_window(bx_c, nvz1, 0, 1, 13.0, 14.5, 1.25, pointed=False, mullions=0, mat_glass="shadow_recess", reveal_depth=0.30, hood_mould=False)
         # Stepped dressed-stone buttresses between bays + sloped stone gutter flying-buttress walls & gablet caps (matches cathedral_exterior.jpg!)
         def _add_sloped_buttress_spur(bx_s: float, z_in: float, z_out: float, y_base: float, y_in_top: float, y_out_top: float):
             """Sloped trapezoidal stone flying-buttress wall with overhanging sloped gutter coping cap & outer gablet peak."""
@@ -1752,6 +1835,10 @@ class CathedralBuilder:
             bx = nvx0 + b * bay_w
             self.add_stepped_buttress(bx, an_z0, 0, -1, 1.08, pb, 10.6, 1.72, tiers=3)
             self.add_stepped_buttress(bx, as_z1, 0, 1, 1.08, pb, 10.6, 1.72, tiers=3)
+            # Weathered 2-step dressed limestone plinth collar around south aisle buttress toes (matches Mapillary closeup!)
+            self.add_box(bx - 0.72, bx + 0.72, pb, 0.24, as_z1 - 0.05, as_z1 + 1.92, "plinth_stone", 3.2, vcol=_plinth_moss_vcol)
+            self.add_box(bx - 0.64, bx + 0.64, 0.22, 0.68, as_z1 - 0.05, as_z1 + 1.84, "limestone_ashlar", 3.0, vcol=_plinth_moss_vcol)
+            self.add_box(bx - 0.68, bx + 0.68, 0.64, 0.78, as_z1 - 0.05, as_z1 + 1.88, "limestone_trim", 2.5, vcol=(0.80, 0.80, 0.76, 1.0))
             if 0 < b < n_bays:
                 _add_sloped_buttress_spur(bx, as_z0, as_z1 + 0.32, 10.2, 13.35, 11.95)
                 _add_sloped_buttress_spur(bx, an_z1, an_z0 - 0.32, 10.2, 13.35, 11.95)
@@ -1760,53 +1847,78 @@ class CathedralBuilder:
         # 5. CROSSING & TRANSEPT ARMS (Chapelle Saint-André N + Chapelle Sainte-Barbe S)
         # ------------------------------------------------------------------
         trx0, trx1 = 1.2, 17.8
-        self.add_box(trx0, trx1, pb, 16.0, nvz0, nvz1, "weathered_plaster", 6.0)
-        self.add_gable_roof_x(trx0 - 0.1, trx1 + 0.1, nvz0, nvz1, 16.0, 21.8, 0.45, 0.0, "slate_roof", "weathered_plaster", "limestone_trim", 4.0, cap_west=False, cap_east=False)
+        self.add_box(trx0, trx1, pb, 15.1, nvz0, nvz1, "weathered_plaster", 6.0)
+        self.add_gable_roof_x(trx0 - 0.1, trx1 + 0.1, nvz0, nvz1, 15.1, 19.9, 0.45, 0.0, "slate_roof", "weathered_plaster", "limestone_trim", 4.0, cap_west=False, cap_east=False)
 
-        # Delicate slender octagonal lead/slate Crossing Flèche
-        fcx, fcz = 0.5 * (trx0 + trx1), 0.0
-        self.add_frustum(fcx, fcz, 21.2, 24.4, 1.32, 1.22, 8, "slate_roof", 2.5, yaw_off_deg=22.5)
-        self.add_frustum(fcx, fcz, 24.2, 26.0, 1.05, 1.00, 8, "dark_bronze", 2.0, yaw_off_deg=22.5)
-        self.add_frustum(fcx, fcz, 25.8, 30.6, 1.15, 0.10, 8, "slate_roof", 2.5, yaw_off_deg=22.5)
-        self.add_cross_finial(fcx, fcz, 30.4, 1.45, 0.65, mat="dark_bronze", with_orb=True)
+        # (Crossing Flèche REMOVED: real Cathédrale Notre-Dame du Glarier has a clean uninterrupted nave/choir slate ridge
+        #  verified in refs/cathedral_exterior.jpg, refs/valere_majorie.jpg, and Mapillary street-level reference!)
 
-        # North Transept Arm (Chapelle Saint-André, 1947–48): x in [1.3, 17.8], z in [-23.2, -5.3]
-        nt_x0, nt_x1, nt_z0, nt_z1 = 1.3, 17.8, -23.2, -5.3
-        self.add_box(nt_x0 - 0.16, nt_x1 + 0.16, pb, pt, nt_z0 - 0.16, nt_z1, "plinth_stone", 4.0)
-        self.add_box(nt_x0, nt_x1, pt, 14.2, nt_z0, nt_z1, "weathered_plaster", 6.0)
-        self.add_box(nt_x0 - 0.24, nt_x1 + 0.24, 13.9, 14.4, nt_z0 - 0.24, nt_z1, "limestone_trim", 3.0)
-        self.add_gable_roof_z(nt_x0, nt_x1, nt_z0, nt_z1 + 1.0, 14.2, 20.6, 0.45, 0.45, "slate_roof", "weathered_plaster", "limestone_trim", 4.0, cap_north=True, cap_south=False)
-        self.add_cross_finial(0.5 * (nt_x0 + nt_x1), nt_z0 + 0.1, 20.7, 1.25, 0.60, mat="limestone_trim", with_orb=False)
+        # North Transept Arm (Chapelle Saint-André): tall inner arm (z in [-13.2, -5.3]) + lower outer north sacristy (z in [-23.2, -13.2]) — DSM-fitted!
+        nt_x0, nt_x1, nt_z0, nt_z_mid, nt_z1 = 1.3, 17.8, -23.2, -13.2, -5.3
+        # Tall inner north transept arm joining crossing
+        self.add_box(nt_x0 - 0.16, nt_x1 + 0.16, pb, pt, nt_z_mid, nt_z1, "plinth_stone", 4.0)
+        self.add_box(nt_x0, nt_x1, pt, 14.5, nt_z_mid, nt_z1, "weathered_plaster", 6.0)
+        self.add_box(nt_x0 - 0.24, nt_x1 + 0.24, 14.2, 14.65, nt_z_mid - 0.24, nt_z1, "limestone_trim", 3.0)
+        self.add_gable_roof_z(nt_x0, nt_x1, nt_z_mid, nt_z1 + 1.0, 14.5, 18.8, 0.45, 0.45, "slate_roof", "weathered_plaster", "limestone_trim", 4.0, cap_north=True, cap_south=False)
+        # Lower outer north sacristy/cloister wing (DSM ~8.8m!)
+        self.add_box(nt_x0 - 0.16, nt_x1 + 0.16, pb, pt, nt_z0 - 0.16, nt_z_mid, "plinth_stone", 4.0)
+        self.add_box(nt_x0, nt_x1, pt, 7.6, nt_z0, nt_z_mid, "weathered_plaster", 6.0)
+        self.add_box(nt_x0 - 0.24, nt_x1 + 0.24, 7.4, 7.8, nt_z0 - 0.24, nt_z_mid, "limestone_trim", 3.0)
+        self.add_gable_roof_z(nt_x0, nt_x1, nt_z0, nt_z_mid + 0.4, 7.6, 9.6, 0.42, 0.42, "slate_roof", "weathered_plaster", "limestone_trim", 4.0, cap_north=True, cap_south=False)
         nt_xm = 0.5 * (nt_x0 + nt_x1)
-        self.add_lancet_window(nt_xm, nt_z0, 0, -1, 3.6, 12.8, 2.35, pointed=True, mullions=2)
-        self.add_lancet_window(nt_xm - 4.4, nt_z0, 0, -1, 4.2, 11.2, 1.75, pointed=True, mullions=1)
-        self.add_lancet_window(nt_xm + 4.4, nt_z0, 0, -1, 4.2, 11.2, 1.75, pointed=True, mullions=1)
-        for zw in (-18.6, -13.2):
-            self.add_lancet_window(nt_x0, zw, -1, 0, 3.8, 11.4, 1.9, pointed=True, mullions=1)
-            self.add_lancet_window(nt_x1, zw, 1, 0, 3.8, 11.4, 1.9, pointed=True, mullions=1)
-        self.add_stepped_buttress(nt_x0 + 0.3, nt_z0, 0, -1, 1.2, pb, 13.6, 1.75, tiers=3)
-        self.add_stepped_buttress(nt_x1 - 0.3, nt_z0, 0, -1, 1.2, pb, 13.6, 1.75, tiers=3)
+        self.add_lancet_window(nt_xm, nt_z0, 0, -1, 2.6, 6.6, 2.15, pointed=True, mullions=2)
+        self.add_lancet_window(nt_xm - 4.4, nt_z0, 0, -1, 2.8, 6.4, 1.65, pointed=True, mullions=1)
+        self.add_lancet_window(nt_xm + 4.4, nt_z0, 0, -1, 2.8, 6.4, 1.65, pointed=True, mullions=1)
+        for zw in (-18.6, -9.6):
+            self.add_lancet_window(nt_x0, zw, -1, 0, 2.8, 6.6 if zw < -13.2 else 11.2, 1.75, pointed=True, mullions=1)
+            self.add_lancet_window(nt_x1, zw, 1, 0, 2.8, 6.6 if zw < -13.2 else 11.2, 1.75, pointed=True, mullions=1)
+        self.add_stepped_buttress(nt_x0 + 0.3, nt_z0, 0, -1, 1.2, pb, 7.2, 1.75, tiers=2)
+        self.add_stepped_buttress(nt_x1 - 0.3, nt_z0, 0, -1, 1.2, pb, 7.2, 1.75, tiers=2)
 
         # South Transept Arm (Chapelle Sainte-Barbe) — AUTHENTIC FLAT CORNICE & SINGLE LANCET!
         # Calibrated directly against cathedral_exterior.jpg & cathedral_exterior_edge_overlay.png:
         # NO towering triangular gable, NO dual giant glass stickers, NO giant front buttresses!
         # Subdivided south face edges so macro plaster weathering clouds vary naturally across the wide facade!
         st_poly = [(1.1, 5.3), (15.9, 5.3), (15.9, 12.8), (11.9, 15.3), (8.3, 15.3), (4.7, 15.3), (1.1, 15.3)]
-        self.add_prism(st_poly, pb, pt, "plinth_stone", 4.0)
-        self.add_weathered_prism(st_poly, pt, 15.9, "weathered_plaster", 4.2, damp_h=1.95, cornice_h=1.80)
-        # Bold projecting horizontal moulded limestone cornice at y=15.6..16.25 (exact match to real roofline!)
+        # Stepped Valais stone plinth skirt with basal moss/AO grime & weathered chamfered drip ledge (kills flat cutout skirt!)
+        st_foot_poly = [(0.92, 5.2), (16.08, 5.2), (16.08, 12.92), (12.02, 15.52), (8.3, 15.52), (4.7, 15.52), (0.92, 15.52)]
+        st_kerb_poly = [(1.02, 5.25), (15.98, 5.25), (15.98, 12.86), (11.96, 15.42), (8.3, 15.42), (4.7, 15.42), (1.02, 15.42)]
+        self.add_prism(st_foot_poly, pb, 0.14, "plinth_stone", 3.6, vcol=_plinth_moss_vcol)
+        self.add_prism(st_kerb_poly, 0.12, pt + 0.08, "limestone_ashlar", 3.2, vcol=_plinth_moss_vcol)
+        self.add_prism(st_kerb_poly, pt + 0.04, pt + 0.15, "limestone_trim", 2.8, vcol=(0.84, 0.84, 0.80, 1.0))
+        # Subtle irregular weathered pale Valais limestone kerb-stone breakup blocks along south transept frontage (flanking doorway!)
+        rng_pk = np.random.default_rng(407)
+        for seg_x0, seg_x1 in [(1.05, 5.15), (7.85, 11.95)]:
+            kx = seg_x0
+            while kx < seg_x1 - 0.15:
+                kw = min(float(rng_pk.uniform(0.74, 1.28)), seg_x1 - kx)
+                kh = float(rng_pk.uniform(0.30, 0.40))
+                kd = float(rng_pk.uniform(0.14, 0.21))
+                kv = float(rng_pk.uniform(0.84, 0.96))
+                self.add_box(kx, kx + kw - 0.02, -0.35, kh, 15.26, 15.30 + kd, "limestone_ashlar", 2.8, vcol=(kv * 0.94, kv * 0.96, kv * 0.89, 1.0))
+                kx += kw
+        self.add_weathered_prism(st_poly, pt + 0.08, 15.6, "weathered_plaster", 4.2, damp_h=1.95, cornice_h=1.80)
+        # Bold projecting horizontal moulded limestone cornice at y=15.25..15.95 (DSM-calibrated!)
         st_corn_lo = [(0.92, 5.2), (16.08, 5.2), (16.08, 12.88), (11.98, 15.48), (0.92, 15.48)]
         st_corn_hi = [(0.74, 5.1), (16.26, 5.1), (16.26, 12.98), (12.10, 15.68), (0.74, 15.68)]
-        self.add_prism(st_corn_lo, 15.55, 15.92, "limestone_trim", 3.0)
-        self.add_prism(st_corn_hi, 15.92, 16.28, "limestone_trim", 3.0)
-        # Very low-slope dark-slate hipped roof tucked cleanly behind the flat cornice + bronze ball finial (pommeau)!
-        self.add_prism(st_corn_lo, 16.28, 16.58, "slate_roof", 3.5)
-        st_roof_top = [(2.6, 6.2), (14.4, 6.2), (14.4, 11.8), (11.0, 13.6), (2.6, 13.6)]
-        self.add_prism(st_roof_top, 16.55, 17.35, "slate_roof", 3.5)
+        self.add_prism(st_corn_lo, 15.25, 15.62, "limestone_trim", 3.0)
+        self.add_prism(st_corn_hi, 15.62, 15.96, "limestone_trim", 3.0)
+        # Authentic pitched hipped dark-slate roof rising cleanly behind the flat cornice to meet the crossing ridge!
+        # Matches refs/valere_majorie.jpg (crisp pitched hipped slate roof from above) while staying tucked behind
+        # the flat cornice from street level in refs/cathedral_exterior.jpg (DSM-fitted to 15.9..18.9m)!
+        st_eave_ring = [(0.92, 15.96, 5.2), (16.08, 15.96, 5.2), (16.08, 15.96, 12.88), (11.98, 15.96, 15.48), (0.92, 15.96, 15.48)]
+        st_ridge_n = (8.4, 19.35, 5.2)
+        st_ridge_s = (7.2, 18.85, 11.4)
+        # 4 sloped hipped slate facets joining cornice eave cleanly to the ridge crest
+        self._add_face((st_eave_ring[0], st_eave_ring[4], st_ridge_s, st_ridge_n), "slate_roof", 3.8)
+        self._add_face((st_eave_ring[4], st_eave_ring[3], st_ridge_s), "slate_roof", 3.8)
+        self._add_face((st_eave_ring[3], st_eave_ring[2], st_ridge_s), "slate_roof", 3.8)
+        self._add_face((st_eave_ring[2], st_eave_ring[1], st_ridge_n, st_ridge_s), "slate_roof", 3.8)
+        self._add_face((st_eave_ring[1], st_eave_ring[0], st_ridge_n), "slate_roof", 3.8)
         # Iconic small dark-bronze ball finial (pommeau) centered above the south transept cornice
-        self.add_frustum(6.5, 14.5, 16.4, 17.5, 0.06, 0.05, 8, "dark_bronze", 1.0, smooth=True)
-        self.add_frustum(6.5, 14.5, 17.4, 17.75, 0.16, 0.22, 10, "dark_bronze", 1.0, smooth=True)
-        self.add_frustum(6.5, 14.5, 17.75, 18.05, 0.22, 0.04, 10, "dark_bronze", 1.0, smooth=True)
+        self.add_frustum(6.5, 14.5, 16.05, 17.15, 0.06, 0.05, 8, "dark_bronze", 1.0, smooth=True)
+        self.add_frustum(6.5, 14.5, 17.05, 17.40, 0.16, 0.22, 10, "dark_bronze", 1.0, smooth=True)
+        self.add_frustum(6.5, 14.5, 17.40, 17.70, 0.22, 0.04, 10, "dark_bronze", 1.0, smooth=True)
 
         # Weathered flush-dressed limestone corner quoins on South Transept SW & SE corners (blended into plaster, NO Tetris white!)
         rng_sq = np.random.default_rng(402)
@@ -1847,17 +1959,17 @@ class CathedralBuilder:
         # ------------------------------------------------------------------
         chx0, chx1 = 17.8, 26.5
         self.add_box(chx0, chx1, pb, pt, nvz0 - 0.16, nvz1 + 0.16, "plinth_stone", 4.0)
-        self.add_box(chx0, chx1, pt, 16.0, nvz0, nvz1, "weathered_plaster", 6.0)
+        self.add_box(chx0, chx1, pt, 15.1, nvz0, nvz1, "weathered_plaster", 6.0)
         # Continuous clerestory eave cornice across crossing & choir
-        self.add_box(nvx0 - 0.1, chx1 + 0.15, 15.7, 16.2, nvz0 - 0.28, nvz1 + 0.28, "limestone_trim", 3.0)
-        self.add_gable_roof_x(chx0 - 0.1, chx1 + 0.05, nvz0, nvz1, 16.0, 21.8, 0.45, 0.0, "slate_roof", "weathered_plaster", "limestone_trim", 4.0, cap_west=False, cap_east=False)
+        self.add_box(nvx0 - 0.1, chx1 + 0.15, 14.85, 15.30, nvz0 - 0.28, nvz1 + 0.28, "limestone_trim", 3.0)
+        self.add_gable_roof_x(chx0 - 0.1, chx1 + 0.05, nvz0, nvz1, 15.1, 19.9, 0.45, 0.0, "slate_roof", "weathered_plaster", "limestone_trim", 4.0, cap_west=False, cap_east=False)
 
         for cx_c in (20.2, 24.1):
-            self.add_lancet_window(cx_c, nvz0, 0, -1, 3.8, 14.4, 2.25, pointed=True, mullions=2)
-            self.add_lancet_window(cx_c, nvz1, 0, 1, 3.8, 14.4, 2.25, pointed=True, mullions=2)
+            self.add_lancet_window(cx_c, nvz0, 0, -1, 3.8, 13.8, 2.25, pointed=True, mullions=2)
+            self.add_lancet_window(cx_c, nvz1, 0, 1, 3.8, 13.8, 2.25, pointed=True, mullions=2)
         for bx_c in (22.15, 26.3):
-            self.add_stepped_buttress(bx_c, nvz0, 0, -1, 1.15, pb, 15.8, 1.85, tiers=3)
-            self.add_stepped_buttress(bx_c, nvz1, 0, 1, 1.15, pb, 15.8, 1.85, tiers=3)
+            self.add_stepped_buttress(bx_c, nvz0, 0, -1, 1.15, pb, 14.9, 1.85, tiers=3)
+            self.add_stepped_buttress(bx_c, nvz1, 0, 1, 1.15, pb, 14.9, 1.85, tiers=3)
 
         # 5-sided Polygonal Apse centered near (26.5, 0.0) tapering out to x = 30.2!
         apse_r = 5.3
@@ -1869,23 +1981,23 @@ class CathedralBuilder:
         apse_pts.append((chx1, apse_r))
         # Ensure exact east closure
         self.add_prism(apse_pts, pb, pt, "plinth_stone", 4.0)
-        self.add_prism(apse_pts, pt, 16.4, "limestone_ashlar", 4.4)
+        self.add_prism(apse_pts, pt, 15.3, "limestone_ashlar", 4.4)
         # Projecting cornice ring around apse
         corn_pts = [(chx1 + (p[0] - chx1) * 1.07, p[1] * 1.06) for p in apse_pts]
-        self.add_prism(corn_pts, 16.1, 16.65, "limestone_trim", 3.0)
-        # Faceted dark-slate apse roof rising smoothly into the choir ridge peak (y = 21.8 m)!
-        apex = (chx1 + 0.1, 21.75, 0.0)
-        roof_base = [(chx1 + (p[0] - chx1) * 1.11, 16.05, p[1] * 1.09) for p in apse_pts]
+        self.add_prism(corn_pts, 15.05, 15.55, "limestone_trim", 3.0)
+        # Faceted dark-slate apse roof rising smoothly into the choir ridge peak (y = 19.9 m)!
+        apex = (chx1 + 0.1, 19.85, 0.0)
+        roof_base = [(chx1 + (p[0] - chx1) * 1.11, 15.15, p[1] * 1.09) for p in apse_pts]
         for k in range(len(roof_base) - 1):
             p0, p1 = roof_base[k], roof_base[k + 1]
             self._add_face((p0, apex, p1), "slate_roof", 3.8)
-        self.add_cross_finial(chx1 + 0.1, 0.0, 21.65, 1.45, 0.65, mat="dark_bronze", with_orb=True)
+        self.add_cross_finial(chx1 + 0.1, 0.0, 19.75, 1.35, 0.60, mat="dark_bronze", with_orb=True)
 
         # Tall slender Gothic lancets in every apse facet + stepped corner buttresses!
         for k in range(1, len(apse_pts) - 1):
             p = apse_pts[k]
             dx_o, dz_o = p[0] - chx1, p[1]
-            self.add_stepped_buttress(p[0], p[1], dx_o, dz_o, 0.98, pb, 15.6, 1.55, tiers=3)
+            self.add_stepped_buttress(p[0], p[1], dx_o, dz_o, 0.98, pb, 14.7, 1.55, tiers=3)
         for k in range(len(apse_pts) - 1):
             p0, p1 = apse_pts[k], apse_pts[k + 1]
             mx, mz = 0.5 * (p0[0] + p1[0]), 0.5 * (p0[1] + p1[1])
@@ -1894,7 +2006,7 @@ class CathedralBuilder:
             ox, oz = ez, -ex
             if (mx - chx1) * ox + mz * oz < 0:
                 ox, oz = -ox, -oz
-            self.add_lancet_window(mx, mz, ox, oz, 3.8, 14.8, 1.85, pointed=True, mullions=1)
+            self.add_lancet_window(mx, mz, ox, oz, 3.8, 14.0, 1.85, pointed=True, mullions=1)
 
     def finalize_object(self, name: str) -> tuple[bpy.types.Object, int]:
         # Weld exact duplicate vertices within 1mm, recalculate outward normals
@@ -2035,6 +2147,116 @@ def _write_placements(out_dir: Path, glb_bytes: int, tri_count: int):
     print(f"Wrote {p}")
 
 
+def _verify_dsm_residual(glb_path: Path, cache_dir: Path) -> dict[str, float]:
+    """Compare exported Cathedral GLB top Y against actual 0.5m swissSURFACE3D Class-6 LiDAR DSM."""
+    idx_dir = cache_dir / "swisssurface3d" / "indexed_pts_v1"
+    tiles = [idx_dir / "swisssurface3d_2022_2593-1120.npz", idx_dir / "swisssurface3d_2022_2594-1120.npz"]
+    tiles = [t for t in tiles if t.exists()]
+    if not tiles:
+        print(f"[Cathedral DSM Check] Skipping: no indexed LiDAR tiles in {idx_dir}")
+        return {}
+
+    X0, X1 = -305.0, -232.0
+    Z0, Z1 = -275.0, -206.0
+    RES = 0.5
+    NX = int(round((X1 - X0) / RES))
+    NZ = int(round((Z1 - Z0) / RES))
+
+    c6_list = []
+    for t in tiles:
+        z = np.load(t)
+        arr = z["c6_xyz"]
+        m = (arr[:, 0] >= X0) & (arr[:, 0] < X1) & (arr[:, 2] >= Z0) & (arr[:, 2] < Z1) & (arr[:, 1] >= ANCHOR_Y + 4.0)
+        if np.any(m):
+            c6_list.append(arr[m])
+    if not c6_list:
+        return {}
+    c6 = np.concatenate(c6_list, axis=0)
+
+    dsm_c6 = np.full((NZ, NX), np.nan, dtype=np.float32)
+    ix = np.clip(((c6[:, 0] - X0) / RES).astype(np.int32), 0, NX - 1)
+    iz = np.clip(((c6[:, 2] - Z0) / RES).astype(np.int32), 0, NZ - 1)
+    cell = iz * NX + ix
+    order = np.argsort(cell)
+    cell_s = cell[order]
+    y_s = c6[order, 1]
+    uniq, idx, cnt = np.unique(cell_s, return_index=True, return_counts=True)
+    for u, i0, c in zip(uniq, idx, cnt):
+        if c >= 2:
+            dsm_c6[u // NX, u % NX] = float(np.percentile(y_s[i0:i0 + c], 90))
+
+    # Load GLB triangles and apply YAW_DEG (+Y rotation in glTF Y-up) + ANCHOR translation
+    data = glb_path.read_bytes()
+    jlen, _ = struct.unpack_from("<II", data, 12)
+    gltf = json.loads(data[20:20 + jlen].decode("utf-8"))
+    bin_data = data[20 + jlen + 8:]
+    all_tris = []
+    for mesh in gltf.get("meshes", []):
+        for prim in mesh.get("primitives", []):
+            pos_acc = gltf["accessors"][prim["attributes"]["POSITION"]]
+            bv = gltf["bufferViews"][pos_acc["bufferView"]]
+            off = bv.get("byteOffset", 0) + pos_acc.get("byteOffset", 0)
+            verts = np.frombuffer(bin_data, dtype="<f4", count=pos_acc["count"] * 3, offset=off).reshape(-1, 3)
+            if "indices" in prim:
+                idx_acc = gltf["accessors"][prim["indices"]]
+                ibv = gltf["bufferViews"][idx_acc["bufferView"]]
+                ioff = ibv.get("byteOffset", 0) + idx_acc.get("byteOffset", 0)
+                dt = {5121: "<u1", 5123: "<u2", 5125: "<u4"}[idx_acc["componentType"]]
+                inds = np.frombuffer(bin_data, dtype=dt, count=idx_acc["count"], offset=ioff).reshape(-1, 3)
+                all_tris.append(verts[inds])
+            else:
+                all_tris.append(verts.reshape(-1, 3, 3))
+    tris = np.concatenate(all_tris, axis=0)
+    # glTF Y-up yaw rotation (matches Godot Basis.Rotated(Vector3.Up, deg2rad(yawDeg))): x' = x*c + z*s, z' = -x*s + z*c
+    rad = math.radians(YAW_DEG)
+    cy, sy = math.cos(rad), math.sin(rad)
+    lx = tris[..., 0]
+    ly = tris[..., 1]
+    lz = tris[..., 2]
+    tris_w = np.stack([lx * cy + lz * sy + ANCHOR_X, ly + ANCHOR_Y, -lx * sy + lz * cy + ANCHOR_Z], axis=-1)
+
+    top_y = np.full((NZ, NX), np.nan, dtype=np.float32)
+    for tri in tris_w:
+        xs, ys, zs = tri[:, 0], tri[:, 1], tri[:, 2]
+        if ys.max() < ANCHOR_Y + 4.0:
+            continue
+        ix0 = max(0, int(math.floor((xs.min() - X0) / RES)))
+        ix1 = min(NX - 1, int(math.ceil((xs.max() - X0) / RES)))
+        iz0 = max(0, int(math.floor((zs.min() - Z0) / RES)))
+        iz1 = min(NZ - 1, int(math.ceil((zs.max() - Z0) / RES)))
+        if ix1 < ix0 or iz1 < iz0:
+            continue
+        x0t, z0t, y0t = xs[0], zs[0], ys[0]
+        dx1, dz1, dy1 = xs[1] - x0t, zs[1] - z0t, ys[1] - y0t
+        dx2, dz2, dy2 = xs[2] - x0t, zs[2] - z0t, ys[2] - y0t
+        det = dx1 * dz2 - dz1 * dx2
+        if abs(det) < 1e-6:
+            continue
+        inv_det = 1.0 / det
+        gx = X0 + (np.arange(ix0, ix1 + 1) + 0.5) * RES
+        gz = Z0 + (np.arange(iz0, iz1 + 1) + 0.5) * RES
+        XX, ZZ = np.meshgrid(gx, gz)
+        rx, rz = XX - x0t, ZZ - z0t
+        u = (rx * dz2 - rz * dx2) * inv_det
+        v = (dx1 * rz - dz1 * rx) * inv_det
+        inside = (u >= -1e-4) & (v >= -1e-4) & (u + v <= 1.0 + 1e-4)
+        if np.any(inside):
+            yh = y0t + u[inside] * dy1 + v[inside] * dy2
+            sub = top_y[iz0:iz1 + 1, ix0:ix1 + 1]
+            cur = sub[inside]
+            sub[inside] = np.where(np.isnan(cur), yh, np.maximum(cur, yh))
+
+    valid = ~np.isnan(dsm_c6) & ~np.isnan(top_y)
+    if not np.any(valid):
+        return {}
+    diff = np.abs(top_y[valid] - dsm_c6[valid])
+    med = float(np.median(diff))
+    p90 = float(np.percentile(diff, 90))
+    mean = float(np.mean(diff))
+    print(f"[Cathedral DSM Check] cells={int(np.sum(valid))} | median |z_mesh - z_dsm| = {med:.3f} m | p90 = {p90:.3f} m | mean = {mean:.3f} m")
+    return {"cells": int(np.sum(valid)), "median_m": med, "p90_m": p90, "mean_m": mean}
+
+
 def main():
     argv = sys.argv
     if "--" in argv:
@@ -2044,6 +2266,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out-dir", type=Path, required=True)
     ap.add_argument("--render-dir", type=Path, default=None)
+    ap.add_argument("--cache-dir", type=Path, default=Path(os.environ.get("TEMP", "/tmp")) / "sion-cache")
     args = ap.parse_args(argv)
 
     args.out_dir.mkdir(parents=True, exist_ok=True)
@@ -2076,6 +2299,7 @@ def main():
         if glb_bytes > MAX_GLB_BYTES:
             print(f"WARNING: GLB exceeds {MAX_GLB_BYTES / 1048576:.1f} MiB budget!")
 
+        _verify_dsm_residual(glb_path, args.cache_dir)
         _write_placements(args.out_dir, glb_bytes, tri_count)
 
         if args.render_dir is not None:

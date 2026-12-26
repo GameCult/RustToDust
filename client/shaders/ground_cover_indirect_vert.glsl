@@ -89,16 +89,16 @@ void main() {
         vec2 bOut = vec2(cos(bAz), sin(bAz));
         vec2 bRight = vec2(bOut.y, -bOut.x); // cross(Up, outDir) in RHS
 
-        // Slim close-range blades to delicate Valais alpine fescue wisps, slightly fuller on rocky scree tufts so they read as cushions not dark hair-sticks
+        // Fine natural alpine fescue tuft blades (slender & crisp, never wide corn/reed ribbons)
         bool isRockyBladePre = (biomeKind >= 0.10 && biomeKind < 0.19);
-        float nearSlim = mix(isRockyBladePre ? 0.36 : 0.24, 1.0, smoothstep(2.5, 16.0, camDist));
-        float tipSlim = mix(1.0, 0.68, tip);
+        float nearSlim = mix(isRockyBladePre ? 0.36 : 0.44, 0.96, smoothstep(2.5, 16.0, camDist));
+        float tipSlim = mix(1.0, 0.24, tip);
         float segW = (tip < 0.15) ? 1.00 : ((tip < 0.52) ? 0.78 : ((tip < 0.85) ? 0.44 : 0.0));
         float sideSign = (in_uv.x - 0.5) * 2.0; // -1 left, +1 right, 0 apex
         float exactHw = BLADE_HALF_W[bIdx] * segW * scale;
         localP.xz -= bRight * (sideSign * exactHw * (1.0 - nearSlim * tipSlim));
 
-        // Per-blade irregular unkempt height, organic arch droop & lateral curl for Valais alpine steppe realism
+        // Per-blade irregular unkempt height, organic fountain splay & lateral curl for lush tufted alpine cushions
         float bladeJitter = fract(rndSeed * 13.37 + cardPhase * 5.71);
         float curlSign = (fract(rndSeed * 29.7 + cardPhase * 11.3) > 0.5) ? 1.0 : -1.0;
         bool isRockyBlade = (biomeKind >= 0.10 && biomeKind < 0.19);
@@ -106,36 +106,37 @@ void main() {
         bool isFloralSpeck = (biomeKind >= 0.32 && biomeKind < 0.48);
 
         if (isShaggyWeed) {
-            // Shaggy weeds & dry seed stalks: compact on rocky verge (biomeKind >= 0.24) so zero spiky X-stalks poke up
+            // Shaggy weeds & dry seed stalks: compact fountain rosettes on rocky verge
             bool isRockyVergeWeed = (biomeKind >= 0.24);
             bool isTallStalk = (cardPhase < 0.10 || (cardPhase > 0.30 && cardPhase < 0.50) || cardPhase > 0.70);
             if (isTallStalk) {
-                localP.y *= isRockyVergeWeed ? mix(0.84, 1.06, bladeJitter) : mix(1.12, 1.42, bladeJitter);
-                localP.xz *= mix(0.56, 0.70, tip);
-                float stalkDroop = tip * tip * (0.04 + 0.05 * bladeJitter) * scale;
-                localP.y = max(0.0, localP.y - stalkDroop * 0.35);
-                localP.xz += bOut * (stalkDroop * 0.70) + bRight * (curlSign * 0.012 * tip * tip * scale);
+                localP.y *= isRockyVergeWeed ? mix(0.86, 1.08, bladeJitter) : mix(1.12, 1.42, bladeJitter);
+                localP.xz *= mix(0.68, 0.86, tip);
+                float stalkDroop = tip * tip * (0.05 + 0.07 * bladeJitter) * scale;
+                localP.y = max(0.0, localP.y - stalkDroop * 0.38);
+                localP.xz += bOut * (stalkDroop * 0.85) + bRight * (curlSign * 0.015 * tip * tip * scale);
             } else {
-                localP.y *= mix(0.58, 0.82, bladeJitter);
-                float basalDroop = tip * tip * (0.06 + 0.08 * bladeJitter) * scale;
+                localP.y *= mix(0.62, 0.86, bladeJitter);
+                float basalDroop = tip * tip * (0.08 + 0.10 * bladeJitter) * scale;
                 localP.y = max(0.0, localP.y - basalDroop * 0.50);
-                localP.xz += bOut * (basalDroop * 0.85);
+                localP.xz += bOut * (basalDroop * 1.05);
             }
         } else if (isFloralSpeck) {
             // Sparse localized floral specks: 2 slender stems (blades 1, 3) carry tiny muted flower heads at apex
             bool isFlowerStem = ((cardPhase > 0.12 && cardPhase < 0.28) || (cardPhase > 0.52 && cardPhase < 0.68));
             if (isFlowerStem) {
                 localP.y *= mix(1.06, 1.26, bladeJitter);
-                localP.xz *= mix(0.62, 0.52, tip);
+                localP.xz *= mix(0.70, 0.58, tip);
             } else {
                 localP.y *= mix(0.68, 0.94, bladeJitter);
             }
         } else {
-            // Fine alpine fescue/brome: low outward-splaying tufted cushions on rocky slopes (zero vertical X-billboard spikes)
-            localP.y *= isRockyBlade ? mix(0.56, 0.84, bladeJitter) : mix(0.70, 1.12, bladeJitter);
-            float extraDroop = tip * tip * (isRockyBlade ? (0.045 + 0.075 * bladeJitter) : (0.05 + 0.09 * bladeJitter)) * scale;
-            localP.y = max(0.0, localP.y - extraDroop * 0.42);
-            localP.xz += bOut * (extraDroop * (isRockyBlade ? 0.92 : 0.72)) + bRight * (curlSign * sin(tip * 2.4) * 0.012 * scale);
+            // Fine alpine fescue/brome: compact low-hugging tufted rosettes (15..26cm height, tight fine turf clusters)
+            localP.y *= isRockyBlade ? mix(0.36, 0.62, bladeJitter) : mix(0.74, 1.14, bladeJitter);
+            float extraDroop = tip * tip * (isRockyBlade ? (0.07 + 0.09 * bladeJitter) : (0.06 + 0.10 * bladeJitter)) * scale;
+            localP.y = max(0.0, localP.y - extraDroop * 0.45);
+            localP.xz *= isRockyBlade ? 1.06 : 1.14;
+            localP.xz += bOut * (extraDroop * (isRockyBlade ? 0.96 : 0.84)) + bRight * (curlSign * sin(tip * 2.4) * 0.015 * scale);
         }
 
         // Subtle width-preservation beyond 22m so opaque blades stay dense and anti-aliased at mid-range
@@ -144,9 +145,9 @@ void main() {
         // Pass bladePhase in outUv.y for Cmd 0 opaque blades (no atlas V needed)
         outUv.y = cardPhase;
     } else if (isRock) {
-        // Flatten scree chunks into low weathered limestone cobbles/flagstones embedded in talus (never tall origami wedges)
-        localP.y *= mix(0.38, 0.62, rndSeed);
-        localP.xz *= mix(0.95, 1.28, fract(rndSeed * 7.31 + cardPhase * 3.1));
+        // Chunky weathered angular limestone scree cobbles embedded in talus
+        localP.y *= mix(0.48, 0.78, rndSeed);
+        localP.xz *= mix(0.94, 1.32, fract(rndSeed * 7.31 + cardPhase * 3.1));
     } else if (isWildScrub) {
         // Low hugging cushion silhouette on steep Valais rock shelves & embankments
         localP.y *= isCliffScrub ? 0.78 : 0.84;

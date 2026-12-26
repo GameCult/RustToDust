@@ -222,14 +222,14 @@ void main() {
 
     if (biomeKind < 0.10) {
         // Valais Meadow Steppe Grass (fescue/brome): rich olive-green base -> sunlit alpine green/ochre tips
-        baseAlbedo = vec3(0.052, 0.088, 0.036);
-        tipAlbedo = mix(vec3(0.092, 0.132, 0.052), vec3(0.144, 0.146, 0.066), bladeHash);
-        strawAlbedo = vec3(0.158, 0.144, 0.072);
+        baseAlbedo = vec3(0.058, 0.096, 0.038);
+        tipAlbedo = mix(vec3(0.104, 0.144, 0.054), vec3(0.162, 0.158, 0.070), bladeHash);
+        strawAlbedo = vec3(0.172, 0.154, 0.076);
     } else if (biomeKind < 0.19) {
-        // Valais Rocky Steppe Alpine Fescue: sunlit warm olive-green tufts hugging limestone scree (matched to refs/tourbillon_path.jpg)
-        baseAlbedo = vec3(0.054, 0.088, 0.038);
-        tipAlbedo = mix(vec3(0.098, 0.136, 0.054), vec3(0.156, 0.152, 0.072), bladeHash);
-        strawAlbedo = vec3(0.164, 0.148, 0.076);
+        // Valais Rocky Steppe Alpine Fescue: sunlit golden-olive tufts & warm straw tips hugging limestone scree (matched to refs/tourbillon_path.jpg)
+        baseAlbedo = vec3(0.092, 0.136, 0.046);
+        tipAlbedo = mix(vec3(0.175, 0.206, 0.072), vec3(0.235, 0.202, 0.086), bladeHash);
+        strawAlbedo = vec3(0.232, 0.196, 0.092);
     } else if (biomeKind < 0.32) {
         // Shaggy Weeds & Dry Seed Stalks (12-16%): dusty grey-green mugwort/thistle/dock -> dry tan seed plumes
         bool isTallStalk = (bladePhase < 0.10 || (bladePhase > 0.30 && bladePhase < 0.50) || bladePhase > 0.70);
@@ -277,10 +277,10 @@ void main() {
         tipAlbedo = mix(vec3(0.125, 0.092, 0.042), vec3(0.165, 0.122, 0.056), rndSeed);
         strawAlbedo = vec3(0.155, 0.115, 0.052);
     } else if (biomeKind < 6.5) {
-        // Biome 6: Weathered Valais calcareous limestone scree cobbles (warm buff-grey matched to Tourbillon/Valere talus)
-        vec3 coolLime = vec3(0.178, 0.174, 0.162);
-        vec3 neutralLime = vec3(0.215, 0.204, 0.184);
-        vec3 warmBuff = vec3(0.258, 0.242, 0.210);
+        // Biome 6: Weathered Valais calcareous limestone scree cobbles (sunlit grey-buff talus matched to refs/tourbillon_path.jpg)
+        vec3 coolLime = vec3(0.145, 0.142, 0.134);
+        vec3 neutralLime = vec3(0.185, 0.178, 0.164);
+        vec3 warmBuff = vec3(0.225, 0.212, 0.188);
         vec3 stoneCol = (rndSeed < 0.5)
             ? mix(coolLime, neutralLime, rndSeed * 2.0)
             : mix(neutralLime, warmBuff, (rndSeed - 0.5) * 2.0);
@@ -288,7 +288,7 @@ void main() {
                     + valueNoise(v_worldPos.xz * 24.0 + vec2(rndSeed * 7.0, v_worldPos.y * 12.0)) * 0.35;
         stoneCol *= mix(0.84, 1.16, grain);
         baseAlbedo = stoneCol * 0.80;
-        tipAlbedo = stoneCol * 1.06;
+        tipAlbedo = stoneCol * 1.04;
     } else {
         // Biome 7: Desert ironstone / sandstone scree
         vec3 rockCol = mix(vec3(0.22, 0.105, 0.050), vec3(0.35, 0.185, 0.082), rndSeed);
@@ -401,8 +401,8 @@ void main() {
     vec3 sunColor = u_frame.sunColorHorizon.rgb;
     float horizonElev = u_frame.sunColorHorizon.w;
 
-    // Natural root AO (0.44 -> 1.0 on steppe grass/weeds) grounds blades without dark-spike crush.
-    float aoFloor = isRock ? 0.68 : (isShrub ? 0.54 : 0.44);
+    // Natural root AO (0.70 -> 1.0 on steppe grass/weeds) grounds compact tufts smoothly into turf without dark ribbons.
+    float aoFloor = isRock ? 0.68 : (isShrub ? 0.60 : 0.70);
     float aoRamp = isShrub ? smoothstep(0.0, 0.72, tip) : smoothstep(0.0, 0.72, tip);
     float atlasAoFloor = isShrub ? 0.72 : 1.0;
     float ao = mix(aoFloor, 1.0, aoRamp) * mix(atlasAoFloor, 1.0, atlasAo);
@@ -416,14 +416,14 @@ void main() {
     float directVis = max(0.18, terrainSunTerm) * ssShadow;
 
     // Diffuse sun + terrain/screen-space shadow: tightened wrap (0.20 on grass) for crisp sunlit-vs-shaded 3D blade contrast
-    float wrapFloor = isShrub ? 0.26 : 0.20;
+    float wrapFloor = isShrub ? 0.26 : 0.26;
     float wrapNdotL = clamp(dot(n, sunDir) * (1.0 - wrapFloor) + wrapFloor, 0.0, 1.0);
     float lambert = max(dot(n, sunDir), 0.0);
     float diffTerm = isRock
         ? (lambert * 0.65 + 0.35 * wrapNdotL)
         : mix(lambert * 0.55 + 0.45 * wrapNdotL, wrapNdotL, leafMask);
     // Grounded basal self-shadowing: roots receive softer sun so blades blend smoothly into turf
-    float rootSunOcc = isRock ? 1.0 : mix(isShrub ? 0.66 : 0.56, 1.0, smoothstep(0.0, 0.55, tip));
+    float rootSunOcc = isRock ? 1.0 : mix(isShrub ? 0.72 : 0.78, 1.0, smoothstep(0.0, 0.55, tip));
     vec3 directSun = sunColor * sunEnergy * (diffTerm * directVis * rootSunOcc);
 
     // Subtle dry-steppe backlit translucency (strictly muted warm olive-straw, zero glowing neon green)

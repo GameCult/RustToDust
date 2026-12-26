@@ -1167,6 +1167,10 @@ public sealed partial class SionCuratedPropsRenderer : Node3D
             {
                 mat = canopyMat;
             }
+            else if (TryEnhanceWetStoneAoOrWaterArcSurface(glbPath, kv.Key, sa, mat, out var waterAoMat))
+            {
+                mat = waterAoMat;
+            }
             else if (TryToneDownPlanterStoneSurface(glbPath, kv.Key, sa, mat, out var stoneMat))
             {
                 mat = stoneMat;
@@ -1187,6 +1191,10 @@ public sealed partial class SionCuratedPropsRenderer : Node3D
         }
         arr[(int)Mesh.ArrayType.Color] = new Variant();
         if (surfIdx > 0 && TryAppendBoulevardLeafLitterSurface(glbPath, glbMin, glbMax, arrayMesh, arr, surfIdx))
+        {
+            surfIdx++;
+        }
+        if (surfIdx > 0 && TryAppendPropGroundContactAoSurface(glbPath, glbMin, glbMax, arrayMesh, arr, surfIdx))
         {
             surfIdx++;
         }
@@ -2042,6 +2050,269 @@ public sealed partial class SionCuratedPropsRenderer : Node3D
         return true;
     }
 
+    /// <summary>
+    /// Upgrades <c>wet_stone_ao</c> skirts into feathered wet-cobble &amp; ground-contact AO rings
+    /// (preventing buried discs on planters and eliminating hard octagonal concrete slabs around
+    /// Fontaine du Lion) and turns opaque <c>water_arc</c> tubes into translucent aerated/misty jets.
+    /// </summary>
+    private bool TryEnhanceWetStoneAoOrWaterArcSurface(
+        string glbPath,
+        string matKey,
+        SurfaceAccum sa,
+        StandardMaterial3D? srcMat,
+        out StandardMaterial3D? outMat)
+    {
+        outMat = srcMat;
+        var pack = _pbrPack;
+        if (pack is null || sa.Pos.Count == 0) return false;
+
+        string matName = srcMat?.ResourceName is { Length: > 0 } rn ? rn : matKey;
+        bool isWetAo = matName.Contains("wet_stone_ao", StringComparison.OrdinalIgnoreCase);
+        bool isWaterArc = matName.Contains("water_arc", StringComparison.OrdinalIgnoreCase);
+        if (!isWetAo && !isWaterArc) return false;
+
+        string fname = Path.GetFileName(glbPath);
+        if (isWaterArc)
+        {
+            sa.Col = new List<Color>(sa.Pos.Count);
+            for (int i = 0; i < sa.Pos.Count; i++)
+            {
+                var p = sa.Pos[i];
+                // Parabolic fountain stream: y ~ 1.66 (brass nozzle) -> 0.75 (basin splash collar)
+                float tFall = Math.Clamp((1.68f - p.Y) / 0.94f, 0f, 1f);
+                bool isSplashRing = p.Y <= 0.785f;
+                float alpha = isSplashRing
+                    ? 0.64f
+                    : Lerp(0.58f, 0.38f, SmoothStep(0.10f, 0.88f, tFall));
+                float froth = isSplashRing ? 1.0f : Lerp(0.84f, 0.98f, tFall);
+                sa.Col.Add(new Color(0.86f * froth, 0.93f * froth, 0.97f * froth, alpha));
+            }
+
+            const string jetKey = "__fountain_water_arc_mist";
+            if (!_materialCache.TryGetValue(jetKey, out var jetMat))
+            {
+                jetMat = new StandardMaterial3D
+                {
+                    ResourceName = jetKey,
+                    AlbedoColor = new Color(0.86f, 0.93f, 0.96f, 0.88f),
+                    AlbedoTexture = pack.FountainWaterJet.Albedo,
+                    VertexColorUseAsAlbedo = true,
+                    NormalEnabled = true,
+                    NormalTexture = pack.FountainWaterJet.Normal,
+                    NormalScale = 0.85f,
+                    Roughness = 0.08f,
+                    Metallic = 0.04f,
+                    MetallicSpecular = 0.90f,
+                    Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
+                    DepthDrawMode = BaseMaterial3D.DepthDrawModeEnum.Disabled,
+                    CullMode = BaseMaterial3D.CullModeEnum.Disabled,
+                    Uv1Scale = new Godot.Vector3(1.5f, 1.8f, 1.0f),
+                    TextureFilter = BaseMaterial3D.TextureFilterEnum.LinearWithMipmapsAnisotropic
+                };
+                _materialCache[jetKey] = jetMat;
+            }
+            outMat = jetMat;
+            return true;
+        }
+
+        // Wet cobble & ground-contact AO skirt (fountain, terracotta planters, benches, bins)
+        bool isFountain = fname.Contains("fontaine", StringComparison.OrdinalIgnoreCase) ||
+                          fname.Contains("fountain", StringComparison.OrdinalIgnoreCase);
+        bool isTerracotta = fname.Contains("terracotta", StringComparison.OrdinalIgnoreCase);
+
+        float maxR = 0.25f;
+        for (int i = 0; i < sa.Pos.Count; i++)
+        {
+            var p = sa.Pos[i];
+            float r = MathF.Sqrt(p.X * p.X + p.Z * p.Z);
+            if (r > maxR) maxR = r;
+        }
+
+        sa.Col = new List<Color>(sa.Pos.Count);
+        for (int i = 0; i < sa.Pos.Count; i++)
+        {
+            var p = sa.Pos[i];
+            if (isTerracotta && p.Y >= 0.0f)
+            {
+                // Lift above yOffset=-0.02 so the contact-AO collar renders cleanly above cobbles
+                p.Y = 0.036f;
+                sa.Pos[i] = p;
+            }
+            else if (isFountain && p.Y >= 0.02f)
+            {
+                // Keep fountain wet splash apron gently seated just above street deck (yOffset=-0.04)
+                p.Y = MathF.Max(p.Y, 0.058f);
+                sa.Pos[i] = p;
+            }
+
+            float r = MathF.Sqrt(p.X * p.X + p.Z * p.Z);
+            float alpha;
+            float shade;
+            if (p.Y < 0.015f)
+            {
+                // Buried slope skirt: fade to transparent so sloped decks never show hard clip edges
+                alpha = 0f;
+                shade = 0.25f;
+            }
+            else if (isFountain)
+            {
+                // Fontaine du Lion: dark contact AO hugging plinth (r<=1.92), damp cobble splash pool (1.92..2.38 + spout pools)
+                float dSpoutL = MathF.Sqrt((p.X + 1.98f) * (p.X + 1.98f) + p.Z * p.Z);
+                float dSpoutR = MathF.Sqrt((p.X - 1.98f) * (p.X - 1.98f) + p.Z * p.Z);
+                float dSpout = MathF.Min(dSpoutL, dSpoutR);
+                float spoutPool = 1.0f - SmoothStep(0.28f, 0.64f, dSpout);
+                float innerAo = 1.0f - SmoothStep(1.76f, 2.02f, r);
+                float outerFade = 1.0f - SmoothStep(1.98f, 2.60f, r);
+                float organic = 0.90f + 0.10f * MathF.Sin(p.X * 4.3f + p.Z * 5.1f);
+                alpha = Math.Clamp(MathF.Max(outerFade * 0.68f, spoutPool * 0.78f) * organic, 0f, 0.88f);
+                alpha = MathF.Max(alpha, innerAo * 0.90f);
+                shade = Lerp(0.26f, 0.11f, innerAo);
+            }
+            else
+            {
+                float innerR = maxR * 0.56f;
+                float edgeFade = 1.0f - SmoothStep(innerR, maxR * 0.98f, r);
+                alpha = Math.Clamp(edgeFade * 0.80f, 0f, 0.84f);
+                shade = Lerp(0.28f, 0.16f, edgeFade);
+            }
+            sa.Col.Add(new Color(shade, shade * 0.99f, shade * 0.97f, alpha));
+        }
+
+        string wetKey = isFountain ? "__wet_basin_cobbles_ao" : "__prop_wet_stone_ao";
+        if (!_materialCache.TryGetValue(wetKey, out var wetMat))
+        {
+            wetMat = new StandardMaterial3D
+            {
+                ResourceName = wetKey,
+                AlbedoColor = isFountain ? new Color(0.34f, 0.33f, 0.32f, 1.0f) : new Color(0.36f, 0.35f, 0.34f, 1.0f),
+                AlbedoTexture = pack.UrbanPaver.Albedo,
+                VertexColorUseAsAlbedo = true,
+                NormalEnabled = true,
+                NormalTexture = pack.UrbanPaver.Normal,
+                NormalScale = isFountain ? 1.15f : 0.75f,
+                Roughness = isFountain ? 0.36f : 0.72f,
+                Metallic = 0.02f,
+                MetallicSpecular = isFountain ? 0.36f : 0.24f,
+                Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
+                DepthDrawMode = BaseMaterial3D.DepthDrawModeEnum.Disabled,
+                Uv1Triplanar = true,
+                Uv1Scale = new Godot.Vector3(0.48f, 0.48f, 0.48f),
+                TextureFilter = BaseMaterial3D.TextureFilterEnum.LinearWithMipmapsAnisotropic
+            };
+            _materialCache[wetKey] = wetMat;
+        }
+        outMat = wetMat;
+        return true;
+    }
+
+    /// <summary>
+    /// Appends soft radial ground-contact AO shadow quads beneath cafe terrace tables/chairs/A-frames
+    /// and plaza planters so street furniture grounds crisply onto sunlit Old Town cobblestones.
+    /// </summary>
+    private bool TryAppendPropGroundContactAoSurface(
+        string glbPath,
+        Godot.Vector3 glbMin,
+        Godot.Vector3 glbMax,
+        ArrayMesh arrayMesh,
+        Godot.Collections.Array arr,
+        int surfIdx)
+    {
+        if (!float.IsFinite(glbMin.X) || !float.IsFinite(glbMax.X)) return false;
+
+        string fname = Path.GetFileName(glbPath);
+        if (fname.Contains("balcony", StringComparison.OrdinalIgnoreCase) ||
+            fname.Contains("wall_lantern", StringComparison.OrdinalIgnoreCase) ||
+            fname.Contains("hanging_shop_sign", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        bool isBistro = fname.Contains("bistro_terrace", StringComparison.OrdinalIgnoreCase);
+        bool isCafeSet = !isBistro && fname.Contains("cafe", StringComparison.OrdinalIgnoreCase);
+        bool isPlanterBox = fname.Contains("tree_planter_grate", StringComparison.OrdinalIgnoreCase) ||
+                            fname.Contains("planta_granite_bench_planter", StringComparison.OrdinalIgnoreCase) ||
+                            fname.Contains("oldtown_iron_bench", StringComparison.OrdinalIgnoreCase);
+        if (!isBistro && !isCafeSet && !isPlanterBox)
+        {
+            return false;
+        }
+
+        var pos = new List<Godot.Vector3>(16);
+        var norm = new List<Godot.Vector3>(16);
+        var uv = new List<Godot.Vector2>(16);
+        var col = new List<Color>(16);
+        var idx = new List<int>(24);
+
+        void AddAoQuad(float cx, float cz, float y, float rx, float rz, float alphaScale)
+        {
+            int b = pos.Count;
+            pos.Add(new Godot.Vector3(cx - rx, y, cz - rz));
+            pos.Add(new Godot.Vector3(cx + rx, y, cz - rz));
+            pos.Add(new Godot.Vector3(cx + rx, y, cz + rz));
+            pos.Add(new Godot.Vector3(cx - rx, y, cz + rz));
+            norm.Add(Godot.Vector3.Up);
+            norm.Add(Godot.Vector3.Up);
+            norm.Add(Godot.Vector3.Up);
+            norm.Add(Godot.Vector3.Up);
+            uv.Add(new Godot.Vector2(0f, 0f));
+            uv.Add(new Godot.Vector2(1f, 0f));
+            uv.Add(new Godot.Vector2(1f, 1f));
+            uv.Add(new Godot.Vector2(0f, 1f));
+            var c = new Color(1f, 1f, 1f, alphaScale);
+            col.Add(c); col.Add(c); col.Add(c); col.Add(c);
+            idx.Add(b + 0); idx.Add(b + 1); idx.Add(b + 2);
+            idx.Add(b + 0); idx.Add(b + 2); idx.Add(b + 3);
+        }
+
+        if (isBistro)
+        {
+            // Localized per-piece AO pads follow sloped Old Town cobbles cleanly (yOffset=-0.01 -> +1.6cm)
+            AddAoQuad(-0.18f, -0.06f, 0.026f, 0.58f, 0.50f, 0.72f); // bistro table base
+            AddAoQuad(-0.80f, -0.02f, 0.026f, 0.40f, 0.40f, 0.64f); // left chair
+            AddAoQuad(0.44f, -0.12f, 0.026f, 0.40f, 0.40f, 0.64f);  // right chair
+            AddAoQuad(0.98f, 0.22f, 0.026f, 0.44f, 0.40f, 0.64f);   // A-frame chalkboard
+        }
+        else
+        {
+            float cx = (glbMin.X + glbMax.X) * 0.5f;
+            float cz = (glbMin.Z + glbMax.Z) * 0.5f;
+            float rx = MathF.Max(0.35f, (glbMax.X - glbMin.X) * 0.5f + 0.24f);
+            float rz = MathF.Max(0.35f, (glbMax.Z - glbMin.Z) * 0.5f + 0.24f);
+            float yAo = isPlanterBox ? 0.036f : 0.032f;
+            AddAoQuad(cx, cz, yAo, rx, rz, isPlanterBox ? 0.72f : 0.62f);
+        }
+
+        const string aoKey = "__prop_ground_contact_ao";
+        if (!_materialCache.TryGetValue(aoKey, out var aoMat))
+        {
+            var aoTex = CreateGroundContactAoDiscTexture(128);
+            aoMat = new StandardMaterial3D
+            {
+                ResourceName = aoKey,
+                AlbedoColor = new Color(0.08f, 0.075f, 0.07f, 1.0f),
+                AlbedoTexture = aoTex,
+                VertexColorUseAsAlbedo = true,
+                Roughness = 0.96f,
+                Metallic = 0.0f,
+                MetallicSpecular = 0.02f,
+                Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
+                DepthDrawMode = BaseMaterial3D.DepthDrawModeEnum.Disabled,
+                TextureFilter = BaseMaterial3D.TextureFilterEnum.LinearWithMipmaps
+            };
+            _materialCache[aoKey] = aoMat;
+        }
+
+        arr[(int)Mesh.ArrayType.Vertex] = pos.ToArray();
+        arr[(int)Mesh.ArrayType.Normal] = norm.ToArray();
+        arr[(int)Mesh.ArrayType.TexUV] = uv.ToArray();
+        arr[(int)Mesh.ArrayType.Color] = col.ToArray();
+        arr[(int)Mesh.ArrayType.Index] = idx.ToArray();
+        arrayMesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, arr);
+        arrayMesh.SurfaceSetMaterial(surfIdx, aoMat);
+        arr[(int)Mesh.ArrayType.Color] = new Variant();
+        return true;
+    }
+
     private string[] ParseAndRegisterMaterials(string glbPath, JsonElement root, BufferViewInfo[] bvs, ReadOnlySpan<byte> bin)
     {
         if (!root.TryGetProperty("materials", out var arr) || arr.ValueKind != JsonValueKind.Array)
@@ -2406,11 +2677,37 @@ public sealed partial class SionCuratedPropsRenderer : Node3D
                 mat.MetallicSpecular = 0.75f;
                 break;
             case "water_dark":
-                mat.AlbedoColor = new Color(0.11f, 0.21f, 0.24f, 1f);
+                mat.AlbedoColor = new Color(0.09f, 0.18f, 0.21f, 1f);
                 mat.Roughness = 0.06f;
                 mat.Metallic = 0.12f;
                 mat.MetallicSpecular = 0.90f;
                 if (pack is not null) ApplyMetricPbr(mat, pack.WaterRipples, 1.85f, 0.72f, 0f, useAlbedo: false, useOrmh: false);
+                break;
+            case "water_arc":
+                mat.Transparency = BaseMaterial3D.TransparencyEnum.Alpha;
+                mat.DepthDrawMode = BaseMaterial3D.DepthDrawModeEnum.Disabled;
+                mat.CullMode = BaseMaterial3D.CullModeEnum.Disabled;
+                mat.AlbedoColor = new Color(0.84f, 0.91f, 0.95f, 0.56f);
+                mat.Roughness = 0.08f;
+                mat.Metallic = 0.04f;
+                mat.MetallicSpecular = 0.90f;
+                if (pack is not null) ApplyMetricPbr(mat, pack.FountainWaterJet, 1.5f, 0.85f, 0f, useOrmh: false);
+                break;
+            case "wet_stone_ao":
+                mat.Transparency = BaseMaterial3D.TransparencyEnum.Alpha;
+                mat.DepthDrawMode = BaseMaterial3D.DepthDrawModeEnum.Disabled;
+                mat.AlbedoColor = new Color(0.36f, 0.35f, 0.34f, 0.74f);
+                mat.Roughness = 0.26f;
+                mat.Metallic = 0.02f;
+                mat.MetallicSpecular = 0.70f;
+                if (pack is not null) ApplyMetricPbr(mat, pack.UrbanPaver, 0.48f, 0.95f, 0f, useOrmh: false);
+                break;
+            case "terracotta_pot":
+            case "terracotta":
+                mat.Roughness = 1.0f;
+                mat.Metallic = 0.0f;
+                mat.MetallicSpecular = 0.16f;
+                if (pack is not null) ApplyMetricPbr(mat, pack.GraniteMedium, 2.2f, 0.85f, 0.55f);
                 break;
             case "canvas_white":
                 mat.AlbedoColor = new Color(0.88f, 0.85f, 0.79f, 1f);
@@ -2624,6 +2921,7 @@ public sealed partial class SionCuratedPropsRenderer : Node3D
         public required PropPbrSet LeafSpray;
         public required PropPbrSet PampasPlume;
         public required PropPbrSet WaterRipples;
+        public required PropPbrSet FountainWaterJet;
     }
 
     private static void ApplyMetricPbr(
@@ -2685,7 +2983,8 @@ public sealed partial class SionCuratedPropsRenderer : Node3D
             FoliageStipple = CreateFoliageStippleSet(256, seed: 1111),
             LeafSpray = CreateValaisLeafSpraySet(256, seed: 1313),
             PampasPlume = CreateValaisPampasPlumeSet(512, seed: 1419),
-            WaterRipples = CreateWaterRipplesSet(256, seed: 1212)
+            WaterRipples = CreateWaterRipplesSet(256, seed: 1212),
+            FountainWaterJet = CreateFountainWaterJetSet(256, seed: 1515)
         };
     }
 
@@ -3408,6 +3707,64 @@ public sealed partial class SionCuratedPropsRenderer : Node3D
             }
         }
         return BuildSetFromHeight(n, alb, h, ormh, normalStrength: 1.15f);
+    }
+
+    private PropPbrSet CreateFountainWaterJetSet(int n, int seed)
+    {
+        var alb = new byte[n * n * 4];
+        var ormh = new byte[n * n * 4];
+        var h = new float[n * n];
+        for (int y = 0; y < n; y++)
+        {
+            float v = y / (float)n;
+            for (int x = 0; x < n; x++)
+            {
+                float u = x / (float)n;
+                // Longitudinal aerated stream filaments + fine broken mist droplets along arc
+                float streak = TileValueNoise(u * 4.5f, v * 0.35f, 16, seed);
+                float fineSpray = TileValueNoise(u * 6.0f, v * 2.5f, 32, seed + 29);
+                float mist = TileFbm(u * 2.0f, v * 2.0f, 8, 3, seed + 67);
+                float aerated = SmoothStep(0.32f, 0.78f, streak * 0.55f + fineSpray * 0.30f + mist * 0.15f);
+                float alpha = Math.Clamp(0.18f + 0.54f * aerated, 0.14f, 0.78f);
+                float hv = Math.Clamp(0.35f + 0.50f * aerated + (fineSpray - 0.5f) * 0.18f, 0f, 1f);
+                h[y * n + x] = hv;
+
+                float lum = Math.Clamp(0.76f + 0.24f * aerated, 0.68f, 1.0f);
+                int idx = (y * n + x) * 4;
+                alb[idx + 0] = ToByte(lum * 0.94f);
+                alb[idx + 1] = ToByte(lum * 0.98f);
+                alb[idx + 2] = ToByte(lum);
+                alb[idx + 3] = ToByte(alpha);
+
+                ormh[idx + 0] = 255;
+                ormh[idx + 1] = ToByte(Lerp(0.06f, 0.24f, aerated));
+                ormh[idx + 2] = ToByte(0.88f);
+                ormh[idx + 3] = ToByte(hv);
+            }
+        }
+        return BuildSetFromHeight(n, alb, h, ormh, normalStrength: 1.55f);
+    }
+
+    private ImageTexture CreateGroundContactAoDiscTexture(int n)
+    {
+        var rgba = new byte[n * n * 4];
+        for (int y = 0; y < n; y++)
+        {
+            float v = (y + 0.5f) / n * 2f - 1f;
+            for (int x = 0; x < n; x++)
+            {
+                float u = (x + 0.5f) / n * 2f - 1f;
+                float r = MathF.Sqrt(u * u + v * v);
+                float falloff = 1.0f - SmoothStep(0.18f, 0.98f, r);
+                float a = Math.Clamp(falloff * falloff * 0.84f, 0f, 0.88f);
+                int idx = (y * n + x) * 4;
+                rgba[idx + 0] = 255;
+                rgba[idx + 1] = 255;
+                rgba[idx + 2] = 255;
+                rgba[idx + 3] = ToByte(a);
+            }
+        }
+        return RegisterTextureFromRgba(n, rgba, generateMipmaps: true);
     }
 
     private static float Hash2(int x, int y, int seed)

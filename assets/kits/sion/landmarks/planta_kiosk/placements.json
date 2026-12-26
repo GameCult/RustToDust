@@ -1,0 +1,37 @@
+{
+  "landmark": "place_de_la_planta_glass_pyramid_kiosk",
+  "kit": "landmarks/planta_kiosk",
+  "coordinate_space": "sion_gltf_yup_meters",
+  "reference": "swisstopo swissSURFACE3D 0.5m LiDAR DSM (bid=2155) + refs/place_de_la_planta.jpg",
+  "replaces_cga_bids": [
+    2155
+  ],
+  "replaces_notes": "Suppress RCGA bid=2155 to replace its extruded lower wing with the Place de la Planta 1-story cream arched kiosk, 2x2 glass-pyramid space-frame canopy, and 3.5-story salmon rear wing.",
+  "dsm_05m_audit": {
+    "cells": 1062,
+    "coverage": 0.917098445595855,
+    "median_m": 0.4442157745361328,
+    "p90_m": 6.597701549530029,
+    "mean_m": 1.7915098667144775
+  },
+  "total_bytes": 471212,
+  "total_tris": 6068,
+  "placements": [
+    {
+      "kit": "landmarks/planta_kiosk",
+      "asset": "planta_kiosk",
+      "glb": "planta_kiosk.glb",
+      "x": -320.0,
+      "y": 29.8,
+      "z": -114.0,
+      "yOffset": 0.0,
+      "yaw_deg": 0.0,
+      "yawDeg": 0.0,
+      "scale": 1.0,
+      "alignToSlope": false,
+      "cullDistM": 900.0,
+      "shadow": true,
+      "note": "Place de la Planta iconic 2x2 glass-pyramid space-frame canopy, 1-story cream arched-window pavilion with blue shutters, civic poster vitrine, and 3.5-story salmon rear wing (replaces bid=2155)"
+    }
+  ]
+}

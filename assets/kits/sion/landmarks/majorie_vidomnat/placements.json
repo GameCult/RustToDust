@@ -10,8 +10,8 @@
     2737
   ],
   "replaces_notes": "Suppress RCGA Majorie/Vidomnat keeps (2648 Musee d'Art wing, 2694 Main Keep, 2727 East Wing, 2737 Front Gatehouse).",
-  "total_bytes": 2066316,
-  "total_tris": 6361,
+  "total_bytes": 2361308,
+  "total_tris": 6841,
   "placements": [
     {
       "kit": "landmarks/majorie_vidomnat",

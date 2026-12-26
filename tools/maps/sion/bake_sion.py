@@ -3763,6 +3763,7 @@ def _glb_placement_footprint_xz(glb_path: Path, px: float, pz: float, yaw_deg: f
 def sync_replaced_landmark_bids(
     all_cga_buildings: list[cga_builder.CgaBuildingResult],
     out_dir: Path,
+    write_manifests: bool = False,
 ) -> set[int]:
     """
     Match each of the 9 `assets/kits/sion/landmarks/*/placements.json` packs against
@@ -3840,11 +3841,16 @@ def sync_replaced_landmark_bids(
                 matched_bids.append(int(b.building_id))
 
         matched_bids = sorted(set(matched_bids))
-        if doc.get("replaces_cga_bids") != matched_bids:
-            doc["replaces_cga_bids"] = matched_bids
-            manifest_path.write_text(json.dumps(doc, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-        replaced_all.update(matched_bids)
-        print(f"  [Landmark Sync] {pack_name}: replaces_cga_bids={matched_bids}")
+        existing_bids = doc.get("replaces_cga_bids")
+        if existing_bids != matched_bids:
+            if write_manifests:
+                doc["replaces_cga_bids"] = matched_bids
+                manifest_path.write_text(json.dumps(doc, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+            else:
+                print(f"  [Landmark Sync] {pack_name}: preserved existing replaces_cga_bids={existing_bids} (matched={matched_bids})")
+        effective_bids = existing_bids if existing_bids is not None else []
+        replaced_all.update(int(x) for x in effective_bids)
+        print(f"  [Landmark Sync] {pack_name}: replaces_cga_bids={effective_bids}")
 
     return replaced_all
 

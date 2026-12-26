@@ -1,0 +1,38 @@
+{
+  "landmark": "sion_ubs_bank",
+  "kit": "landmarks/ubs_bank",
+  "coordinate_space": "sion_gltf_yup_meters",
+  "reference": "swisstopo swissSURFACE3D 0.5m LiDAR DSM (bids [2044, 2028]) + Mapillary planta_h082, planta_h130, ubs_south_c5_02, ubs_se_c5_03",
+  "replaces_cga_bids": [
+    2044,
+    2028
+  ],
+  "replaces_notes": "Suppress RCGA bid=2044 (ochre box + twin rooftop penthouses) and bid=2028 (NW corner penthouse) to replace with the white curved-glass UBS bank.",
+  "dsm_05m_audit": {
+    "cells": 6003,
+    "coverage": 0.7424860853432282,
+    "median_m": 0.7239990234375,
+    "p90_m": 2.4767637252807617,
+    "mean_m": 1.1062737703323364
+  },
+  "total_bytes": 508624,
+  "total_tris": 6402,
+  "placements": [
+    {
+      "kit": "landmarks/ubs_bank",
+      "asset": "ubs_bank",
+      "glb": "ubs_bank.glb",
+      "x": -385.0,
+      "y": 24.0,
+      "z": 10.0,
+      "yOffset": 0.0,
+      "yaw_deg": 0.0,
+      "yawDeg": 0.0,
+      "scale": 1.0,
+      "alignToSlope": false,
+      "cullDistM": 1200.0,
+      "shadow": true,
+      "note": "White precast curved-glass UBS bank with concave NW glass rotunda, horizontal louver bays, stepped 5th-story attic + UBS 3-keys signage, southern rose bay & granite retaining terrace (replaces bids [2044, 2028])"
+    }
+  ]
+}
