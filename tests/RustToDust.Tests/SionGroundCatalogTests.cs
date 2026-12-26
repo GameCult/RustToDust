@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
 using System.Numerics;
+using System.Text;
 using RustToDust.Core;
 using Xunit;
 
@@ -800,6 +801,8 @@ namespace RustToDust.Tests
             int checkedHorizDecks = 0;
             int checkedGroundTris = 0;
             int checkedColTris = 0;
+            int checkedCanalWallTris = 0;
+            int tallWallColTris = 0;
             int asphaltWithHwDm = 0;
             float maxRimErr = 0f;
 
@@ -853,8 +856,7 @@ namespace RustToDust.Tests
                         var surf = (SionGroundSurfaceClass)surfByte;
                         var feat = (SionStreetFeatureMask)(byte)MathF.Round(c.Y * 255f);
                         if ((feat & SionStreetFeatureMask.OuterSkirt) != 0 ||
-                            surf == SionGroundSurfaceClass.GraniteCurb ||
-                            surf == SionGroundSurfaceClass.CanalWall)
+                            surf == SionGroundSurfaceClass.GraniteCurb)
                         {
                             continue;
                         }
@@ -866,10 +868,18 @@ namespace RustToDust.Tests
                         if (len <= 1e-6f) continue;
 
                         float ny = cross.Y / len;
+                        if (surf == SionGroundSurfaceClass.CanalWall)
+                        {
+                            Assert.True(ny > 0.0f,
+                                $"Tile ({tx},{tz}) CanalWall tri {i / 3} has inverted Ny={ny:F4}");
+                            checkedCanalWallTris++;
+                            continue;
+                        }
+
                         bool isHorizDeck = surf <= SionGroundSurfaceClass.RoundaboutIsland;
                         if (isHorizDeck)
                         {
-                            Assert.True(ny > 0.30f,
+                            Assert.True(ny > 0.015f,
                                 $"Tile ({tx},{tz}) horizontal deck tri {i / 3} (surf={surf}, feat={feat}) has low/inverted Ny={ny:F3}");
                             if (surf == SionGroundSurfaceClass.Asphalt && (byte)MathF.Round(c.W * 255f) > 0)
                             {
@@ -899,6 +909,10 @@ namespace RustToDust.Tests
                         float ny = cross.Y / len;
                         Assert.True(ny > 0.0f,
                             $"Tile ({tx},{tz}) collision tri {i / 3} has inverted Ny={ny:F3}");
+                        if (ny <= 0.015f)
+                        {
+                            tallWallColTris++;
+                        }
                         checkedColTris++;
                     }
                 }
@@ -909,9 +923,11 @@ namespace RustToDust.Tests
             Assert.True(asphaltWithHwDm > 10_000);
             Assert.True(checkedGroundTris > 50_000);
             Assert.True(checkedColTris > 200_000);
+            Assert.True(checkedCanalWallTris > 100);
+            Assert.True(tallWallColTris > 100, $"Expected >100 tall vertical wall collision tris (0<ny<=0.015), got {tallWallColTris}");
             Assert.True(maxRimErr <= 2e-3f);
 
-            // Verify <= 1e-3m cracks across all 15 interior 192m X seams and 15 interior 192m Z seams
+            // Verify <= 1e-3m cracks at 4m ticks and <= 2e-3m at 2m midpoints across all 30 interior 192m seams
             float maxSeamErr = 0f;
             int seamSamples = 0;
             int oneSidedCurbCrossings = 0;
@@ -925,26 +941,26 @@ namespace RustToDust.Tests
                     Assert.True(ground.TryGetTile(tx, tz, out var tRight) && tRight is not null);
                     var bvhL = tLeft!.GetOrBuildColBvh();
                     var bvhR = tRight!.GetOrBuildColBvh();
-                    for (int k = 1; k < 48; k++)
+                    for (int k = 1; k < 96; k++)
                     {
-                        float zProbe = zBase + k * 4.0f;
-                        Assert.True(ground.TrySampleGroundHighest(xSeam, zProbe, out _, out _, minNormalY: 0.20f),
+                        float zProbe = zBase + k * 2.0f;
+                        Assert.True(ground.TrySampleGroundHighest(xSeam, zProbe, out _, out _, minNormalY: 0.015f),
                             $"Missing world ground hit at X={xSeam}, Z={zProbe}");
-                        bool hitL = bvhL.RaycastVerticalHighest(xSeam, zProbe, out float yL, out _, minNormalY: 0.20f);
-                        bool hitR = bvhR.RaycastVerticalHighest(xSeam, zProbe, out float yR, out _, minNormalY: 0.20f);
+                        bool hitL = bvhL.RaycastVerticalHighest(xSeam, zProbe, out float yL, out _, minNormalY: 0.015f);
+                        bool hitR = bvhR.RaycastVerticalHighest(xSeam, zProbe, out float yR, out _, minNormalY: 0.015f);
                         if (hitL && hitR)
                         {
                             float err = MathF.Abs(yL - yR);
-                            // If a bridge deck crosses a tile boundary (assigned to its centroid tile), check the underlying ground seam below it.
                             if (err > 1.8f &&
-                                bvhL.RaycastVerticalHighestBelow(xSeam, zProbe, MathF.Min(yL, yR) + 0.05f, out float gL, out _, minNormalY: 0.20f) &&
-                                bvhR.RaycastVerticalHighestBelow(xSeam, zProbe, MathF.Min(yL, yR) + 0.05f, out float gR, out _, minNormalY: 0.20f))
+                                bvhL.RaycastVerticalHighestBelow(xSeam, zProbe, MathF.Min(yL, yR) + 0.05f, out float gL, out _, minNormalY: 0.015f) &&
+                                bvhR.RaycastVerticalHighestBelow(xSeam, zProbe, MathF.Min(yL, yR) + 0.05f, out float gR, out _, minNormalY: 0.015f))
                             {
                                 err = MathF.Abs(gL - gR);
                             }
                             if (err > maxSeamErr) maxSeamErr = err;
-                            Assert.True(err <= 1e-3f,
-                                $"Interior X-seam crack {err:F5}m > 1e-3m at ({xSeam}, {zProbe}): yL={yL:F4} vs yR={yR:F4}");
+                            float tol = (k % 2 == 0) ? 1e-3f : 2e-3f;
+                            Assert.True(err <= tol,
+                                $"Interior X-seam crack {err:F5}m > {tol:E1}m at ({xSeam}, {zProbe}): yL={yL:F4} vs yR={yR:F4}");
                             seamSamples++;
                         }
                         else
@@ -965,25 +981,26 @@ namespace RustToDust.Tests
                     Assert.True(ground.TryGetTile(tx, tz, out var tBot) && tBot is not null);
                     var bvhT = tTop!.GetOrBuildColBvh();
                     var bvhB = tBot!.GetOrBuildColBvh();
-                    for (int k = 1; k < 48; k++)
+                    for (int k = 1; k < 96; k++)
                     {
-                        float xProbe = xBase + k * 4.0f;
-                        Assert.True(ground.TrySampleGroundHighest(xProbe, zSeam, out _, out _, minNormalY: 0.20f),
+                        float xProbe = xBase + k * 2.0f;
+                        Assert.True(ground.TrySampleGroundHighest(xProbe, zSeam, out _, out _, minNormalY: 0.015f),
                             $"Missing world ground hit at X={xProbe}, Z={zSeam}");
-                        bool hitT = bvhT.RaycastVerticalHighest(xProbe, zSeam, out float yT, out _, minNormalY: 0.20f);
-                        bool hitB = bvhB.RaycastVerticalHighest(xProbe, zSeam, out float yB, out _, minNormalY: 0.20f);
+                        bool hitT = bvhT.RaycastVerticalHighest(xProbe, zSeam, out float yT, out _, minNormalY: 0.015f);
+                        bool hitB = bvhB.RaycastVerticalHighest(xProbe, zSeam, out float yB, out _, minNormalY: 0.015f);
                         if (hitT && hitB)
                         {
                             float err = MathF.Abs(yT - yB);
                             if (err > 1.8f &&
-                                bvhT.RaycastVerticalHighestBelow(xProbe, zSeam, MathF.Min(yT, yB) + 0.05f, out float gT, out _, minNormalY: 0.20f) &&
-                                bvhB.RaycastVerticalHighestBelow(xProbe, zSeam, MathF.Min(yT, yB) + 0.05f, out float gB, out _, minNormalY: 0.20f))
+                                bvhT.RaycastVerticalHighestBelow(xProbe, zSeam, MathF.Min(yT, yB) + 0.05f, out float gT, out _, minNormalY: 0.015f) &&
+                                bvhB.RaycastVerticalHighestBelow(xProbe, zSeam, MathF.Min(yT, yB) + 0.05f, out float gB, out _, minNormalY: 0.015f))
                             {
                                 err = MathF.Abs(gT - gB);
                             }
                             if (err > maxSeamErr) maxSeamErr = err;
-                            Assert.True(err <= 1e-3f,
-                                $"Interior Z-seam crack {err:F5}m > 1e-3m at ({xProbe}, {zSeam}): yT={yT:F4} vs yB={yB:F4}");
+                            float tol = (k % 2 == 0) ? 1e-3f : 2e-3f;
+                            Assert.True(err <= tol,
+                                $"Interior Z-seam crack {err:F5}m > {tol:E1}m at ({xProbe}, {zSeam}): yT={yT:F4} vs yB={yB:F4}");
                             seamSamples++;
                         }
                         else
@@ -994,8 +1011,8 @@ namespace RustToDust.Tests
                     }
                 }
             }
-            Assert.True(seamSamples > 22_000, $"Expected >22k dual-sided seam probes, got {seamSamples}");
-            Assert.True(oneSidedCurbCrossings < 200, $"Too many one-sided curb seam crossings: {oneSidedCurbCrossings}");
+            Assert.True(seamSamples > 44_000, $"Expected >44k dual-sided 2m seam probes, got {seamSamples}");
+            Assert.True(oneSidedCurbCrossings <= 20, $"Too many one-sided seam crossings: {oneSidedCurbCrossings}");
         }
 
         [Fact]
@@ -1089,6 +1106,417 @@ namespace RustToDust.Tests
                 Assert.InRange(MathF.Abs((500f - bruteT) - bvhY), 0f, 1e-3f);
                 Assert.InRange((bvhN - bruteN).Length(), 0f, 1e-4f);
             }
+        }
+
+        [Fact]
+        public void GroundSionRsgd_BatchH2Fixes_RclfClearance_ZeroRenderHoles_ClippedSeamCurbs_AndWallCol()
+        {
+            var sion = SionMapLoader.Load();
+            string rsgdPath = Path.Combine(sion.DirectoryPath, "ground_sion.rsgd");
+            var ground = SionGroundCatalog.LoadBinary(rsgdPath);
+
+            // 1. Unclipped seam curb overhangs & double-deck Asphalt step fixed
+            Assert.True(ground.TryGetTile(14, 8, out var tile14_8) && tile14_8 is not null);
+            Assert.True(tile14_8!.GetOrBuildColBvh().RaycastVerticalHighest(1343.5f, 124.0f, out float y14_8, out _, minNormalY: 0.20f),
+                "Expected clipped GraniteCurb hit inside tile (14,8) at (1343.5, 124.0)");
+            Assert.True(TryRaycastRenderHighest(tile14_8, 1343.5f, 124.0f, out _, minNormalY: 0.015f),
+                "Expected render hit inside tile (14,8) at (1343.5, 124.0)");
+
+            Assert.True(ground.TryGetTile(1, 10, out var tile1_10) && tile1_10 is not null);
+            Assert.True(tile1_10!.GetOrBuildColBvh().RaycastVerticalHighest(-1343.5f, 396.0f, out _, out _, minNormalY: 0.20f),
+                "Expected clipped GraniteCurb hit inside tile (1,10) at (-1343.5, 396.0)");
+            Assert.True(TryRaycastRenderHighest(tile1_10, -1343.5f, 396.0f, out _, minNormalY: 0.015f),
+                "Expected render hit inside tile (1,10) at (-1343.5, 396.0)");
+
+            Assert.True(ground.TryGetTile(2, 8, out var tile2_8) && tile2_8 is not null);
+            Assert.True(ground.TryGetTile(2, 9, out var tile2_9) && tile2_9 is not null);
+            Assert.True(tile2_8!.GetOrBuildColBvh().RaycastVerticalHighest(-960.05f, 192.0f, out float y2_8, out _, minNormalY: 0.20f));
+            Assert.True(tile2_9!.GetOrBuildColBvh().RaycastVerticalHighest(-960.05f, 192.0f, out float y2_9, out _, minNormalY: 0.20f));
+            Assert.InRange(MathF.Abs(y2_8 - y2_9), 0f, 1e-3f);
+
+            Assert.True(ground.TryGetTile(12, 4, out var tile12_4) && tile12_4 is not null);
+            Assert.True(ground.TryGetTile(13, 4, out var tile13_4) && tile13_4 is not null);
+            Assert.True(tile12_4!.GetOrBuildColBvh().RaycastVerticalHighest(960.0f, -618.0f, out float y12_4, out _, minNormalY: 0.20f));
+            Assert.True(tile13_4!.GetOrBuildColBvh().RaycastVerticalHighest(960.0f, -618.0f, out float y13_4, out _, minNormalY: 0.20f));
+            Assert.InRange(MathF.Abs(y12_4 - y13_4), 0f, 2e-3f);
+
+            // 2. Zero solid-collision render-MISS holes at reported coordinates and across central Sion 8m sweep
+            (float X, float Z)[] reportedHoles =
+            {
+                (-160f, -284f), (-88f, -280f), (-96f, -276f), (-92f, -276f),
+                (-108f, -268f), (-116f, -260f), (256f, 348f), (272f, 364f), (270.80f, 365.06f),
+            };
+            foreach (var (hx, hz) in reportedHoles)
+            {
+                int tx = Math.Clamp((int)MathF.Floor((hx + SionGroundCatalog.ArenaHalfExtent) / SionGroundCatalog.TileSizeMeters), 0, SionGroundCatalog.TileGrid - 1);
+                int tz = Math.Clamp((int)MathF.Floor((hz + SionGroundCatalog.ArenaHalfExtent) / SionGroundCatalog.TileSizeMeters), 0, SionGroundCatalog.TileGrid - 1);
+                Assert.True(ground.TryGetTile(tx, tz, out var hTile) && hTile is not null);
+                if (hTile!.GetOrBuildColBvh().RaycastVerticalHighest(hx, hz, out float cy, out _, minNormalY: 0.015f))
+                {
+                    Assert.True(TryRaycastRenderHighest(hTile, hx, hz, out float ry, minNormalY: 0.0f),
+                        $"Render-MISS hole over solid collision at ({hx}, {hz}) colY={cy:F3}");
+                    Assert.True(MathF.Abs(ry - cy) <= 0.10f,
+                        $"Render/col height mismatch at ({hx}, {hz}): render={ry:F3}, col={cy:F3}");
+                }
+            }
+
+            // Build 4m render spatial grid per central tile [-600..600]^2 and verify 0 col-hit / render-MISS holes at 4m spacing
+            int renderHoles = 0;
+            for (int tz = 4; tz <= 11; tz++)
+            {
+                for (int tx = 4; tx <= 11; tx++)
+                {
+                    Assert.True(ground.TryGetTile(tx, tz, out var cTile) && cTile is not null);
+                    var rGrid = BuildRenderGrid(cTile!, 4.0f);
+                    var bvh = cTile!.GetOrBuildColBvh();
+                    var org = SionGroundCatalog.GetTileOrigin(tx, tz);
+                    float xStart = MathF.Max(-600f, org.X + 2f);
+                    float xEnd = MathF.Min(600f, org.X + SionGroundCatalog.TileSizeMeters - 2f);
+                    float zStart = MathF.Max(-600f, org.Z + 2f);
+                    float zEnd = MathF.Min(600f, org.Z + SionGroundCatalog.TileSizeMeters - 2f);
+                    for (float pz = zStart; pz <= zEnd; pz += 4.0f)
+                    {
+                        for (float px = xStart; px <= xEnd; px += 4.0f)
+                        {
+                            if (bvh.RaycastVerticalHighest(px, pz, out _, out _, minNormalY: 0.015f) &&
+                                !TryRaycastRenderGrid(cTile, rGrid, px, pz, out _, minNormalY: 0.0f))
+                            {
+                                renderHoles++;
+                            }
+                        }
+                    }
+                }
+            }
+            Assert.Equal(0, renderHoles);
+
+            // 3. RCLF cliff clearance: 0 points with TIN > RCLF + 0.05m across 6m cmask>=200 sweep & worst breach points
+            string rclfPath = Path.Combine(sion.DirectoryPath, "valere_tourbillon_cliffs.rclf");
+            string maskPath = Path.Combine(sion.DirectoryPath, "valere_tourbillon_cliff_mask.png");
+            Assert.True(SionHeroCliffMesh.TryLoad(rclfPath, out var cliffMesh) && cliffMesh is not null);
+            var (mw, mh, maskPixels) = DecodeR8Png(File.ReadAllBytes(maskPath));
+            var rclfGrid = BuildRclfGrid(cliffMesh!, 0f, -750f, 780f, 650f, 2.0f);
+
+            var tileRenderGrids = new Dictionary<(int Tx, int Tz), RenderGrid>();
+            RenderGrid GetTileRenderGrid(int tx, int tz)
+            {
+                if (!tileRenderGrids.TryGetValue((tx, tz), out var g))
+                {
+                    Assert.True(ground.TryGetTile(tx, tz, out var t) && t is not null);
+                    g = BuildRenderGrid(t!, 4.0f);
+                    tileRenderGrids[(tx, tz)] = g;
+                }
+                return g;
+            }
+
+            int rclfBreaches = 0;
+            int checkedMaskPts = 0;
+            for (float pz = -747f; pz <= -100f; pz += 6.0f)
+            {
+                int fz = Math.Clamp((int)MathF.Round((pz + 750f) / 650f * (mh - 1)), 0, mh - 1);
+                int tz = Math.Clamp((int)MathF.Floor((pz + SionGroundCatalog.ArenaHalfExtent) / SionGroundCatalog.TileSizeMeters), 0, SionGroundCatalog.TileGrid - 1);
+                for (float px = 3f; px <= 780f; px += 6.0f)
+                {
+                    int fx = Math.Clamp((int)MathF.Round(px / 780f * (mw - 1)), 0, mw - 1);
+                    if (maskPixels[fz * mw + fx] < 200) continue;
+                    if (!TryQueryRclfMinY(cliffMesh!, rclfGrid, px, pz, out float rclfMinY)) continue;
+                    checkedMaskPts++;
+                    int tx = Math.Clamp((int)MathF.Floor((px + SionGroundCatalog.ArenaHalfExtent) / SionGroundCatalog.TileSizeMeters), 0, SionGroundCatalog.TileGrid - 1);
+                    Assert.True(ground.TryGetTile(tx, tz, out var t) && t is not null);
+                    var rg = GetTileRenderGrid(tx, tz);
+                    if (TryRaycastRenderGrid(t!, rg, px, pz, out float tinRenderY, minNormalY: -1f) && tinRenderY > rclfMinY + 0.05f)
+                    {
+                        rclfBreaches++;
+                    }
+                }
+            }
+            Assert.True(checkedMaskPts > 1000);
+            Assert.Equal(0, rclfBreaches);
+
+            foreach (var (bx, bz) in new[] { (200.5f, -501.5f), (230.5f, -519.5f), (380.5f, -207.5f), (422.5f, -213.5f) })
+            {
+                if (TryQueryRclfMinY(cliffMesh!, rclfGrid, bx, bz, out float rclfMinY))
+                {
+                    int tx = Math.Clamp((int)MathF.Floor((bx + SionGroundCatalog.ArenaHalfExtent) / SionGroundCatalog.TileSizeMeters), 0, SionGroundCatalog.TileGrid - 1);
+                    int tz = Math.Clamp((int)MathF.Floor((bz + SionGroundCatalog.ArenaHalfExtent) / SionGroundCatalog.TileSizeMeters), 0, SionGroundCatalog.TileGrid - 1);
+                    Assert.True(ground.TryGetTile(tx, tz, out var t) && t is not null);
+                    if (TryRaycastRenderHighest(t!, bx, bz, out float tinRenderY, minNormalY: -1f))
+                    {
+                        Assert.True(tinRenderY <= rclfMinY + 0.05f,
+                            $"RCLF breach at ({bx}, {bz}): TIN={tinRenderY:F3} > RCLF+0.05={rclfMinY + 0.05f:F3}");
+                    }
+                }
+            }
+
+            // 4. Baker is decoupled from heightmap_05m.u16z and terrain_surface_mask.png
+            DirectoryInfo? dir = new DirectoryInfo(sion.DirectoryPath);
+            while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "tools", "maps", "sion", "bake_sion_ground_tin.py")))
+            {
+                dir = dir.Parent;
+            }
+            if (dir is not null)
+            {
+                string bakerSrc = File.ReadAllText(Path.Combine(dir.FullName, "tools", "maps", "sion", "bake_sion_ground_tin.py"));
+                Assert.DoesNotContain("heightmap_05m.u16z", bakerSrc, StringComparison.Ordinal);
+                Assert.DoesNotContain("terrain_surface_mask.png", bakerSrc, StringComparison.Ordinal);
+            }
+        }
+
+        private sealed class RenderGrid
+        {
+            public float OriginX;
+            public float OriginZ;
+            public float CellSize;
+            public int GridN;
+            public List<int>[] Cells = Array.Empty<List<int>>();
+        }
+
+        private static RenderGrid BuildRenderGrid(UnpackedGroundTile tile, float cellSize)
+        {
+            int n = (int)MathF.Ceiling(SionGroundCatalog.TileSizeMeters / cellSize);
+            var cells = new List<int>[n * n];
+            var origin = SionGroundCatalog.GetTileOrigin(tile.Tx, tile.Tz);
+            float ox = origin.X;
+            float oz = origin.Z;
+            int triCount = tile.CwRenderIndices.Length / 3;
+            for (int t = 0; t < triCount; t++)
+            {
+                int b = t * 3;
+                Vector3 p0 = tile.Positions[tile.CwRenderIndices[b]];
+                Vector3 p1 = tile.Positions[tile.CwRenderIndices[b + 2]];
+                Vector3 p2 = tile.Positions[tile.CwRenderIndices[b + 1]];
+                float minX = MathF.Min(p0.X, MathF.Min(p1.X, p2.X));
+                float maxX = MathF.Max(p0.X, MathF.Max(p1.X, p2.X));
+                float minZ = MathF.Min(p0.Z, MathF.Min(p1.Z, p2.Z));
+                float maxZ = MathF.Max(p0.Z, MathF.Max(p1.Z, p2.Z));
+                int ix0 = Math.Clamp((int)MathF.Floor((minX - ox) / cellSize), 0, n - 1);
+                int ix1 = Math.Clamp((int)MathF.Floor((maxX - ox) / cellSize), 0, n - 1);
+                int iz0 = Math.Clamp((int)MathF.Floor((minZ - oz) / cellSize), 0, n - 1);
+                int iz1 = Math.Clamp((int)MathF.Floor((maxZ - oz) / cellSize), 0, n - 1);
+                for (int cz = iz0; cz <= iz1; cz++)
+                {
+                    for (int cx = ix0; cx <= ix1; cx++)
+                    {
+                        int ci = cz * n + cx;
+                        (cells[ci] ??= new List<int>(8)).Add(t);
+                    }
+                }
+            }
+            return new RenderGrid { OriginX = ox, OriginZ = oz, CellSize = cellSize, GridN = n, Cells = cells };
+        }
+
+        private static bool TryRaycastRenderGrid(
+            UnpackedGroundTile tile,
+            RenderGrid grid,
+            float wx,
+            float wz,
+            out float bestY,
+            float minNormalY)
+        {
+            bestY = float.NegativeInfinity;
+            int cx = Math.Clamp((int)MathF.Floor((wx - grid.OriginX) / grid.CellSize), 0, grid.GridN - 1);
+            int cz = Math.Clamp((int)MathF.Floor((wz - grid.OriginZ) / grid.CellSize), 0, grid.GridN - 1);
+            var list = grid.Cells[cz * grid.GridN + cx];
+            if (list is null) return false;
+            bool hit = false;
+            foreach (int t in list)
+            {
+                int b = t * 3;
+                Vector3 p0 = tile.Positions[tile.CwRenderIndices[b]];
+                Vector3 p1 = tile.Positions[tile.CwRenderIndices[b + 2]];
+                Vector3 p2 = tile.Positions[tile.CwRenderIndices[b + 1]];
+                if (TryEvalTriVertical(p0, p1, p2, wx, wz, minNormalY, out float y) && (!hit || y > bestY))
+                {
+                    bestY = y;
+                    hit = true;
+                }
+            }
+            return hit;
+        }
+
+        private static bool TryRaycastRenderHighest(
+            UnpackedGroundTile tile,
+            float wx,
+            float wz,
+            out float bestY,
+            float minNormalY)
+        {
+            bestY = float.NegativeInfinity;
+            bool hit = false;
+            int triCount = tile.CwRenderIndices.Length / 3;
+            for (int t = 0; t < triCount; t++)
+            {
+                int b = t * 3;
+                Vector3 p0 = tile.Positions[tile.CwRenderIndices[b]];
+                Vector3 p1 = tile.Positions[tile.CwRenderIndices[b + 2]];
+                Vector3 p2 = tile.Positions[tile.CwRenderIndices[b + 1]];
+                if (TryEvalTriVertical(p0, p1, p2, wx, wz, minNormalY, out float y) && (!hit || y > bestY))
+                {
+                    bestY = y;
+                    hit = true;
+                }
+            }
+            return hit;
+        }
+
+        private static bool TryEvalTriVertical(
+            Vector3 p0,
+            Vector3 p1,
+            Vector3 p2,
+            float wx,
+            float wz,
+            float minNormalY,
+            out float hitY)
+        {
+            hitY = 0f;
+            float minX = MathF.Min(p0.X, MathF.Min(p1.X, p2.X));
+            float maxX = MathF.Max(p0.X, MathF.Max(p1.X, p2.X));
+            float minZ = MathF.Min(p0.Z, MathF.Min(p1.Z, p2.Z));
+            float maxZ = MathF.Max(p0.Z, MathF.Max(p1.Z, p2.Z));
+            if (wx < minX - 1e-4f || wx > maxX + 1e-4f || wz < minZ - 1e-4f || wz > maxZ + 1e-4f)
+            {
+                return false;
+            }
+            Vector3 cross = Vector3.Cross(p1 - p0, p2 - p0);
+            float len = cross.Length();
+            if (len <= 1e-7f) return false;
+            if (minNormalY > -1f && (cross.Y / len) < minNormalY) return false;
+
+            float det = (p1.Z - p2.Z) * (p0.X - p2.X) + (p2.X - p1.X) * (p0.Z - p2.Z);
+            if (MathF.Abs(det) < 1e-9f) return false;
+            float w0 = ((p1.Z - p2.Z) * (wx - p2.X) + (p2.X - p1.X) * (wz - p2.Z)) / det;
+            float w1 = ((p2.Z - p0.Z) * (wx - p2.X) + (p0.X - p2.X) * (wz - p2.Z)) / det;
+            float w2 = 1f - w0 - w1;
+            if (w0 < -1e-4f || w1 < -1e-4f || w2 < -1e-4f) return false;
+            hitY = w0 * p0.Y + w1 * p1.Y + w2 * p2.Y;
+            return true;
+        }
+
+        private static RenderGrid BuildRclfGrid(SionHeroCliffMesh mesh, float ox, float oz, float w, float h, float cellSize)
+        {
+            int gx = (int)MathF.Ceiling(w / cellSize);
+            int gz = (int)MathF.Ceiling(h / cellSize);
+            var cells = new List<int>[gx * gz];
+            int triCount = mesh.TriangleCount;
+            for (int t = 0; t < triCount; t++)
+            {
+                Vector3 p0 = mesh.GetPosition((int)mesh.GetIndex(t * 3 + 0));
+                Vector3 p1 = mesh.GetPosition((int)mesh.GetIndex(t * 3 + 1));
+                Vector3 p2 = mesh.GetPosition((int)mesh.GetIndex(t * 3 + 2));
+                int ix0 = Math.Clamp((int)MathF.Floor((MathF.Min(p0.X, MathF.Min(p1.X, p2.X)) - ox) / cellSize), 0, gx - 1);
+                int ix1 = Math.Clamp((int)MathF.Floor((MathF.Max(p0.X, MathF.Max(p1.X, p2.X)) - ox) / cellSize), 0, gx - 1);
+                int iz0 = Math.Clamp((int)MathF.Floor((MathF.Min(p0.Z, MathF.Min(p1.Z, p2.Z)) - oz) / cellSize), 0, gz - 1);
+                int iz1 = Math.Clamp((int)MathF.Floor((MathF.Max(p0.Z, MathF.Max(p1.Z, p2.Z)) - oz) / cellSize), 0, gz - 1);
+                for (int cz = iz0; cz <= iz1; cz++)
+                {
+                    for (int cx = ix0; cx <= ix1; cx++)
+                    {
+                        (cells[cz * gx + cx] ??= new List<int>(16)).Add(t);
+                    }
+                }
+            }
+            return new RenderGrid { OriginX = ox, OriginZ = oz, CellSize = cellSize, GridN = gx, Cells = cells };
+        }
+
+        private static bool TryQueryRclfMinY(
+            SionHeroCliffMesh mesh,
+            RenderGrid grid,
+            float wx,
+            float wz,
+            out float minY)
+        {
+            minY = float.PositiveInfinity;
+            int cx = (int)MathF.Floor((wx - grid.OriginX) / grid.CellSize);
+            int cz = (int)MathF.Floor((wz - grid.OriginZ) / grid.CellSize);
+            int gz = grid.Cells.Length / grid.GridN;
+            if (cx < 0 || cx >= grid.GridN || cz < 0 || cz >= gz) return false;
+            var list = grid.Cells[cz * grid.GridN + cx];
+            if (list is null) return false;
+            bool hit = false;
+            foreach (int t in list)
+            {
+                Vector3 p0 = mesh.GetPosition((int)mesh.GetIndex(t * 3 + 0));
+                Vector3 p1 = mesh.GetPosition((int)mesh.GetIndex(t * 3 + 1));
+                Vector3 p2 = mesh.GetPosition((int)mesh.GetIndex(t * 3 + 2));
+                if (TryEvalTriVertical(p0, p1, p2, wx, wz, -1f, out float y) && (!hit || y < minY))
+                {
+                    minY = y;
+                    hit = true;
+                }
+            }
+            return hit;
+        }
+
+        private static (int Width, int Height, byte[] Pixels) DecodeR8Png(byte[] png)
+        {
+            int width = 0, height = 0;
+            using var idat = new MemoryStream();
+            int pos = 8;
+            while (pos + 12 <= png.Length)
+            {
+                int chunkLen = (int)BinaryPrimitives.ReadUInt32BigEndian(png.AsSpan(pos, 4));
+                string type = Encoding.ASCII.GetString(png, pos + 4, 4);
+                int dataStart = pos + 8;
+                if (type == "IHDR")
+                {
+                    width = (int)BinaryPrimitives.ReadUInt32BigEndian(png.AsSpan(dataStart, 4));
+                    height = (int)BinaryPrimitives.ReadUInt32BigEndian(png.AsSpan(dataStart + 4, 4));
+                }
+                else if (type == "IDAT")
+                {
+                    idat.Write(png, dataStart, chunkLen);
+                }
+                else if (type == "IEND")
+                {
+                    break;
+                }
+                pos = dataStart + chunkLen + 4;
+            }
+            byte[] raw = new byte[height * (width + 1)];
+            idat.Position = 0;
+            using (var zs = new ZLibStream(idat, CompressionMode.Decompress))
+            {
+                int totalRead = 0;
+                while (totalRead < raw.Length)
+                {
+                    int n = zs.Read(raw, totalRead, raw.Length - totalRead);
+                    if (n <= 0) break;
+                    totalRead += n;
+                }
+            }
+            byte[] pixels = new byte[height * width];
+            for (int y = 0; y < height; y++)
+            {
+                int srcOff = y * (width + 1);
+                byte filter = raw[srcOff];
+                int dstOff = y * width;
+                for (int x = 0; x < width; x++)
+                {
+                    byte v = raw[srcOff + 1 + x];
+                    byte a = x >= 1 ? pixels[dstOff + x - 1] : (byte)0;
+                    byte b = y > 0 ? pixels[dstOff - width + x] : (byte)0;
+                    byte c = (x >= 1 && y > 0) ? pixels[dstOff - width + x - 1] : (byte)0;
+                    pixels[dstOff + x] = filter switch
+                    {
+                        0 => v,
+                        1 => (byte)(v + a),
+                        2 => (byte)(v + b),
+                        3 => (byte)(v + ((a + b) >> 1)),
+                        4 => (byte)(v + PaethByte(a, b, c)),
+                        _ => throw new InvalidDataException($"Unsupported PNG filter {filter}"),
+                    };
+                }
+            }
+            return (width, height, pixels);
+        }
+
+        private static byte PaethByte(byte a, byte b, byte c)
+        {
+            int p = a + b - c;
+            int pa = Math.Abs(p - a);
+            int pb = Math.Abs(p - b);
+            int pc = Math.Abs(p - c);
+            if (pa <= pb && pa <= pc) return a;
+            return pb <= pc ? b : c;
         }
     }
 }

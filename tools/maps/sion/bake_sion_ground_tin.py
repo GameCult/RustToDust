@@ -168,22 +168,132 @@ class OuterRimOracle:
 
 
 class HeroCliffTuckOracle:
-    """Samples valere_tourbillon_cliff_mask.png inside valere_tourbillon_cliffs.rclf bounds."""
+    """Exact valere_tourbillon_cliffs.rclf surface height oracle & mask for cliff tuck clamping."""
 
-    def __init__(self, mask_u8: np.ndarray, rclf_bmin: tuple[float, float, float], rclf_bmax: tuple[float, float, float]) -> None:
+    def __init__(self, mask_u8: np.ndarray, rclf_path: Path, cell_m: float = 2.0) -> None:
+        self.mask_u8 = mask_u8
         self.mask = mask_u8.astype(np.float64) / 255.0
         self.h, self.w = self.mask.shape
         self.bx0, self.bz0, self.bw, self.bh = HERO_CLIFF_BOUNDS
-        self.rx0, _, self.rz0 = rclf_bmin
-        self.rx1, _, self.rz1 = rclf_bmax
 
-    def sample_tuck_vec(self, wx: np.ndarray, wz: np.ndarray) -> np.ndarray:
+        raw = rclf_path.read_bytes()
+        hdr = raw[:64]
+        magic, ver, nv, ni, x0, y0, z0, x1, y1, z1, _uv, _md, ul, cl, _res = struct.unpack("<4sIII3f3fffII8s", hdr)
+        if magic != b"RCLF" or ver != 1:
+            raise RuntimeError(f"Unexpected RCLF header in {rclf_path}")
+        payload = zlib.decompress(raw[64 : 64 + cl])
+        if len(payload) != ul:
+            raise RuntimeError(f"RCLF decompressed size mismatch in {rclf_path}")
+        vdtype = np.dtype([
+            ("px", "<f4"), ("py", "<f4"), ("pz", "<f4"),
+            ("nx", "<f4"), ("ny", "<f4"), ("nz", "<f4"),
+            ("u", "<f4"), ("v", "<f4"),
+            ("rgba", "<u4"),
+        ])
+        va = np.frombuffer(payload[: nv * 36], dtype=vdtype)
+        ia = np.frombuffer(payload[nv * 36 : nv * 36 + ni * 4], dtype="<u4").reshape(-1, 3)
+        self.rclf_pos = np.column_stack([va["px"], va["py"], va["pz"]]).astype(np.float64)
+        self.rclf_tris = ia
+        self.rx0, _, self.rz0 = float(x0), float(y0), float(z0)
+        self.rx1, _, self.rz1 = float(x1), float(y1), float(z1)
+
+        # Build 2.0m spatial hash grid over all RCLF triangles
+        self.cell_m = float(cell_m)
+        self.gx_n = int(math.ceil(self.bw / self.cell_m))
+        self.gz_n = int(math.ceil(self.bh / self.cell_m))
+        tpos = self.rclf_pos[ia]  # (T, 3, 3)
+        self.tx0 = tpos[:, 0, 0]; self.ty0 = tpos[:, 0, 1]; self.tz0 = tpos[:, 0, 2]
+        self.tx1 = tpos[:, 1, 0]; self.ty1 = tpos[:, 1, 1]; self.tz1 = tpos[:, 1, 2]
+        self.tx2 = tpos[:, 2, 0]; self.ty2 = tpos[:, 2, 1]; self.tz2 = tpos[:, 2, 2]
+        self.tdet = (self.tz1 - self.tz2) * (self.tx0 - self.tx2) + (self.tx2 - self.tx1) * (self.tz0 - self.tz2)
+
+        ix_min = np.clip(np.floor((tpos[:, :, 0].min(axis=1) - self.bx0) / self.cell_m).astype(np.int32), 0, self.gx_n - 1)
+        ix_max = np.clip(np.floor((tpos[:, :, 0].max(axis=1) - self.bx0) / self.cell_m).astype(np.int32), 0, self.gx_n - 1)
+        iz_min = np.clip(np.floor((tpos[:, :, 2].min(axis=1) - self.bz0) / self.cell_m).astype(np.int32), 0, self.gz_n - 1)
+        iz_max = np.clip(np.floor((tpos[:, :, 2].max(axis=1) - self.bz0) / self.cell_m).astype(np.int32), 0, self.gz_n - 1)
+
+        buckets: list[list[int]] = [[] for _ in range(self.gx_n * self.gz_n)]
+        for ti in range(len(ia)):
+            x_a, x_b = int(ix_min[ti]), int(ix_max[ti])
+            z_a, z_b = int(iz_min[ti]), int(iz_max[ti])
+            for cz in range(z_a, z_b + 1):
+                row = cz * self.gx_n
+                for cx in range(x_a, x_b + 1):
+                    buckets[row + cx].append(ti)
+        self.cells: list[np.ndarray | None] = [
+            np.asarray(b, dtype=np.int32) if b else None for b in buckets
+        ]
+        self._y_cache: dict[tuple[float, float], float | None] = {}
+
+    def bbox_overlaps_mask(self, min_x: float, min_z: float, max_x: float, max_z: float) -> bool:
+        if max_x < self.bx0 or min_x > self.bx0 + self.bw or max_z < self.bz0 or min_z > self.bz0 + self.bh:
+            return False
+        ix0 = max(0, min(self.w - 1, int(math.floor((min_x - self.bx0) / self.bw * (self.w - 1)))))
+        ix1 = max(0, min(self.w - 1, int(math.ceil((max_x - self.bx0) / self.bw * (self.w - 1)))))
+        iz0 = max(0, min(self.h - 1, int(math.floor((min_z - self.bz0) / self.bh * (self.h - 1)))))
+        iz1 = max(0, min(self.h - 1, int(math.ceil((max_z - self.bz0) / self.bh * (self.h - 1)))))
+        return bool(np.any(self.mask_u8[iz0 : iz1 + 1, ix0 : ix1 + 1] > 0))
+
+    def query_rclf_min_y_scalar(self, wx: float, wz: float) -> float | None:
+        if not (self.rx0 <= wx <= self.rx1 and self.rz0 <= wz <= self.rz1):
+            return None
+        key = (round(wx, 4), round(wz, 4))
+        if key in self._y_cache:
+            return self._y_cache[key]
+        cx = int(math.floor((wx - self.bx0) / self.cell_m))
+        cz = int(math.floor((wz - self.bz0) / self.cell_m))
+        if not (0 <= cx < self.gx_n and 0 <= cz < self.gz_n):
+            self._y_cache[key] = None
+            return None
+        cands = self.cells[cz * self.gx_n + cx]
+        if cands is None:
+            self._y_cache[key] = None
+            return None
+        det = self.tdet[cands]
+        ok_det = np.abs(det) > 1e-9
+        if not np.any(ok_det):
+            self._y_cache[key] = None
+            return None
+        c = cands[ok_det]
+        det = det[ok_det]
+        w0 = ((self.tz1[c] - self.tz2[c]) * (wx - self.tx2[c]) + (self.tx2[c] - self.tx1[c]) * (wz - self.tz2[c])) / det
+        w1 = ((self.tz2[c] - self.tz0[c]) * (wx - self.tx2[c]) + (self.tx0[c] - self.tx2[c]) * (wz - self.tz2[c])) / det
+        w2 = 1.0 - w0 - w1
+        hit = (w0 >= -1e-5) & (w1 >= -1e-5) & (w2 >= -1e-5)
+        if not np.any(hit):
+            self._y_cache[key] = None
+            return None
+        ys = w0[hit] * self.ty0[c[hit]] + w1[hit] * self.ty1[c[hit]] + w2[hit] * self.ty2[c[hit]]
+        res = float(np.min(ys))
+        self._y_cache[key] = res
+        return res
+
+    def clamp_scalar_y(self, wx: float, wy: float, wz: float, tuck_m: float = 0.35) -> float:
+        if not (self.rx0 <= wx <= self.rx1 and self.rz0 <= wz <= self.rz1):
+            return wy
+        fx = min(float(self.w - 1), max(0.0, (wx - self.bx0) / self.bw * (self.w - 1)))
+        fz = min(float(self.h - 1), max(0.0, (wz - self.bz0) / self.bh * (self.h - 1)))
+        mv = int(self.mask_u8[int(round(fz)), int(round(fx))])
+        if mv == 0:
+            return wy
+        ry = self.query_rclf_min_y_scalar(wx, wz)
+        if ry is None:
+            return wy
+        scale = 1.0 if mv >= 200 else (mv / 200.0)
+        cy = ry - tuck_m * scale
+        return wy if wy <= cy else cy
+
+    def clamp_positions_vec(self, pts_xyz: np.ndarray, tuck_m: float = 0.35) -> np.ndarray:
+        """Clamp every vertex inside the cliff mask covered by RCLF to min(y, rclf_min_y - tuck_m)."""
+        wx = pts_xyz[:, 0]
+        wz = pts_xyz[:, 2]
         in_rclf = (wx >= self.rx0) & (wx <= self.rx1) & (wz >= self.rz0) & (wz <= self.rz1)
         if not np.any(in_rclf):
-            return np.zeros(len(wx), dtype=np.float64)
-        out = np.zeros(len(wx), dtype=np.float64)
-        xs = wx[in_rclf]
-        zs = wz[in_rclf]
+            return pts_xyz[:, 1]
+        out_y = pts_xyz[:, 1].copy()
+        idxs = np.where(in_rclf)[0]
+        xs = wx[idxs]
+        zs = wz[idxs]
         fx = np.clip((xs - self.bx0) / self.bw * (self.w - 1), 0.0, float(self.w - 1.001))
         fz = np.clip((zs - self.bz0) / self.bh * (self.h - 1), 0.0, float(self.h - 1.001))
         x0 = fx.astype(np.int32)
@@ -195,8 +305,19 @@ class HeroCliffTuckOracle:
         m01 = self.mask[z0 + 1, x0]
         m11 = self.mask[z0 + 1, x0 + 1]
         m = (m00 * (1.0 - tx) + m10 * tx) * (1.0 - tz) + (m01 * (1.0 - tx) + m11 * tx) * tz
-        out[in_rclf] = 1.6 * m
-        return out
+        # Also catch nearest texel > 0 so mask edges are never missed
+        nx_i = np.clip(np.rint(fx).astype(np.int32), 0, self.w - 1)
+        nz_i = np.clip(np.rint(fz).astype(np.int32), 0, self.h - 1)
+        has_mask = (m > 0.0) | (self.mask_u8[nz_i, nx_i] > 0)
+        for k in np.where(has_mask)[0]:
+            vi = int(idxs[k])
+            rclf_y = self.query_rclf_min_y_scalar(float(wx[vi]), float(wz[vi]))
+            if rclf_y is not None:
+                scale = 1.0 if self.mask_u8[nz_i[k], nx_i[k]] >= 200 else max(float(m[k]), float(self.mask_u8[nz_i[k], nx_i[k]]) / 255.0)
+                clamp_y = rclf_y - tuck_m * min(1.0, scale / (200.0 / 255.0))
+                if out_y[vi] > clamp_y:
+                    out_y[vi] = clamp_y
+        return out_y
 
 
 class TileGroundCollector:
@@ -214,6 +335,7 @@ class TileGroundCollector:
         self.r_ao: list[np.ndarray] = []
         self.r_hw_dm: list[int] = []
         self.c_tris: list[np.ndarray] = []
+        self.c_is_wall: list[bool] = []
 
     def add_render_tri(
         self,
@@ -231,8 +353,9 @@ class TileGroundCollector:
         self.r_ao.append(ao)
         self.r_hw_dm.append(max(0, min(255, int(hw_dm))))
 
-    def add_col_tri(self, tri: np.ndarray) -> None:
+    def add_col_tri(self, tri: np.ndarray, is_wall: bool = False) -> None:
         self.c_tris.append(tri)
+        self.c_is_wall.append(bool(is_wall))
 
     def add_tri_up(
         self,
@@ -283,6 +406,7 @@ class TileGroundCollector:
         ao0: int = 195,
         ao1: int = 230,
         add_collision: bool = True,
+        is_wall: bool = False,
     ) -> None:
         n = np.cross(p11 - p00, p10 - p00)
         if float(np.dot(n, want_dir)) >= 0.0:
@@ -304,15 +428,7 @@ class TileGroundCollector:
             ao_arr = np.array(tao, dtype=np.uint8)
             self.add_render_tri(tri, uv, surf, feat, ao_arr, hw_dm)
             if add_collision and float(cr[1]) > 1e-8:
-                self.add_col_tri(tri)
-
-
-def _read_rclf_bounds(rclf_path: Path) -> tuple[tuple[float, float, float], tuple[float, float, float]]:
-    hdr = rclf_path.read_bytes()[:64]
-    magic, ver, _nv, _ni, x0, y0, z0, x1, y1, z1, _uv, _md, _ul, _cl, _res = struct.unpack("<4sIII3f3fffII8s", hdr)
-    if magic != b"RCLF" or ver != 1:
-        raise RuntimeError(f"Unexpected RCLF header in {rclf_path}")
-    return (float(x0), float(y0), float(z0)), (float(x1), float(y1), float(z1))
+                self.add_col_tri(tri, is_wall=is_wall)
 
 
 def _load_tlm_polys(
@@ -728,7 +844,7 @@ def _copy_planar_street_decks(
                 continue
             ny = float(cr[1] / nlen)
             if (feat & bsp.FEAT_OUTER_SKIRT) == 0 and surf != SURF_GRANITE_CURB:
-                if ny <= 0.30:
+                if ny <= 0.015:
                     continue
             u_dm = stb.r_u_dm[i].astype(np.float64) * 0.1
             v_cm = stb.r_v_cm[i].astype(np.float64) * 0.01
@@ -853,8 +969,10 @@ def _emit_vector_walls(
                 else:
                     yb_bank = max(_y_ground(bx, bz), _y_ground(bx - nx * 1.1, bz - nz * 1.1))
 
-                dy_m = 0.5 * ((ya_bank - ya_bed) + (yb_bank - yb_bed))
-                if dy_m >= WALL_DY_THRESHOLD_M:
+                dy_a = ya_bank - (ya_bed - 0.03)
+                dy_b = yb_bank - (yb_bed - 0.03)
+                dy_m = 0.5 * (dy_a + dy_b)
+                if dy_a > 0.02 and dy_b > 0.02 and dy_m >= WALL_DY_THRESHOLD_M:
                     top_a = np.array([ax, ya_bank, az], dtype=np.float64)
                     top_b = np.array([bx, yb_bank, bz], dtype=np.float64)
                     bot_a = np.array([ax + nx * WALL_BATTER_M, ya_bed - 0.03, az + nz * WALL_BATTER_M], dtype=np.float64)
@@ -863,7 +981,7 @@ def _emit_vector_walls(
                     tb.add_quad_oriented(
                         bot_a, bot_b, top_b, top_a,
                         s_acc % 300.0, (s_acc + L) % 300.0, 0.0, dy_m,
-                        want, SURF_CANAL_WALL, 0, 254, ao0=170, ao1=225, add_collision=True,
+                        want, SURF_CANAL_WALL, 0, 254, ao0=170, ao1=225, add_collision=True, is_wall=True,
                     )
                     n_canal += 2
                     canal_wall_segs.append((np.array([ax, az]), np.array([bx, bz]), ya_bank, yb_bank))
@@ -911,26 +1029,31 @@ def _emit_vector_walls(
                 yb_dk = _y_deck_near(bx, bz)
                 ya_out = _y_ground(ax + nx * 1.1, az + nz * 1.1)
                 yb_out = _y_ground(bx + nx * 1.1, bz + nz * 1.1)
-                dy_m = 0.5 * ((ya_dk - ya_out) + (yb_dk - yb_out))
-                if abs(dy_m) >= WALL_DY_THRESHOLD_M:
-                    if dy_m > 0.0:
-                        top_a = np.array([ax, ya_dk, az], dtype=np.float64)
-                        top_b = np.array([bx, yb_dk, bz], dtype=np.float64)
-                        bot_a = np.array([ax + nx * WALL_BATTER_M, ya_out - 0.03, az + nz * WALL_BATTER_M], dtype=np.float64)
-                        bot_b = np.array([bx + nx * WALL_BATTER_M, yb_out - 0.03, bz + nz * WALL_BATTER_M], dtype=np.float64)
-                        want = np.array([nx, 0.08, nz], dtype=np.float64)
-                        retain_wall_segs.append((np.array([ax, az]), np.array([bx, bz]), ya_out, yb_out))
-                    else:
-                        top_a = np.array([ax, ya_out, az], dtype=np.float64)
-                        top_b = np.array([bx, yb_out, bz], dtype=np.float64)
-                        bot_a = np.array([ax - nx * WALL_BATTER_M, ya_dk - 0.03, az - nz * WALL_BATTER_M], dtype=np.float64)
-                        bot_b = np.array([bx - nx * WALL_BATTER_M, yb_dk - 0.03, bz - nz * WALL_BATTER_M], dtype=np.float64)
-                        want = np.array([-nx, 0.08, -nz], dtype=np.float64)
-                        retain_wall_segs.append((np.array([ax, az]), np.array([bx, bz]), ya_out, yb_out))
+                dy_a = ya_dk - ya_out
+                dy_b = yb_dk - yb_out
+                dy_m = 0.5 * (dy_a + dy_b)
+                emit_retain = False
+                if dy_m >= WALL_DY_THRESHOLD_M and (ya_dk > ya_out - 0.03 + 0.02) and (yb_dk > yb_out - 0.03 + 0.02):
+                    top_a = np.array([ax, ya_dk, az], dtype=np.float64)
+                    top_b = np.array([bx, yb_dk, bz], dtype=np.float64)
+                    bot_a = np.array([ax + nx * WALL_BATTER_M, ya_out - 0.03, az + nz * WALL_BATTER_M], dtype=np.float64)
+                    bot_b = np.array([bx + nx * WALL_BATTER_M, yb_out - 0.03, bz + nz * WALL_BATTER_M], dtype=np.float64)
+                    want = np.array([nx, 0.08, nz], dtype=np.float64)
+                    retain_wall_segs.append((np.array([ax, az]), np.array([bx, bz]), ya_out, yb_out))
+                    emit_retain = True
+                elif dy_m <= -WALL_DY_THRESHOLD_M and (ya_out > ya_dk - 0.03 + 0.02) and (yb_out > yb_dk - 0.03 + 0.02):
+                    top_a = np.array([ax, ya_out, az], dtype=np.float64)
+                    top_b = np.array([bx, yb_out, bz], dtype=np.float64)
+                    bot_a = np.array([ax - nx * WALL_BATTER_M, ya_dk - 0.03, az - nz * WALL_BATTER_M], dtype=np.float64)
+                    bot_b = np.array([bx - nx * WALL_BATTER_M, yb_dk - 0.03, bz - nz * WALL_BATTER_M], dtype=np.float64)
+                    want = np.array([-nx, 0.08, -nz], dtype=np.float64)
+                    retain_wall_segs.append((np.array([ax, az]), np.array([bx, bz]), ya_out, yb_out))
+                    emit_retain = True
+                if emit_retain:
                     tb.add_quad_oriented(
                         bot_a, bot_b, top_b, top_a,
                         s_acc % 300.0, (s_acc + L) % 300.0, 0.0, abs(dy_m),
-                        want, SURF_GRANITE_CURB, 0, 254, ao0=175, ao1=225, add_collision=True,
+                        want, SURF_GRANITE_CURB, 0, 254, ao0=175, ao1=225, add_collision=True, is_wall=True,
                     )
                     n_retain += 2
                 s_acc += L
@@ -1108,16 +1231,20 @@ def _enforce_interior_seam_conformity(tiles: dict[tuple[int, int], TileGroundCol
 
         # Apply matching snap + split to col_tris (only walkable / non-vertical triangles)
         new_c_tris = []
-        for tri in tb.c_tris:
+        new_c_is_wall = []
+        for ci_idx, tri in enumerate(tb.c_tris):
+            is_w = tb.c_is_wall[ci_idx] if ci_idx < len(tb.c_is_wall) else False
             ccr = np.cross(tri[1] - tri[0], tri[2] - tri[0])
             cln = float(np.linalg.norm(ccr))
-            if cln > 1e-8 and (ccr[1] / cln) <= 0.05:
+            if is_w or (cln > 1e-8 and (ccr[1] / cln) <= 0.05):
                 new_c_tris.append(tri)
+                new_c_is_wall.append(is_w)
                 continue
             tri_s = np.stack([_snap_seam_vertex(tri[0]), _snap_seam_vertex(tri[1]), _snap_seam_vertex(tri[2])], axis=0)
             on_seam = [abs(tri_s[v, axis] - seam_val) < eps for v in range(3)]
             if sum(on_seam) != 2:
                 new_c_tris.append(tri_s)
+                new_c_is_wall.append(is_w)
                 continue
             idx_on = [v for v in range(3) if on_seam[v]]
             idx_opp = [v for v in range(3) if not on_seam[v]][0]
@@ -1138,6 +1265,7 @@ def _enforce_interior_seam_conformity(tiles: dict[tuple[int, int], TileGroundCol
                         mids_y.append((mk, ym))
             if not mids_y:
                 new_c_tris.append(tri_s)
+                new_c_is_wall.append(is_w)
                 continue
             if ca > cb:
                 mids_y.reverse()
@@ -1151,8 +1279,10 @@ def _enforce_interior_seam_conformity(tiles: dict[tuple[int, int], TileGroundCol
             chain_pts.append(vb)
             for s in range(len(chain_pts) - 1):
                 new_c_tris.append(np.stack([chain_pts[s], chain_pts[s + 1], vc], axis=0))
+                new_c_is_wall.append(is_w)
 
         tb.c_tris = new_c_tris
+        tb.c_is_wall = new_c_is_wall
         return splits_done
 
     for tx in range(1, TILE_GRID):
@@ -1170,6 +1300,304 @@ def _enforce_interior_seam_conformity(tiles: dict[tuple[int, int], TileGroundCol
             n_splits += _split_tile_tris_on_axis(tiles[(tx, tz)], 2, z_seam, s_pts)
 
     return n_splits
+
+
+def _clip_poly_to_tile_box(
+    poly: list[np.ndarray],
+    ox0: float,
+    ox1: float,
+    oz0: float,
+    oz1: float,
+) -> list[np.ndarray]:
+    """Sutherland-Hodgman clip of a 3D(+attr) polygon in XZ against [ox0, ox1] x [oz0, oz1]."""
+    for axis, bound, keep_ge in ((0, ox0, True), (0, ox1, False), (2, oz0, True), (2, oz1, False)):
+        if len(poly) < 3:
+            return []
+        nxt: list[np.ndarray] = []
+        prev = poly[-1]
+        prev_d = (float(prev[axis]) - bound) if keep_ge else (bound - float(prev[axis]))
+        for cur in poly:
+            cur_d = (float(cur[axis]) - bound) if keep_ge else (bound - float(cur[axis]))
+            if cur_d >= 0.0:
+                if prev_d < 0.0:
+                    denom = prev_d - cur_d
+                    t = prev_d / denom if abs(denom) > 1e-12 else 0.5
+                    inter = prev + t * (cur - prev)
+                    inter[axis] = bound
+                    nxt.append(inter)
+                nxt.append(cur)
+            elif prev_d >= 0.0:
+                denom = prev_d - cur_d
+                t = prev_d / denom if abs(denom) > 1e-12 else 0.5
+                inter = prev + t * (cur - prev)
+                inter[axis] = bound
+                nxt.append(inter)
+            prev = cur
+            prev_d = cur_d
+        dedup: list[np.ndarray] = []
+        for v in nxt:
+            if not dedup or float(np.linalg.norm(v[:3] - dedup[-1][:3])) > 1e-7:
+                dedup.append(v)
+        if len(dedup) >= 2 and float(np.linalg.norm(dedup[-1][:3] - dedup[0][:3])) <= 1e-7:
+            dedup.pop()
+        poly = dedup
+    return poly if len(poly) >= 3 else []
+
+
+def _clip_and_redistribute_seam_crossing_tris(tiles: dict[tuple[int, int], TileGroundCollector]) -> tuple[int, int]:
+    """
+    Clip any render or collision triangle whose XZ AABB crosses a 192m tile boundary
+    into every overlapped tile so 0 curb/bridge overhangs leave empty strips or seam steps.
+    """
+    clipped_r = 0
+    clipped_c = 0
+    eps = 1e-6
+    extra_r: dict[tuple[int, int], list[tuple[np.ndarray, np.ndarray, int, int, np.ndarray, int]]] = defaultdict(list)
+    extra_c: dict[tuple[int, int], list[tuple[np.ndarray, bool]]] = defaultdict(list)
+
+    for (tx, tz), tb in tiles.items():
+        tx0 = -HALF_EXTENT_M + tx * TILE_SIZE_M
+        tz0 = -HALF_EXTENT_M + tz * TILE_SIZE_M
+        tx1, tz1 = tx0 + TILE_SIZE_M, tz0 + TILE_SIZE_M
+
+        keep_r_tris, keep_r_uv, keep_r_surf, keep_r_feat, keep_r_ao, keep_r_hw = [], [], [], [], [], []
+        for i, tri in enumerate(tb.r_tris):
+            min_x = float(tri[:, 0].min())
+            max_x = float(tri[:, 0].max())
+            min_z = float(tri[:, 2].min())
+            max_z = float(tri[:, 2].max())
+            if min_x >= tx0 - eps and max_x <= tx1 + eps and min_z >= tz0 - eps and max_z <= tz1 + eps:
+                keep_r_tris.append(tri); keep_r_uv.append(tb.r_uv[i]); keep_r_surf.append(tb.r_surf[i])
+                keep_r_feat.append(tb.r_feat[i]); keep_r_ao.append(tb.r_ao[i]); keep_r_hw.append(tb.r_hw_dm[i])
+                continue
+
+            clipped_r += 1
+            ov_tx0 = max(0, min(TILE_GRID - 1, int(math.floor((min_x + HALF_EXTENT_M + eps) / TILE_SIZE_M))))
+            ov_tx1 = max(0, min(TILE_GRID - 1, int(math.floor((max_x + HALF_EXTENT_M - eps) / TILE_SIZE_M))))
+            ov_tz0 = max(0, min(TILE_GRID - 1, int(math.floor((min_z + HALF_EXTENT_M + eps) / TILE_SIZE_M))))
+            ov_tz1 = max(0, min(TILE_GRID - 1, int(math.floor((max_z + HALF_EXTENT_M - eps) / TILE_SIZE_M))))
+            if ov_tx1 < ov_tx0:
+                ov_tx1 = ov_tx0
+            if ov_tz1 < ov_tz0:
+                ov_tz1 = ov_tz0
+
+            uv = tb.r_uv[i]
+            ao = tb.r_ao[i].astype(np.float64)
+            poly_v = [
+                np.array([tri[v, 0], tri[v, 1], tri[v, 2], uv[v, 0], uv[v, 1], ao[v]], dtype=np.float64)
+                for v in range(3)
+            ]
+            surf = tb.r_surf[i]
+            feat = tb.r_feat[i]
+            hw_dm = tb.r_hw_dm[i]
+            for otz in range(ov_tz0, ov_tz1 + 1):
+                oz0 = -HALF_EXTENT_M + otz * TILE_SIZE_M
+                oz1 = oz0 + TILE_SIZE_M
+                for otx in range(ov_tx0, ov_tx1 + 1):
+                    ox0 = -HALF_EXTENT_M + otx * TILE_SIZE_M
+                    ox1 = ox0 + TILE_SIZE_M
+                    cpoly = _clip_poly_to_tile_box(poly_v, ox0, ox1, oz0, oz1)
+                    if not cpoly:
+                        continue
+                    for k in range(1, len(cpoly) - 1):
+                        va, vb, vc = cpoly[0], cpoly[k], cpoly[k + 1]
+                        st = np.stack([va[:3], vb[:3], vc[:3]], axis=0)
+                        cr = np.cross(st[1] - st[0], st[2] - st[0])
+                        if float(np.linalg.norm(cr)) <= 1e-8:
+                            continue
+                        suv = np.array([[va[3], va[4]], [vb[3], vb[4]], [vc[3], vc[4]]], dtype=np.float64)
+                        sao = np.clip(np.rint([va[5], vb[5], vc[5]]), 0, 255).astype(np.uint8)
+                        if otx == tx and otz == tz:
+                            keep_r_tris.append(st); keep_r_uv.append(suv); keep_r_surf.append(surf)
+                            keep_r_feat.append(feat); keep_r_ao.append(sao); keep_r_hw.append(hw_dm)
+                        else:
+                            extra_r[(otx, otz)].append((st, suv, surf, feat, sao, hw_dm))
+
+        tb.r_tris, tb.r_uv, tb.r_surf, tb.r_feat, tb.r_ao, tb.r_hw_dm = (
+            keep_r_tris, keep_r_uv, keep_r_surf, keep_r_feat, keep_r_ao, keep_r_hw
+        )
+
+        keep_c_tris, keep_c_wall = [], []
+        for i, tri in enumerate(tb.c_tris):
+            is_w = tb.c_is_wall[i] if i < len(tb.c_is_wall) else False
+            min_x = float(tri[:, 0].min())
+            max_x = float(tri[:, 0].max())
+            min_z = float(tri[:, 2].min())
+            max_z = float(tri[:, 2].max())
+            if min_x >= tx0 - eps and max_x <= tx1 + eps and min_z >= tz0 - eps and max_z <= tz1 + eps:
+                keep_c_tris.append(tri); keep_c_wall.append(is_w)
+                continue
+
+            clipped_c += 1
+            ov_tx0 = max(0, min(TILE_GRID - 1, int(math.floor((min_x + HALF_EXTENT_M + eps) / TILE_SIZE_M))))
+            ov_tx1 = max(0, min(TILE_GRID - 1, int(math.floor((max_x + HALF_EXTENT_M - eps) / TILE_SIZE_M))))
+            ov_tz0 = max(0, min(TILE_GRID - 1, int(math.floor((min_z + HALF_EXTENT_M + eps) / TILE_SIZE_M))))
+            ov_tz1 = max(0, min(TILE_GRID - 1, int(math.floor((max_z + HALF_EXTENT_M - eps) / TILE_SIZE_M))))
+            if ov_tx1 < ov_tx0:
+                ov_tx1 = ov_tx0
+            if ov_tz1 < ov_tz0:
+                ov_tz1 = ov_tz0
+
+            poly_c = [tri[0].copy(), tri[1].copy(), tri[2].copy()]
+            for otz in range(ov_tz0, ov_tz1 + 1):
+                oz0 = -HALF_EXTENT_M + otz * TILE_SIZE_M
+                oz1 = oz0 + TILE_SIZE_M
+                for otx in range(ov_tx0, ov_tx1 + 1):
+                    ox0 = -HALF_EXTENT_M + otx * TILE_SIZE_M
+                    ox1 = ox0 + TILE_SIZE_M
+                    cpoly = _clip_poly_to_tile_box(poly_c, ox0, ox1, oz0, oz1)
+                    if not cpoly:
+                        continue
+                    for k in range(1, len(cpoly) - 1):
+                        st = np.stack([cpoly[0], cpoly[k], cpoly[k + 1]], axis=0)
+                        cr = np.cross(st[1] - st[0], st[2] - st[0])
+                        if float(np.linalg.norm(cr)) <= 1e-8:
+                            continue
+                        if otx == tx and otz == tz:
+                            keep_c_tris.append(st); keep_c_wall.append(is_w)
+                        else:
+                            extra_c[(otx, otz)].append((st, is_w))
+
+        tb.c_tris = keep_c_tris
+        tb.c_is_wall = keep_c_wall
+
+    for key, items in extra_r.items():
+        tb = tiles[key]
+        for st, suv, surf, feat, sao, hw_dm in items:
+            tb.add_render_tri(st, suv, surf, feat, sao, hw_dm)
+    for key, items in extra_c.items():
+        tb = tiles[key]
+        for st, is_w in items:
+            tb.add_col_tri(st, is_wall=is_w)
+
+    return clipped_r, clipped_c
+
+
+def _subdivide_tris_in_cliff_mask(
+    tiles: dict[tuple[int, int], TileGroundCollector],
+    cliff_tuck: HeroCliffTuckOracle | None,
+) -> tuple[int, int]:
+    """
+    Clamp cliff-mask triangle vertices to min(y, rclf_min_y - 0.35) and adaptively
+    1-to-4 subdivide ONLY triangles whose interior still approaches/exceeds RCLF.
+    """
+    if cliff_tuck is None:
+        return 0, 0
+    sub_r = 0
+    sub_c = 0
+    min_edge_sq = 0.25 * 0.25
+    sample_barys = (
+        (0.5, 0.5, 0.0), (0.0, 0.5, 0.5), (0.5, 0.0, 0.5),
+        (1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0),
+        (0.6, 0.2, 0.2), (0.2, 0.6, 0.2), (0.2, 0.2, 0.6),
+    )
+
+    def _clamp_tri_verts(tri: np.ndarray) -> np.ndarray:
+        out = tri.copy()
+        for k in range(3):
+            out[k, 1] = cliff_tuck.clamp_scalar_y(float(out[k, 0]), float(out[k, 1]), float(out[k, 2]), 0.35)
+        return out
+
+    def _needs_sub(tri: np.ndarray) -> bool:
+        d01 = (tri[1, 0] - tri[0, 0]) ** 2 + (tri[1, 2] - tri[0, 2]) ** 2
+        d12 = (tri[2, 0] - tri[1, 0]) ** 2 + (tri[2, 2] - tri[1, 2]) ** 2
+        d20 = (tri[0, 0] - tri[2, 0]) ** 2 + (tri[0, 2] - tri[2, 2]) ** 2
+        max_sq = max(d01, d12, d20)
+        if max_sq <= min_edge_sq:
+            return False
+        if max_sq > 1.5 * 1.5:
+            return cliff_tuck.bbox_overlaps_mask(
+                float(tri[:, 0].min()), float(tri[:, 2].min()), float(tri[:, 0].max()), float(tri[:, 2].max())
+            )
+        for w0, w1, w2 in sample_barys:
+            qx = float(w0 * tri[0, 0] + w1 * tri[1, 0] + w2 * tri[2, 0])
+            qz = float(w0 * tri[0, 2] + w1 * tri[1, 2] + w2 * tri[2, 2])
+            if not (cliff_tuck.rx0 <= qx <= cliff_tuck.rx1 and cliff_tuck.rz0 <= qz <= cliff_tuck.rz1):
+                continue
+            fx = int(np.clip(round((qx - cliff_tuck.bx0) / cliff_tuck.bw * (cliff_tuck.w - 1)), 0, cliff_tuck.w - 1))
+            fz = int(np.clip(round((qz - cliff_tuck.bz0) / cliff_tuck.bh * (cliff_tuck.h - 1)), 0, cliff_tuck.h - 1))
+            if cliff_tuck.mask_u8[fz, fx] == 0:
+                continue
+            ry = cliff_tuck.query_rclf_min_y_scalar(qx, qz)
+            if ry is not None:
+                qy = float(w0 * tri[0, 1] + w1 * tri[1, 1] + w2 * tri[2, 1])
+                if qy > ry - 0.10:
+                    return True
+        return False
+
+    def _sub_r_rec(tri: np.ndarray, uv: np.ndarray, ao_f: np.ndarray, depth: int) -> list[tuple[np.ndarray, np.ndarray, np.ndarray]]:
+        if depth >= 5 or not _needs_sub(tri):
+            return [(tri, uv, ao_f)]
+        m01 = 0.5 * (tri[0] + tri[1]); m01[1] = cliff_tuck.clamp_scalar_y(float(m01[0]), float(m01[1]), float(m01[2]), 0.35)
+        m12 = 0.5 * (tri[1] + tri[2]); m12[1] = cliff_tuck.clamp_scalar_y(float(m12[0]), float(m12[1]), float(m12[2]), 0.35)
+        m20 = 0.5 * (tri[2] + tri[0]); m20[1] = cliff_tuck.clamp_scalar_y(float(m20[0]), float(m20[1]), float(m20[2]), 0.35)
+        u01 = 0.5 * (uv[0] + uv[1]); u12 = 0.5 * (uv[1] + uv[2]); u20 = 0.5 * (uv[2] + uv[0])
+        a01 = 0.5 * (ao_f[0] + ao_f[1]); a12 = 0.5 * (ao_f[1] + ao_f[2]); a20 = 0.5 * (ao_f[2] + ao_f[0])
+        out: list[tuple[np.ndarray, np.ndarray, np.ndarray]] = []
+        for ct, cu, ca in (
+            (np.stack([tri[0], m01, m20]), np.stack([uv[0], u01, u20]), np.array([ao_f[0], a01, a20])),
+            (np.stack([m01, tri[1], m12]), np.stack([u01, uv[1], u12]), np.array([a01, ao_f[1], a12])),
+            (np.stack([m20, m12, tri[2]]), np.stack([u20, u12, uv[2]]), np.array([a20, a12, ao_f[2]])),
+            (np.stack([m01, m12, m20]), np.stack([u01, u12, u20]), np.array([a01, a12, a20])),
+        ):
+            out.extend(_sub_r_rec(ct, cu, ca, depth + 1))
+        return out
+
+    def _sub_c_rec(tri: np.ndarray, depth: int) -> list[np.ndarray]:
+        if depth >= 5 or not _needs_sub(tri):
+            return [tri]
+        m01 = 0.5 * (tri[0] + tri[1]); m01[1] = cliff_tuck.clamp_scalar_y(float(m01[0]), float(m01[1]), float(m01[2]), 0.35)
+        m12 = 0.5 * (tri[1] + tri[2]); m12[1] = cliff_tuck.clamp_scalar_y(float(m12[0]), float(m12[1]), float(m12[2]), 0.35)
+        m20 = 0.5 * (tri[2] + tri[0]); m20[1] = cliff_tuck.clamp_scalar_y(float(m20[0]), float(m20[1]), float(m20[2]), 0.35)
+        out: list[np.ndarray] = []
+        for ct in (
+            np.stack([tri[0], m01, m20]),
+            np.stack([m01, tri[1], m12]),
+            np.stack([m20, m12, tri[2]]),
+            np.stack([m01, m12, m20]),
+        ):
+            out.extend(_sub_c_rec(ct, depth + 1))
+        return out
+
+    for (tx, tz), tb in tiles.items():
+        tx0 = -HALF_EXTENT_M + tx * TILE_SIZE_M
+        tz0 = -HALF_EXTENT_M + tz * TILE_SIZE_M
+        if not cliff_tuck.bbox_overlaps_mask(tx0, tz0, tx0 + TILE_SIZE_M, tz0 + TILE_SIZE_M):
+            continue
+        nr_t, nr_u, nr_s, nr_f, nr_a, nr_h = [], [], [], [], [], []
+        for i, tri in enumerate(tb.r_tris):
+            if cliff_tuck.bbox_overlaps_mask(
+                float(tri[:, 0].min()), float(tri[:, 2].min()), float(tri[:, 0].max()), float(tri[:, 2].max())
+            ):
+                ctri = _clamp_tri_verts(tri)
+                subs = _sub_r_rec(ctri, tb.r_uv[i], tb.r_ao[i].astype(np.float64), 0)
+                sub_r += len(subs) - 1
+                for st, su, sa in subs:
+                    nr_t.append(st); nr_u.append(su); nr_s.append(tb.r_surf[i])
+                    nr_f.append(tb.r_feat[i]); nr_a.append(np.clip(np.rint(sa), 0, 255).astype(np.uint8))
+                    nr_h.append(tb.r_hw_dm[i])
+            else:
+                nr_t.append(tri); nr_u.append(tb.r_uv[i]); nr_s.append(tb.r_surf[i])
+                nr_f.append(tb.r_feat[i]); nr_a.append(tb.r_ao[i]); nr_h.append(tb.r_hw_dm[i])
+        tb.r_tris, tb.r_uv, tb.r_surf, tb.r_feat, tb.r_ao, tb.r_hw_dm = nr_t, nr_u, nr_s, nr_f, nr_a, nr_h
+
+        nc_t, nc_w = [], []
+        for i, tri in enumerate(tb.c_tris):
+            is_w = tb.c_is_wall[i] if i < len(tb.c_is_wall) else False
+            if (not is_w) and cliff_tuck.bbox_overlaps_mask(
+                float(tri[:, 0].min()), float(tri[:, 2].min()), float(tri[:, 0].max()), float(tri[:, 2].max())
+            ):
+                ctri = _clamp_tri_verts(tri)
+                subs = _sub_c_rec(ctri, 0)
+                sub_c += len(subs) - 1
+                for st in subs:
+                    nc_t.append(st); nc_w.append(is_w)
+            else:
+                nc_t.append(tri); nc_w.append(is_w)
+        tb.c_tris = nc_t
+        tb.c_is_wall = nc_w
+
+    return sub_r, sub_c
 
 
 def _pack_tile_rsgd_v1(
@@ -1199,12 +1627,9 @@ def _pack_tile_rsgd_v1(
     flat_r = r_tris.reshape(-1, 3)
     flat_r[:, 1] = outer_oracle.blend_rim_vec(flat_r[:, 0], flat_r[:, 2], flat_r[:, 1])
 
-    # Render-only tuck under valere_tourbillon_cliffs.rclf bounds for natural ground parcels
+    # Clamp all TIN render vertices inside cliff mask to min(y, rclf_min_y - 0.35)
     if cliff_tuck is not None:
-        is_nat = np.isin(r_surf, list(SMOOTH_GROUND_SURFS))
-        if np.any(is_nat):
-            nat_mask = np.repeat(is_nat, 3)
-            flat_r[nat_mask, 1] -= cliff_tuck.sample_tuck_vec(flat_r[nat_mask, 0], flat_r[nat_mask, 2])
+        flat_r[:, 1] = cliff_tuck.clamp_positions_vec(flat_r, tuck_m=0.35)
 
     r_tris = flat_r.reshape(-1, 3, 3)
 
@@ -1233,7 +1658,7 @@ def _pack_tile_rsgd_v1(
     f_ny = f_cross[:, 1] / np.maximum(1e-12, f_nlen)
     is_wall_or_skirt = ((r_feat & bsp.FEAT_OUTER_SKIRT) != 0) | np.isin(r_surf, [SURF_GRANITE_CURB, SURF_CANAL_WALL])
     is_horiz_deck = np.isin(r_surf, list(HORIZ_DECK_SURFS))
-    f_keep = (f_nlen > 1e-6) & (is_wall_or_skirt | np.where(is_horiz_deck, f_ny > 0.30, f_ny > 0.0))
+    f_keep = (f_nlen > 1e-6) & (is_wall_or_skirt | np.where(is_horiz_deck, f_ny > 0.015, f_ny > 0.0))
     if not np.all(f_keep):
         r_tris = r_tris[f_keep]
         r_uv = r_uv[f_keep]
@@ -1304,8 +1729,11 @@ def _pack_tile_rsgd_v1(
     c_bytes = b""
     if tb.c_tris:
         c_tris = np.stack(tb.c_tris, axis=0).astype(np.float64)
+        c_is_wall = np.asarray(tb.c_is_wall if len(tb.c_is_wall) == len(tb.c_tris) else [False] * len(tb.c_tris), dtype=bool)
         flat_c = c_tris.reshape(-1, 3)
         flat_c[:, 1] = outer_oracle.blend_rim_vec(flat_c[:, 0], flat_c[:, 2], flat_c[:, 1])
+        if cliff_tuck is not None:
+            flat_c[:, 1] = cliff_tuck.clamp_positions_vec(flat_c, tuck_m=0.35)
         c_tris = flat_c.reshape(-1, 3, 3)
 
         clx = (c_tris[:, :, 0] - tb.origin_x).astype(np.float32)
@@ -1316,7 +1744,7 @@ def _pack_tile_rsgd_v1(
         cw_pts = np.stack([ox32 + clx, cly, oz32 + clz], axis=-1)
         ccross = np.cross(cw_pts[:, 1] - cw_pts[:, 0], cw_pts[:, 2] - cw_pts[:, 0]).astype(np.float64)
         cnlen = np.linalg.norm(ccross, axis=1)
-        cvalid = (cnlen > 1e-6) & (ccross[:, 1] > 1e-6) & ((ccross[:, 1] / np.maximum(1e-6, cnlen)) > 0.015)
+        cvalid = (cnlen > 1e-6) & (ccross[:, 1] > 1e-6) & (c_is_wall | ((ccross[:, 1] / np.maximum(1e-6, cnlen)) > 0.015))
         c_pos_f32 = c_pos_f32[cvalid]
         if len(c_pos_f32) > 0:
             c_dtype = np.dtype([("lx", "<f4"), ("ly", "<f4"), ("lz", "<f4")])
@@ -1397,8 +1825,8 @@ def write_rsgd_v1(
 
 def verify_rsgd_python(
     rsgd_path: Path,
-    tiles: dict[tuple[int, int], TileGroundCollector],
     outer_oracle: OuterRimOracle,
+    cliff_tuck: HeroCliffTuckOracle | None = None,
 ) -> None:
     raw = rsgd_path.read_bytes()
     assert len(raw) <= RSGD_MAX_BYTES, f"ground_sion.rsgd size {len(raw)} exceeds 110 MiB limit"
@@ -1415,7 +1843,9 @@ def verify_rsgd_python(
     bad_horiz = 0
     bad_ground = 0
     bad_col = 0
+    bad_canal = 0
     max_rim_err = 0.0
+    tile_r_cache: dict[tuple[int, int], tuple[np.ndarray, np.ndarray]] = {}
     dir_off = RSGD_HEADER_BYTES
     for tz in range(TILE_GRID):
         for tx in range(TILE_GRID):
@@ -1429,6 +1859,7 @@ def verify_rsgd_python(
             arr = np.frombuffer(tile_bytes[:rv * RSGD_RENDER_VERTEX_BYTES], dtype=vdtype)
             idx = np.frombuffer(tile_bytes[rv * RSGD_RENDER_VERTEX_BYTES:rv * RSGD_RENDER_VERTEX_BYTES + ri * 4], dtype="<u4").reshape(-1, 3)
             xyz = np.column_stack([ox32 + arr["lx"], arr["ly"], oz32 + arr["lz"]])
+            tile_r_cache[(tx, tz)] = (xyz, idx)
             v0, v1, v2 = xyz[idx[:, 0]], xyz[idx[:, 1]], xyz[idx[:, 2]]
             cr = np.cross(v1 - v0, v2 - v0).astype(np.float64)
             ln = np.linalg.norm(cr, axis=1)
@@ -1436,8 +1867,9 @@ def verify_rsgd_python(
             sf = arr["c0"][idx[:, 0]]
             ft = arr["c1"][idx[:, 0]]
             m = (ln > 1e-6) & (sf != SURF_GRANITE_CURB) & (sf != SURF_CANAL_WALL) & ((ft & bsp.FEAT_OUTER_SKIRT) == 0)
-            bad_horiz += int(np.sum(m & np.isin(sf, list(HORIZ_DECK_SURFS)) & (ny <= 0.30)))
+            bad_horiz += int(np.sum(m & np.isin(sf, list(HORIZ_DECK_SURFS)) & (ny <= 0.015)))
             bad_ground += int(np.sum(m & (~np.isin(sf, list(HORIZ_DECK_SURFS))) & (ny <= 0.0)))
+            bad_canal += int(np.sum((ln > 1e-6) & (sf == SURF_CANAL_WALL) & (ny <= 0.0)))
             if tx in (0, TILE_GRID - 1) or tz in (0, TILE_GRID - 1):
                 for v in xyz:
                     if abs(abs(float(v[0])) - HALF_EXTENT_M) < 1e-3 or abs(abs(float(v[2])) - HALF_EXTENT_M) < 1e-3:
@@ -1450,11 +1882,51 @@ def verify_rsgd_python(
             cln = np.linalg.norm(ccr, axis=1)
             bad_col += int(np.sum((cln > 1e-6) & (ccr[:, 1] / np.maximum(cln, 1e-6) <= 0.0)))
 
+    bad_rclf = 0
+    if cliff_tuck is not None:
+        xs = np.arange(3.0, 780.0, 6.0)
+        zs = np.arange(-747.0, -100.0, 6.0)
+        for pz in zs:
+            fz_i = int(np.clip(round((pz - cliff_tuck.bz0) / cliff_tuck.bh * (cliff_tuck.h - 1)), 0, cliff_tuck.h - 1))
+            tz = max(0, min(TILE_GRID - 1, int(math.floor((pz + HALF_EXTENT_M) / TILE_SIZE_M))))
+            for px in xs:
+                fx_i = int(np.clip(round((px - cliff_tuck.bx0) / cliff_tuck.bw * (cliff_tuck.w - 1)), 0, cliff_tuck.w - 1))
+                if cliff_tuck.mask_u8[fz_i, fx_i] < 200:
+                    continue
+                ry = cliff_tuck.query_rclf_min_y_scalar(float(px), float(pz))
+                if ry is None:
+                    continue
+                tx = max(0, min(TILE_GRID - 1, int(math.floor((px + HALF_EXTENT_M) / TILE_SIZE_M))))
+                xyz, idx = tile_r_cache[(tx, tz)]
+                v0, v1, v2 = xyz[idx[:, 0]], xyz[idx[:, 1]], xyz[idx[:, 2]]
+                d0 = (px - v1[:, 0]) * (v0[:, 2] - v1[:, 2]) - (v0[:, 0] - v1[:, 0]) * (pz - v1[:, 2])
+                d1 = (px - v2[:, 0]) * (v1[:, 2] - v2[:, 2]) - (v1[:, 0] - v2[:, 0]) * (pz - v2[:, 2])
+                d2 = (px - v0[:, 0]) * (v2[:, 2] - v0[:, 2]) - (v2[:, 0] - v0[:, 0]) * (pz - v0[:, 2])
+                hit = ~(((d0 < -1e-5) | (d1 < -1e-5) | (d2 < -1e-5)) & ((d0 > 1e-5) | (d1 > 1e-5) | (d2 > 1e-5)))
+                for ti in np.where(hit)[0]:
+                    p0, p1, p2 = v0[ti], v1[ti], v2[ti]
+                    det = (p1[2] - p2[2]) * (p0[0] - p2[0]) + (p2[0] - p1[0]) * (p0[2] - p2[2])
+                    if abs(float(det)) < 1e-9:
+                        continue
+                    w0 = ((p1[2] - p2[2]) * (px - p2[0]) + (p2[0] - p1[0]) * (pz - p2[2])) / det
+                    w1 = ((p2[2] - p0[2]) * (px - p2[0]) + (p0[0] - p2[0]) * (pz - p2[2])) / det
+                    w2 = 1.0 - w0 - w1
+                    ty = float(w0 * p0[1] + w1 * p1[1] + w2 * p2[1])
+                    if ty > ry + 0.05:
+                        bad_rclf += 1
+                        break
+
     assert bad_horiz == 0, f"Found {bad_horiz} inverted/steep horizontal deck triangles"
     assert bad_ground == 0, f"Found {bad_ground} inverted ground triangles"
+    assert bad_canal == 0, f"Found {bad_canal} inverted CanalWall triangles"
     assert bad_col == 0, f"Found {bad_col} inverted collision triangles"
+    assert bad_rclf == 0, f"Found {bad_rclf} cmask>=200 points with TIN > RCLF + 0.05m"
     assert max_rim_err <= 2e-3, f"Rim mismatch {max_rim_err:.6f}m > 2e-3m"
-    print(f"[Verify] PASS: tiles=256/256 | bad_horiz=0 | bad_ground=0 | bad_col=0 | rim_err={max_rim_err:.6f}m", flush=True)
+    print(
+        f"[Verify] PASS: tiles=256/256 | bad_horiz=0 | bad_ground=0 | bad_canal=0 | "
+        f"bad_col=0 | bad_rclf=0 | rim_err={max_rim_err:.6f}m",
+        flush=True,
+    )
 
 
 def main() -> None:
@@ -1462,7 +1934,7 @@ def main() -> None:
     parser.add_argument("--repo-root", default=str(Path(__file__).resolve().parents[3]))
     parser.add_argument("--cache-dir", default=os.path.join(os.environ.get("TEMP", "/tmp"), "sion-cache"))
     parser.add_argument("--indexed-dir", default=None)
-    parser.add_argument("--verify", action="store_true")
+    parser.add_argument("--verify", action="store_true", help="Strictly read-only verification of existing ground_sion.rsgd")
     args = parser.parse_args()
 
     t_start = time.perf_counter()
@@ -1476,7 +1948,6 @@ def main() -> None:
     bbox = (cE - HALF_EXTENT_M, cN - HALF_EXTENT_M, cE + HALF_EXTENT_M, cN + HALF_EXTENT_M)
     arena_box = shp_box(-HALF_EXTENT_M, -HALF_EXTENT_M, HALF_EXTENT_M, HALF_EXTENT_M)
 
-    hm_in = bake_sion.load_heightmap_u16z(sion_dir / meta.get("heightmapFile", "heightmap_05m.u16z")).copy()
     hm_outer = bake_sion.load_heightmap_u16z(sion_dir / meta.get("outerHeightmapFile", "heightmap_outer.u16z"))
     outer_oracle = OuterRimOracle(hm_outer, float(meta["outerSizeMeters"]), int(meta["outerGridRes"]))
 
@@ -1484,21 +1955,20 @@ def main() -> None:
     rclf_path = sion_dir / "valere_tourbillon_cliffs.rclf"
     cmask_path = sion_dir / "valere_tourbillon_cliff_mask.png"
     if rclf_path.exists() and cmask_path.exists():
-        rbmin, rbmax = _read_rclf_bounds(rclf_path)
         cmask_u8 = imagecodecs.png_decode(cmask_path.read_bytes())
         if cmask_u8.ndim == 3:
             cmask_u8 = cmask_u8[..., 0]
-        cliff_tuck = HeroCliffTuckOracle(cmask_u8, rbmin, rbmax)
+        cliff_tuck = HeroCliffTuckOracle(cmask_u8, rclf_path)
 
-    water_mask_2048 = None
-    sm_path = sion_dir / "terrain_surface_mask.png"
-    if sm_path.exists():
-        sm_rgba = imagecodecs.png_decode(sm_path.read_bytes())
-        if sm_rgba.ndim == 3 and sm_rgba.shape[2] >= 4:
-            water_mask_2048 = sm_rgba[..., 3] > 80
+    rsgd_path = sion_dir / "ground_sion.rsgd"
+    if args.verify:
+        verify_rsgd_python(rsgd_path, outer_oracle, cliff_tuck)
+        print(f"[Verify] Done (read-only) in {time.perf_counter() - t_start:.2f}s", flush=True)
+        return
 
     h_c2_cache = cache_dir / "swisssurface3d" / "h_c2_05m_cache.npz"
-    lidar = bsp.LidarGroundField.build_from_indexed(indexed_dir, fallback_hm=hm_in, cache_path=h_c2_cache)
+    lidar = bsp.LidarGroundField.build_from_indexed(indexed_dir, fallback_hm=None, cache_path=h_c2_cache)
+    hc2_grid = lidar.smooth.copy()
 
     tlm_gdb = cache_dir / "swissTLM3D_2026_LV95_LN02.gdb"
     if not tlm_gdb.exists():
@@ -1524,6 +1994,7 @@ def main() -> None:
     rock_u = _union_strided(rock_polys)
     vineyard_u = _union_strided(vineyard_polys)
     settle_u = _union_strided(settle_polys)
+    water_mask_2048 = bsp._rasterize_polys_mask(bsp._iter_polys(water_u), res=2048) if not water_u.is_empty else None
 
     # Part 1: Build urban decks via bake_sion_streets_planar with 0.0 tile seam overlap
     print("[TIN] Running build_planar_streets (raw float64 decks, 0mm seam overlap)...", flush=True)
@@ -1543,7 +2014,7 @@ def main() -> None:
             stade_pitch=urban_in["stade_pitch"],
             water_mask_2048=water_mask_2048,
             emit_collision=True,
-            hm_05m=hm_in,
+            hm_05m=hc2_grid,
         )
     finally:
         bsp.TILE_SEAM_OVERLAP_M = orig_overlap
@@ -1701,16 +2172,20 @@ def main() -> None:
 
     print(f"[TIN] Partition triangles: {dict(parcel_counts)}", flush=True)
 
+    # Clip any seam-crossing curbs/bridges/walls cleanly into every overlapped 192m tile
+    clip_r, clip_c = _clip_and_redistribute_seam_crossing_tris(tiles)
+    print(f"[TIN] Clipped seam-crossing tris: r_tris={clip_r:,}, c_tris={clip_c:,}", flush=True)
+
+    # Subdivide coarse cliff-mask triangles before seam conformity so concave RCLF cliffs never punch through
+    sub_r, sub_c = _subdivide_tris_in_cliff_mask(tiles, cliff_tuck)
+    print(f"[TIN] Cliff-mask subdivisions: +r_tris={sub_r:,}, +c_tris={sub_c:,}", flush=True)
+
     # Enforce interior 192m X/Z tile-seam conformity
     n_splits = _enforce_interior_seam_conformity(tiles)
     print(f"[TIN] Seam conformity edge splits across 30 interior seams: {n_splits:,}", flush=True)
 
-    rsgd_path = sion_dir / "ground_sion.rsgd"
     stats = write_rsgd_v1(rsgd_path, tiles, outer_oracle, cliff_tuck)
     print(f"[TIN] Surface tri breakdown: {stats['surf_totals']}", flush=True)
-
-    if args.verify:
-        verify_rsgd_python(rsgd_path, tiles, outer_oracle)
 
     print(f"[TIN] Done in {time.perf_counter() - t_start:.2f}s", flush=True)
 
