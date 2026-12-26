@@ -1595,7 +1595,7 @@
       "archStyle": "Residential",
       "roofKind": "RoofSegment",
       "x": -552.73,
-      "y": 37.79,
+      "y": 34.32,
       "z": -230.179,
       "yOffset": 0.0,
       "yawDeg": 17.8,
@@ -3449,5 +3449,6 @@
       "stepbackClearM": 99.0,
       "stageHvacClearM": 6.0
     }
-  ]
+  ],
+  "overrides_sha256": "a3c08e7fef0168f6"
 }

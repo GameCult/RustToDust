@@ -1,0 +1,90 @@
+{
+  "schema": 1,
+  "notes": "Cycle 6 Wave 2 (elara-avfrance): suppress 7 sion_airfield_aviation props colliding with ronquoz_industrial_life lots (<14m separation) and seat floating rooftop_equipment[67] (bid=1800) flush onto its 34.32m flat roof.",
+  "overrides": [
+    {
+      "id": "c6w2_air_0_turboprop_lumber_rack",
+      "action": "suppress",
+      "layer": "curated",
+      "kit": "props/sion_airfield_aviation",
+      "asset": "swiss_alpine_turboprop",
+      "target_xz": [-818.866, 587.382],
+      "radius_m": 1.5,
+      "notes": "AIR[0] collides with ronquoz_industrial_life[3] industrial_lumber_pipe_rack (-810.0, 577.46, 13.31m)"
+    },
+    {
+      "id": "c6w2_air_11_heli_solar_carport",
+      "action": "suppress",
+      "layer": "curated",
+      "kit": "props/sion_airfield_aviation",
+      "asset": "air_glaciers_rescue_heli",
+      "target_xz": [-892.614, 490.239],
+      "radius_m": 1.5,
+      "notes": "AIR[11] collides with ronquoz_industrial_life[34] industrial_solar_carport_bay (-886.37, 496.99, 9.19m)"
+    },
+    {
+      "id": "c6w2_air_23_glider_solar_carport",
+      "action": "suppress",
+      "layer": "curated",
+      "kit": "props/sion_airfield_aviation",
+      "asset": "alpine_glider_trailer_stand",
+      "target_xz": [-1002.384, 604.095],
+      "radius_m": 1.5,
+      "notes": "AIR[23] collides with ronquoz_industrial_life[44] industrial_solar_carport_bay (-990.02, 602.89, 12.42m)"
+    },
+    {
+      "id": "c6w2_air_44_windsock_fuel_tank",
+      "action": "suppress",
+      "layer": "curated",
+      "kit": "props/sion_airfield_aviation",
+      "asset": "lsgs_atc_radar_windsock",
+      "target_xz": [-867.019, 626.878],
+      "radius_m": 1.5,
+      "notes": "AIR[44] collides with ronquoz_industrial_life[43] industrial_fuel_storage_tank (-872.92, 617.94, 10.71m)"
+    },
+    {
+      "id": "c6w2_air_46_windsock_substation",
+      "action": "suppress",
+      "layer": "curated",
+      "kit": "props/sion_airfield_aviation",
+      "asset": "lsgs_atc_radar_windsock",
+      "target_xz": [-933.692, 598.462],
+      "radius_m": 1.5,
+      "notes": "AIR[46] collides with ronquoz_industrial_life[40] industrial_substation_cage (-928.89, 602.51, 6.28m)"
+    },
+    {
+      "id": "c6w2_air_49_windsock_pallet_dock",
+      "action": "suppress",
+      "layer": "curated",
+      "kit": "props/sion_airfield_aviation",
+      "asset": "lsgs_atc_radar_windsock",
+      "target_xz": [-694.85, 802.005],
+      "radius_m": 1.5,
+      "notes": "AIR[49] collides with ronquoz_industrial_life[12] industrial_forklift_pallet_dock (-682.49, 799.34, 12.65m)"
+    },
+    {
+      "id": "c6w2_air_61_floodlight_lumber_rack",
+      "action": "suppress",
+      "layer": "curated",
+      "kit": "props/sion_airfield_aviation",
+      "asset": "lsgs_apron_floodlight_sign",
+      "target_xz": [-924.385, 492.988],
+      "radius_m": 1.5,
+      "notes": "AIR[61] collides with ronquoz_industrial_life[37] industrial_lumber_pipe_rack (-935.59, 498.16, 12.34m)"
+    },
+    {
+      "id": "c6w2_rooftop_67_bid1800_seat",
+      "action": "move",
+      "layer": "curated",
+      "kit": "props/rooftop_equipment",
+      "asset": "roof_ductwork_vent_cluster",
+      "target_xz": [-552.73, -230.179],
+      "radius_m": 1.5,
+      "new_xz": [-552.73, -230.179],
+      "y": 34.32,
+      "yOffset": 0.0,
+      "ticket_id": "ANOM-2f82b312b0",
+      "notes": "Seat floating rooftop_equipment[67] (was y=37.79 absolute) flush onto bid=1800 flat roof zi=6 (y=34.32m)"
+    }
+  ]
+}

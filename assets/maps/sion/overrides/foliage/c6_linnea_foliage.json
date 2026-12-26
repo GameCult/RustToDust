@@ -1,0 +1,1288 @@
+{
+  "schema": 1,
+  "overrides": [
+    {
+      "id": "c6_ground_floating_tree_11498",
+      "action": "move",
+      "target_xz": [
+        258.258,
+        -508.361
+      ],
+      "radius_m": 1.0,
+      "new_xz": [
+        258.258,
+        -508.361
+      ],
+      "terrain_snap": true,
+      "y_offset_m": -0.05,
+      "ticket_id": "ANOM-d0a1b69b0c",
+      "notes": "Ground floating tree #11498 (+8.02m gap) onto terrain"
+    },
+    {
+      "id": "c6_ground_floating_tree_11500",
+      "action": "move",
+      "target_xz": [
+        254.719,
+        -503.34
+      ],
+      "radius_m": 1.0,
+      "new_xz": [
+        254.719,
+        -503.34
+      ],
+      "terrain_snap": true,
+      "y_offset_m": -0.05,
+      "ticket_id": "ANOM-e6e784200d",
+      "notes": "Ground floating tree #11500 (+6.89m gap) onto terrain"
+    },
+    {
+      "id": "c6_ground_floating_tree_13983",
+      "action": "move",
+      "target_xz": [
+        599.037,
+        -61.812
+      ],
+      "radius_m": 1.0,
+      "new_xz": [
+        599.037,
+        -61.812
+      ],
+      "terrain_snap": true,
+      "y_offset_m": -0.05,
+      "ticket_id": "ANOM-e0fe41f58b",
+      "notes": "Ground floating tree #13983 (+0.97m gap) onto terrain"
+    },
+    {
+      "id": "c6_ground_floating_tree_13091",
+      "action": "move",
+      "target_xz": [
+        542.297,
+        -85.026
+      ],
+      "radius_m": 1.0,
+      "new_xz": [
+        542.297,
+        -85.026
+      ],
+      "terrain_snap": true,
+      "y_offset_m": -0.05,
+      "ticket_id": "ANOM-8affc5ee2c",
+      "notes": "Ground floating tree #13091 (+0.91m gap) onto terrain"
+    },
+    {
+      "id": "c6_ground_floating_tree_13092",
+      "action": "move",
+      "target_xz": [
+        540.121,
+        -71.053
+      ],
+      "radius_m": 1.0,
+      "new_xz": [
+        540.121,
+        -71.053
+      ],
+      "terrain_snap": true,
+      "y_offset_m": -0.05,
+      "ticket_id": "ANOM-bc97437167",
+      "notes": "Ground floating tree #13092 (+0.83m gap) onto terrain"
+    },
+    {
+      "id": "c6_ground_floating_tree_5288",
+      "action": "move",
+      "target_xz": [
+        -604.566,
+        -566.305
+      ],
+      "radius_m": 1.0,
+      "new_xz": [
+        -604.566,
+        -566.305
+      ],
+      "terrain_snap": true,
+      "y_offset_m": -0.05,
+      "ticket_id": "ANOM-d0a9c1fff1",
+      "notes": "Ground floating tree #5288 (+0.35m gap) onto terrain"
+    },
+    {
+      "id": "c6_ground_floating_tree_2500",
+      "action": "move",
+      "target_xz": [
+        -1014.627,
+        -758.713
+      ],
+      "radius_m": 1.0,
+      "new_xz": [
+        -1014.627,
+        -758.713
+      ],
+      "terrain_snap": true,
+      "y_offset_m": -0.05,
+      "ticket_id": "ANOM-d4879e50e7",
+      "notes": "Ground floating tree #2500 (+0.32m gap) onto terrain"
+    },
+    {
+      "id": "c6_ground_floating_tree_8620",
+      "action": "move",
+      "target_xz": [
+        -117.787,
+        -1401.068
+      ],
+      "radius_m": 1.0,
+      "new_xz": [
+        -117.787,
+        -1401.068
+      ],
+      "terrain_snap": true,
+      "y_offset_m": -0.05,
+      "ticket_id": "ANOM-0fa614ccfc",
+      "notes": "Ground floating tree #8620 (+0.30m gap) onto terrain"
+    },
+    {
+      "id": "c6_ground_floating_tree_5291",
+      "action": "move",
+      "target_xz": [
+        -577.68,
+        -547.893
+      ],
+      "radius_m": 1.0,
+      "new_xz": [
+        -577.68,
+        -547.893
+      ],
+      "terrain_snap": true,
+      "y_offset_m": -0.05,
+      "ticket_id": "ANOM-4fd8934151",
+      "notes": "Ground floating tree #5291 (+0.29m gap) onto terrain"
+    },
+    {
+      "id": "c6_ground_floating_tree_3907",
+      "action": "move",
+      "target_xz": [
+        -810.741,
+        -424.026
+      ],
+      "radius_m": 1.0,
+      "new_xz": [
+        -810.741,
+        -424.026
+      ],
+      "terrain_snap": true,
+      "y_offset_m": -0.05,
+      "ticket_id": "ANOM-754043fe3f",
+      "notes": "Ground floating tree #3907 (+0.29m gap) onto terrain"
+    },
+    {
+      "id": "c6_ground_floating_tree_5318",
+      "action": "move",
+      "target_xz": [
+        -753.344,
+        -437.43
+      ],
+      "radius_m": 1.0,
+      "new_xz": [
+        -753.344,
+        -437.43
+      ],
+      "terrain_snap": true,
+      "y_offset_m": -0.05,
+      "ticket_id": "ANOM-8c43fdc4a8",
+      "notes": "Ground floating tree #5318 (+0.28m gap) onto terrain"
+    },
+    {
+      "id": "c6_ground_floating_tree_8619",
+      "action": "move",
+      "target_xz": [
+        -127.127,
+        -1393.03
+      ],
+      "radius_m": 1.0,
+      "new_xz": [
+        -127.127,
+        -1393.03
+      ],
+      "terrain_snap": true,
+      "y_offset_m": -0.05,
+      "ticket_id": "ANOM-b5fbdfc754",
+      "notes": "Ground floating tree #8619 (+0.27m gap) onto terrain"
+    },
+    {
+      "id": "c6_ground_floating_tree_15183",
+      "action": "move",
+      "target_xz": [
+        858.712,
+        -556.441
+      ],
+      "radius_m": 1.0,
+      "new_xz": [
+        858.712,
+        -556.441
+      ],
+      "terrain_snap": true,
+      "y_offset_m": -0.05,
+      "ticket_id": "ANOM-66480a4712",
+      "notes": "Ground floating tree #15183 (+0.27m gap) onto terrain"
+    },
+    {
+      "id": "c6_ground_floating_tree_13178",
+      "action": "move",
+      "target_xz": [
+        416.233,
+        609.841
+      ],
+      "radius_m": 1.0,
+      "new_xz": [
+        416.233,
+        609.841
+      ],
+      "terrain_snap": true,
+      "y_offset_m": -0.05,
+      "ticket_id": "ANOM-633688298d",
+      "notes": "Ground floating tree #13178 (+0.26m gap) onto terrain"
+    },
+    {
+      "id": "c6_ground_floating_tree_16441",
+      "action": "move",
+      "target_xz": [
+        1059.716,
+        -426.961
+      ],
+      "radius_m": 1.0,
+      "new_xz": [
+        1059.716,
+        -426.961
+      ],
+      "terrain_snap": true,
+      "y_offset_m": -0.05,
+      "ticket_id": "ANOM-70524973a4",
+      "notes": "Ground floating tree #16441 (+0.25m gap) onto terrain"
+    },
+    {
+      "id": "c6_ground_floating_tree_2974",
+      "action": "move",
+      "target_xz": [
+        -1026.015,
+        -100.751
+      ],
+      "radius_m": 1.0,
+      "new_xz": [
+        -1026.015,
+        -100.751
+      ],
+      "terrain_snap": true,
+      "y_offset_m": -0.05,
+      "ticket_id": "ANOM-6cd16e1705",
+      "notes": "Ground floating tree #2974 (+0.25m gap) onto terrain"
+    },
+    {
+      "id": "c6_ground_floating_tree_2499",
+      "action": "move",
+      "target_xz": [
+        -1022.222,
+        -764.587
+      ],
+      "radius_m": 1.0,
+      "new_xz": [
+        -1022.222,
+        -764.587
+      ],
+      "terrain_snap": true,
+      "y_offset_m": -0.05,
+      "ticket_id": "ANOM-9887159db7",
+      "notes": "Ground floating tree #2499 (+0.25m gap) onto terrain"
+    },
+    {
+      "id": "c6_ground_floating_tree_17660",
+      "action": "move",
+      "target_xz": [
+        1189.496,
+        -131.173
+      ],
+      "radius_m": 1.0,
+      "new_xz": [
+        1189.496,
+        -131.173
+      ],
+      "terrain_snap": true,
+      "y_offset_m": -0.05,
+      "ticket_id": "ANOM-d6f65bf906",
+      "notes": "Ground floating tree #17660 (+0.24m gap) onto terrain"
+    },
+    {
+      "id": "c6_ground_floating_tree_17094",
+      "action": "move",
+      "target_xz": [
+        1236.213,
+        -1044.643
+      ],
+      "radius_m": 1.0,
+      "new_xz": [
+        1236.213,
+        -1044.643
+      ],
+      "terrain_snap": true,
+      "y_offset_m": -0.05,
+      "ticket_id": "ANOM-c210e4adaf",
+      "notes": "Ground floating tree #17094 (+0.23m gap) onto terrain"
+    },
+    {
+      "id": "c6_ground_floating_tree_17649",
+      "action": "move",
+      "target_xz": [
+        1220.5,
+        -168.5
+      ],
+      "radius_m": 1.0,
+      "new_xz": [
+        1220.5,
+        -168.5
+      ],
+      "terrain_snap": true,
+      "y_offset_m": -0.05,
+      "ticket_id": "ANOM-2e4f32822e",
+      "notes": "Ground floating tree #17649 (+0.23m gap) onto terrain"
+    },
+    {
+      "id": "c6_ground_floating_tree_13894",
+      "action": "move",
+      "target_xz": [
+        694.348,
+        -324.136
+      ],
+      "radius_m": 1.0,
+      "new_xz": [
+        694.348,
+        -324.136
+      ],
+      "terrain_snap": true,
+      "y_offset_m": -0.05,
+      "ticket_id": "ANOM-8d85348514",
+      "notes": "Ground floating tree #13894 (+0.23m gap) onto terrain"
+    },
+    {
+      "id": "c6_ground_floating_tree_1543",
+      "action": "move",
+      "target_xz": [
+        -1200.25,
+        -115.25
+      ],
+      "radius_m": 1.0,
+      "new_xz": [
+        -1200.25,
+        -115.25
+      ],
+      "terrain_snap": true,
+      "y_offset_m": -0.05,
+      "ticket_id": "ANOM-83b60bff08",
+      "notes": "Ground floating tree #1543 (+0.22m gap) onto terrain"
+    },
+    {
+      "id": "c6_ground_floating_tree_15411",
+      "action": "move",
+      "target_xz": [
+        867.23,
+        265.644
+      ],
+      "radius_m": 1.0,
+      "new_xz": [
+        867.23,
+        265.644
+      ],
+      "terrain_snap": true,
+      "y_offset_m": -0.05,
+      "ticket_id": "ANOM-c3858231ee",
+      "notes": "Ground floating tree #15411 (+0.22m gap) onto terrain"
+    },
+    {
+      "id": "c6_ground_floating_tree_11292",
+      "action": "move",
+      "target_xz": [
+        200.669,
+        -685.764
+      ],
+      "radius_m": 1.0,
+      "new_xz": [
+        200.669,
+        -685.764
+      ],
+      "terrain_snap": true,
+      "y_offset_m": -0.05,
+      "ticket_id": "ANOM-2e7eb8543b",
+      "notes": "Ground floating tree #11292 (+0.21m gap) onto terrain"
+    },
+    {
+      "id": "c6_ground_floating_tree_16444",
+      "action": "move",
+      "target_xz": [
+        1084.719,
+        -412.945
+      ],
+      "radius_m": 1.0,
+      "new_xz": [
+        1084.719,
+        -412.945
+      ],
+      "terrain_snap": true,
+      "y_offset_m": -0.05,
+      "ticket_id": "ANOM-cf4b086451",
+      "notes": "Ground floating tree #16444 (+0.21m gap) onto terrain"
+    },
+    {
+      "id": "c6_ground_floating_tree_7893",
+      "action": "move",
+      "target_xz": [
+        -278.782,
+        -758.588
+      ],
+      "radius_m": 1.0,
+      "new_xz": [
+        -278.782,
+        -758.588
+      ],
+      "terrain_snap": true,
+      "y_offset_m": -0.05,
+      "ticket_id": "ANOM-cf8d52b9f0",
+      "notes": "Ground floating tree #7893 (+0.20m gap) onto terrain"
+    },
+    {
+      "id": "c6_ground_floating_tree_13510",
+      "action": "move",
+      "target_xz": [
+        653.5,
+        -889.5
+      ],
+      "radius_m": 1.0,
+      "new_xz": [
+        653.5,
+        -889.5
+      ],
+      "terrain_snap": true,
+      "y_offset_m": -0.05,
+      "ticket_id": "ANOM-9dbae0e620",
+      "notes": "Ground floating tree #13510 (+0.19m gap) onto terrain"
+    },
+    {
+      "id": "c6_ground_floating_tree_6824",
+      "action": "move",
+      "target_xz": [
+        -552.945,
+        -366.484
+      ],
+      "radius_m": 1.0,
+      "new_xz": [
+        -552.945,
+        -366.484
+      ],
+      "terrain_snap": true,
+      "y_offset_m": -0.05,
+      "ticket_id": "ANOM-082e34479b",
+      "notes": "Ground floating tree #6824 (+0.19m gap) onto terrain"
+    },
+    {
+      "id": "c6_ground_floating_tree_12100",
+      "action": "move",
+      "target_xz": [
+        305.711,
+        788.155
+      ],
+      "radius_m": 1.0,
+      "new_xz": [
+        305.711,
+        788.155
+      ],
+      "terrain_snap": true,
+      "y_offset_m": -0.05,
+      "ticket_id": "ANOM-9f97f0997d",
+      "notes": "Ground floating tree #12100 (+0.19m gap) onto terrain"
+    },
+    {
+      "id": "c6_ground_floating_tree_15102",
+      "action": "move",
+      "target_xz": [
+        777.987,
+        -634.0
+      ],
+      "radius_m": 1.0,
+      "new_xz": [
+        777.987,
+        -634.0
+      ],
+      "terrain_snap": true,
+      "y_offset_m": -0.05,
+      "ticket_id": "ANOM-ed63871b46",
+      "notes": "Ground floating tree #15102 (+0.19m gap) onto terrain"
+    },
+    {
+      "id": "c6_ground_floating_tree_16453",
+      "action": "move",
+      "target_xz": [
+        1119.5,
+        -394.5
+      ],
+      "radius_m": 1.0,
+      "new_xz": [
+        1119.5,
+        -394.5
+      ],
+      "terrain_snap": true,
+      "y_offset_m": -0.05,
+      "ticket_id": "ANOM-a664fdf873",
+      "notes": "Ground floating tree #16453 (+0.18m gap) onto terrain"
+    },
+    {
+      "id": "c6_ground_floating_tree_17641",
+      "action": "move",
+      "target_xz": [
+        1282.819,
+        -220.138
+      ],
+      "radius_m": 1.0,
+      "new_xz": [
+        1282.819,
+        -220.138
+      ],
+      "terrain_snap": true,
+      "y_offset_m": -0.05,
+      "ticket_id": "ANOM-7c0df2d068",
+      "notes": "Ground floating tree #17641 (+0.18m gap) onto terrain"
+    },
+    {
+      "id": "c6_ground_floating_tree_16684",
+      "action": "move",
+      "target_xz": [
+        980.496,
+        245.315
+      ],
+      "radius_m": 1.0,
+      "new_xz": [
+        980.496,
+        245.315
+      ],
+      "terrain_snap": true,
+      "y_offset_m": -0.05,
+      "ticket_id": "ANOM-e6a09f57d1",
+      "notes": "Ground floating tree #16684 (+0.18m gap) onto terrain"
+    },
+    {
+      "id": "c6_ground_floating_tree_17634",
+      "action": "move",
+      "target_xz": [
+        1267.577,
+        -257.331
+      ],
+      "radius_m": 1.0,
+      "new_xz": [
+        1267.577,
+        -257.331
+      ],
+      "terrain_snap": true,
+      "y_offset_m": -0.05,
+      "ticket_id": "ANOM-d558af2af0",
+      "notes": "Ground floating tree #17634 (+0.18m gap) onto terrain"
+    },
+    {
+      "id": "c6_ground_floating_tree_15209",
+      "action": "move",
+      "target_xz": [
+        769.132,
+        -456.216
+      ],
+      "radius_m": 1.0,
+      "new_xz": [
+        769.132,
+        -456.216
+      ],
+      "terrain_snap": true,
+      "y_offset_m": -0.05,
+      "ticket_id": "ANOM-a5ac567605",
+      "notes": "Ground floating tree #15209 (+0.18m gap) onto terrain"
+    },
+    {
+      "id": "c6_ground_floating_tree_1815",
+      "action": "move",
+      "target_xz": [
+        -1215.065,
+        755.198
+      ],
+      "radius_m": 1.0,
+      "new_xz": [
+        -1215.065,
+        755.198
+      ],
+      "terrain_snap": true,
+      "y_offset_m": -0.05,
+      "ticket_id": "ANOM-3a3d876909",
+      "notes": "Ground floating tree #1815 (+0.17m gap) onto terrain"
+    },
+    {
+      "id": "c6_ground_floating_tree_17542",
+      "action": "move",
+      "target_xz": [
+        1297.84,
+        -478.194
+      ],
+      "radius_m": 1.0,
+      "new_xz": [
+        1297.84,
+        -478.194
+      ],
+      "terrain_snap": true,
+      "y_offset_m": -0.05,
+      "ticket_id": "ANOM-200258f641",
+      "notes": "Ground floating tree #17542 (+0.17m gap) onto terrain"
+    },
+    {
+      "id": "c6_ground_floating_tree_2970",
+      "action": "move",
+      "target_xz": [
+        -1030.075,
+        -115.855
+      ],
+      "radius_m": 1.0,
+      "new_xz": [
+        -1030.075,
+        -115.855
+      ],
+      "terrain_snap": true,
+      "y_offset_m": -0.05,
+      "ticket_id": "ANOM-f41fc32ac4",
+      "notes": "Ground floating tree #2970 (+0.17m gap) onto terrain"
+    },
+    {
+      "id": "c6_ground_floating_tree_2405",
+      "action": "move",
+      "target_xz": [
+        -1144.496,
+        -853.427
+      ],
+      "radius_m": 1.0,
+      "new_xz": [
+        -1144.496,
+        -853.427
+      ],
+      "terrain_snap": true,
+      "y_offset_m": -0.05,
+      "ticket_id": "ANOM-965b1d6a62",
+      "notes": "Ground floating tree #2405 (+0.17m gap) onto terrain"
+    },
+    {
+      "id": "c6_ground_floating_tree_2292",
+      "action": "move",
+      "target_xz": [
+        -1094.092,
+        -963.364
+      ],
+      "radius_m": 1.0,
+      "new_xz": [
+        -1094.092,
+        -963.364
+      ],
+      "terrain_snap": true,
+      "y_offset_m": -0.05,
+      "ticket_id": "ANOM-195d08fd91",
+      "notes": "Ground floating tree #2292 (+0.17m gap) onto terrain"
+    },
+    {
+      "id": "c6_ground_floating_tree_15454",
+      "action": "move",
+      "target_xz": [
+        815.142,
+        395.821
+      ],
+      "radius_m": 1.0,
+      "new_xz": [
+        815.142,
+        395.821
+      ],
+      "terrain_snap": true,
+      "y_offset_m": -0.05,
+      "ticket_id": "ANOM-5a6e64b0cd",
+      "notes": "Ground floating tree #15454 (+0.17m gap) onto terrain"
+    },
+    {
+      "id": "c6_ground_floating_tree_13522",
+      "action": "move",
+      "target_xz": [
+        696.5,
+        -918.0
+      ],
+      "radius_m": 1.0,
+      "new_xz": [
+        696.5,
+        -918.0
+      ],
+      "terrain_snap": true,
+      "y_offset_m": -0.05,
+      "ticket_id": "ANOM-1c0e7be3aa",
+      "notes": "Ground floating tree #13522 (+0.16m gap) onto terrain"
+    },
+    {
+      "id": "c6_ground_floating_tree_16482",
+      "action": "move",
+      "target_xz": [
+        1151.755,
+        -377.585
+      ],
+      "radius_m": 1.0,
+      "new_xz": [
+        1151.755,
+        -377.585
+      ],
+      "terrain_snap": true,
+      "y_offset_m": -0.05,
+      "ticket_id": "ANOM-1fa945f831",
+      "notes": "Ground floating tree #16482 (+0.16m gap) onto terrain"
+    },
+    {
+      "id": "c6_ground_floating_tree_13172",
+      "action": "move",
+      "target_xz": [
+        428.772,
+        592.427
+      ],
+      "radius_m": 1.0,
+      "new_xz": [
+        428.772,
+        592.427
+      ],
+      "terrain_snap": true,
+      "y_offset_m": -0.05,
+      "ticket_id": "ANOM-77dac25ef9",
+      "notes": "Ground floating tree #13172 (+0.16m gap) onto terrain"
+    },
+    {
+      "id": "c6_ground_floating_tree_654",
+      "action": "move",
+      "target_xz": [
+        -1355.158,
+        795.196
+      ],
+      "radius_m": 1.0,
+      "new_xz": [
+        -1355.158,
+        795.196
+      ],
+      "terrain_snap": true,
+      "y_offset_m": -0.05,
+      "ticket_id": "ANOM-42936866cf",
+      "notes": "Ground floating tree #654 (+0.15m gap) onto terrain"
+    },
+    {
+      "id": "c6_ground_floating_tree_10078",
+      "action": "move",
+      "target_xz": [
+        162.833,
+        -772.968
+      ],
+      "radius_m": 1.0,
+      "new_xz": [
+        162.833,
+        -772.968
+      ],
+      "terrain_snap": true,
+      "y_offset_m": -0.05,
+      "ticket_id": "ANOM-a5e0f0aba7",
+      "notes": "Ground floating tree #10078 (+0.15m gap) onto terrain"
+    },
+    {
+      "id": "c6_ground_floating_tree_6522",
+      "action": "move",
+      "target_xz": [
+        -412.644,
+        -833.792
+      ],
+      "radius_m": 1.0,
+      "new_xz": [
+        -412.644,
+        -833.792
+      ],
+      "terrain_snap": true,
+      "y_offset_m": -0.05,
+      "ticket_id": "ANOM-e60a730f68",
+      "notes": "Ground floating tree #6522 (+0.15m gap) onto terrain"
+    },
+    {
+      "id": "c6_planta_kiosk_tree_8283_deck_snap",
+      "action": "move",
+      "target_xz": [
+        -337.2,
+        -108.5
+      ],
+      "radius_m": 1.0,
+      "new_xz": [
+        -337.2,
+        -108.5
+      ],
+      "terrain_snap": true,
+      "y_offset_m": 0.08,
+      "notes": "Snap Planta kiosk tree #8283/#8532 root collar onto restored RSTR cobble deck (29.48m, heightmap=29.35m)"
+    },
+    {
+      "id": "c6_mont_dorge_scrub_00",
+      "action": "add",
+      "x": -1490.753,
+      "z": 169.946,
+      "species": 0,
+      "variant": 0,
+      "height": 10.47,
+      "radius": 0.29,
+      "yaw": 1.339,
+      "terrain_snap": true,
+      "y_offset_m": -0.05,
+      "notes": "Mont d'Orge eastern foothill xeric scrub & oak/pine breakup"
+    },
+    {
+      "id": "c6_mont_dorge_scrub_01",
+      "action": "add",
+      "x": -1454.12,
+      "z": 71.775,
+      "species": 1,
+      "variant": 0,
+      "height": 6.71,
+      "radius": 0.18,
+      "yaw": 4.283,
+      "terrain_snap": true,
+      "y_offset_m": -0.05,
+      "notes": "Mont d'Orge eastern foothill xeric scrub & oak/pine breakup"
+    },
+    {
+      "id": "c6_mont_dorge_scrub_02",
+      "action": "add",
+      "x": -1377.525,
+      "z": 183.413,
+      "species": 1,
+      "variant": 0,
+      "height": 5.01,
+      "radius": 0.19,
+      "yaw": 1.194,
+      "terrain_snap": true,
+      "y_offset_m": -0.05,
+      "notes": "Mont d'Orge eastern foothill xeric scrub & oak/pine breakup"
+    },
+    {
+      "id": "c6_mont_dorge_scrub_03",
+      "action": "add",
+      "x": -1490.058,
+      "z": 106.243,
+      "species": 0,
+      "variant": 0,
+      "height": 10.07,
+      "radius": 0.24,
+      "yaw": 0.49,
+      "terrain_snap": true,
+      "y_offset_m": -0.05,
+      "notes": "Mont d'Orge eastern foothill xeric scrub & oak/pine breakup"
+    },
+    {
+      "id": "c6_mont_dorge_scrub_04",
+      "action": "add",
+      "x": -1521.583,
+      "z": 55.035,
+      "species": 1,
+      "variant": 0,
+      "height": 5.42,
+      "radius": 0.19,
+      "yaw": 3.164,
+      "terrain_snap": true,
+      "y_offset_m": -0.05,
+      "notes": "Mont d'Orge eastern foothill xeric scrub & oak/pine breakup"
+    },
+    {
+      "id": "c6_mont_dorge_scrub_05",
+      "action": "add",
+      "x": -1469.44,
+      "z": 73.702,
+      "species": 1,
+      "variant": 0,
+      "height": 5.51,
+      "radius": 0.16,
+      "yaw": 5.521,
+      "terrain_snap": true,
+      "y_offset_m": -0.05,
+      "notes": "Mont d'Orge eastern foothill xeric scrub & oak/pine breakup"
+    },
+    {
+      "id": "c6_mont_dorge_scrub_06",
+      "action": "add",
+      "x": -1449.568,
+      "z": 85.689,
+      "species": 0,
+      "variant": 0,
+      "height": 10.66,
+      "radius": 0.27,
+      "yaw": 0.637,
+      "terrain_snap": true,
+      "y_offset_m": -0.05,
+      "notes": "Mont d'Orge eastern foothill xeric scrub & oak/pine breakup"
+    },
+    {
+      "id": "c6_mont_dorge_scrub_07",
+      "action": "add",
+      "x": -1487.681,
+      "z": 203.543,
+      "species": 1,
+      "variant": 0,
+      "height": 5.49,
+      "radius": 0.16,
+      "yaw": 5.151,
+      "terrain_snap": true,
+      "y_offset_m": -0.05,
+      "notes": "Mont d'Orge eastern foothill xeric scrub & oak/pine breakup"
+    },
+    {
+      "id": "c6_mont_dorge_scrub_08",
+      "action": "add",
+      "x": -1494.621,
+      "z": 61.287,
+      "species": 1,
+      "variant": 0,
+      "height": 5.91,
+      "radius": 0.15,
+      "yaw": 2.679,
+      "terrain_snap": true,
+      "y_offset_m": -0.05,
+      "notes": "Mont d'Orge eastern foothill xeric scrub & oak/pine breakup"
+    },
+    {
+      "id": "c6_mont_dorge_scrub_09",
+      "action": "add",
+      "x": -1495.0,
+      "z": 114.215,
+      "species": 0,
+      "variant": 0,
+      "height": 9.47,
+      "radius": 0.23,
+      "yaw": 3.629,
+      "terrain_snap": true,
+      "y_offset_m": -0.05,
+      "notes": "Mont d'Orge eastern foothill xeric scrub & oak/pine breakup"
+    },
+    {
+      "id": "c6_mont_dorge_scrub_10",
+      "action": "add",
+      "x": -1502.356,
+      "z": 184.117,
+      "species": 1,
+      "variant": 0,
+      "height": 5.2,
+      "radius": 0.15,
+      "yaw": 1.905,
+      "terrain_snap": true,
+      "y_offset_m": -0.05,
+      "notes": "Mont d'Orge eastern foothill xeric scrub & oak/pine breakup"
+    },
+    {
+      "id": "c6_mont_dorge_scrub_11",
+      "action": "add",
+      "x": -1476.284,
+      "z": 105.82,
+      "species": 1,
+      "variant": 0,
+      "height": 5.35,
+      "radius": 0.19,
+      "yaw": 2.102,
+      "terrain_snap": true,
+      "y_offset_m": -0.05,
+      "notes": "Mont d'Orge eastern foothill xeric scrub & oak/pine breakup"
+    },
+    {
+      "id": "c6_mont_dorge_scrub_12",
+      "action": "add",
+      "x": -1480.108,
+      "z": 171.638,
+      "species": 1,
+      "variant": 0,
+      "height": 8.65,
+      "radius": 0.23,
+      "yaw": 2.444,
+      "terrain_snap": true,
+      "y_offset_m": -0.05,
+      "notes": "Mont d'Orge eastern foothill xeric scrub & oak/pine breakup"
+    },
+    {
+      "id": "c6_mont_dorge_scrub_13",
+      "action": "add",
+      "x": -1492.264,
+      "z": 87.512,
+      "species": 1,
+      "variant": 0,
+      "height": 5.09,
+      "radius": 0.15,
+      "yaw": 3.945,
+      "terrain_snap": true,
+      "y_offset_m": -0.05,
+      "notes": "Mont d'Orge eastern foothill xeric scrub & oak/pine breakup"
+    },
+    {
+      "id": "c6_mont_dorge_scrub_14",
+      "action": "add",
+      "x": -1467.402,
+      "z": 148.791,
+      "species": 1,
+      "variant": 0,
+      "height": 6.11,
+      "radius": 0.15,
+      "yaw": 1.606,
+      "terrain_snap": true,
+      "y_offset_m": -0.05,
+      "notes": "Mont d'Orge eastern foothill xeric scrub & oak/pine breakup"
+    },
+    {
+      "id": "c6_mont_dorge_scrub_15",
+      "action": "add",
+      "x": -1288.866,
+      "z": 63.362,
+      "species": 0,
+      "variant": 0,
+      "height": 8.41,
+      "radius": 0.22,
+      "yaw": 5.973,
+      "terrain_snap": true,
+      "y_offset_m": -0.05,
+      "notes": "Mont d'Orge eastern foothill xeric scrub & oak/pine breakup"
+    },
+    {
+      "id": "c6_mont_dorge_scrub_16",
+      "action": "add",
+      "x": -1459.324,
+      "z": 138.409,
+      "species": 1,
+      "variant": 0,
+      "height": 6.46,
+      "radius": 0.14,
+      "yaw": 3.327,
+      "terrain_snap": true,
+      "y_offset_m": -0.05,
+      "notes": "Mont d'Orge eastern foothill xeric scrub & oak/pine breakup"
+    },
+    {
+      "id": "c6_mont_dorge_scrub_17",
+      "action": "add",
+      "x": -1508.074,
+      "z": 65.924,
+      "species": 1,
+      "variant": 0,
+      "height": 6.06,
+      "radius": 0.15,
+      "yaw": 3.164,
+      "terrain_snap": true,
+      "y_offset_m": -0.05,
+      "notes": "Mont d'Orge eastern foothill xeric scrub & oak/pine breakup"
+    },
+    {
+      "id": "c6_mont_dorge_scrub_18",
+      "action": "add",
+      "x": -1515.653,
+      "z": 178.019,
+      "species": 1,
+      "variant": 0,
+      "height": 8.58,
+      "radius": 0.28,
+      "yaw": 4.665,
+      "terrain_snap": true,
+      "y_offset_m": -0.05,
+      "notes": "Mont d'Orge eastern foothill xeric scrub & oak/pine breakup"
+    },
+    {
+      "id": "c6_mont_dorge_scrub_19",
+      "action": "add",
+      "x": -1436.473,
+      "z": 161.267,
+      "species": 1,
+      "variant": 0,
+      "height": 5.87,
+      "radius": 0.17,
+      "yaw": 2.482,
+      "terrain_snap": true,
+      "y_offset_m": -0.05,
+      "notes": "Mont d'Orge eastern foothill xeric scrub & oak/pine breakup"
+    },
+    {
+      "id": "c6_mont_dorge_scrub_20",
+      "action": "add",
+      "x": -1509.934,
+      "z": 187.446,
+      "species": 1,
+      "variant": 0,
+      "height": 5.19,
+      "radius": 0.19,
+      "yaw": 4.796,
+      "terrain_snap": true,
+      "y_offset_m": -0.05,
+      "notes": "Mont d'Orge eastern foothill xeric scrub & oak/pine breakup"
+    },
+    {
+      "id": "c6_mont_dorge_scrub_21",
+      "action": "add",
+      "x": -1499.064,
+      "z": 190.633,
+      "species": 0,
+      "variant": 0,
+      "height": 9.32,
+      "radius": 0.27,
+      "yaw": 5.223,
+      "terrain_snap": true,
+      "y_offset_m": -0.05,
+      "notes": "Mont d'Orge eastern foothill xeric scrub & oak/pine breakup"
+    },
+    {
+      "id": "c6_mont_dorge_scrub_22",
+      "action": "add",
+      "x": -1501.817,
+      "z": 52.019,
+      "species": 1,
+      "variant": 0,
+      "height": 5.93,
+      "radius": 0.2,
+      "yaw": 3.614,
+      "terrain_snap": true,
+      "y_offset_m": -0.05,
+      "notes": "Mont d'Orge eastern foothill xeric scrub & oak/pine breakup"
+    },
+    {
+      "id": "c6_mont_dorge_scrub_23",
+      "action": "add",
+      "x": -1405.552,
+      "z": 174.239,
+      "species": 1,
+      "variant": 0,
+      "height": 4.84,
+      "radius": 0.18,
+      "yaw": 2.761,
+      "terrain_snap": true,
+      "y_offset_m": -0.05,
+      "notes": "Mont d'Orge eastern foothill xeric scrub & oak/pine breakup"
+    },
+    {
+      "id": "c6_mont_dorge_scrub_24",
+      "action": "add",
+      "x": -1474.247,
+      "z": 120.647,
+      "species": 1,
+      "variant": 0,
+      "height": 11.16,
+      "radius": 0.25,
+      "yaw": 4.713,
+      "terrain_snap": true,
+      "y_offset_m": -0.05,
+      "notes": "Mont d'Orge eastern foothill xeric scrub & oak/pine breakup"
+    },
+    {
+      "id": "c6_mont_dorge_scrub_25",
+      "action": "add",
+      "x": -1472.6,
+      "z": 92.147,
+      "species": 1,
+      "variant": 0,
+      "height": 6.13,
+      "radius": 0.14,
+      "yaw": 4.302,
+      "terrain_snap": true,
+      "y_offset_m": -0.05,
+      "notes": "Mont d'Orge eastern foothill xeric scrub & oak/pine breakup"
+    },
+    {
+      "id": "c6_mont_dorge_scrub_26",
+      "action": "add",
+      "x": -1342.684,
+      "z": 131.092,
+      "species": 1,
+      "variant": 0,
+      "height": 5.31,
+      "radius": 0.16,
+      "yaw": 3.024,
+      "terrain_snap": true,
+      "y_offset_m": -0.05,
+      "notes": "Mont d'Orge eastern foothill xeric scrub & oak/pine breakup"
+    },
+    {
+      "id": "c6_mont_dorge_scrub_27",
+      "action": "add",
+      "x": -1335.483,
+      "z": 190.681,
+      "species": 0,
+      "variant": 0,
+      "height": 9.43,
+      "radius": 0.23,
+      "yaw": 5.907,
+      "terrain_snap": true,
+      "y_offset_m": -0.05,
+      "notes": "Mont d'Orge eastern foothill xeric scrub & oak/pine breakup"
+    },
+    {
+      "id": "c6_mont_dorge_scrub_28",
+      "action": "add",
+      "x": -1355.557,
+      "z": 161.146,
+      "species": 1,
+      "variant": 0,
+      "height": 5.72,
+      "radius": 0.17,
+      "yaw": 3.39,
+      "terrain_snap": true,
+      "y_offset_m": -0.05,
+      "notes": "Mont d'Orge eastern foothill xeric scrub & oak/pine breakup"
+    },
+    {
+      "id": "c6_mont_dorge_scrub_29",
+      "action": "add",
+      "x": -1469.226,
+      "z": 160.639,
+      "species": 1,
+      "variant": 0,
+      "height": 6.72,
+      "radius": 0.17,
+      "yaw": 2.812,
+      "terrain_snap": true,
+      "y_offset_m": -0.05,
+      "notes": "Mont d'Orge eastern foothill xeric scrub & oak/pine breakup"
+    },
+    {
+      "id": "c6_mont_dorge_scrub_30",
+      "action": "add",
+      "x": -1500.46,
+      "z": 103.665,
+      "species": 1,
+      "variant": 0,
+      "height": 10.97,
+      "radius": 0.28,
+      "yaw": 5.508,
+      "terrain_snap": true,
+      "y_offset_m": -0.05,
+      "notes": "Mont d'Orge eastern foothill xeric scrub & oak/pine breakup"
+    },
+    {
+      "id": "c6_mont_dorge_scrub_31",
+      "action": "add",
+      "x": -1344.615,
+      "z": 173.366,
+      "species": 1,
+      "variant": 0,
+      "height": 5.93,
+      "radius": 0.14,
+      "yaw": 3.466,
+      "terrain_snap": true,
+      "y_offset_m": -0.05,
+      "notes": "Mont d'Orge eastern foothill xeric scrub & oak/pine breakup"
+    },
+    {
+      "id": "c6_suppress_grand_pont_plaza_west",
+      "action": "suppress",
+      "target_xz": [
+        -185.555,
+        -330.06
+      ],
+      "radius_m": 2.0,
+      "notes": "Preserve Cycle 5 Rue du Grand-Pont medieval plaza pruning behind Fontaine du Lion"
+    },
+    {
+      "id": "c6_suppress_grand_pont_plaza_east",
+      "action": "suppress",
+      "target_xz": [
+        -176.533,
+        -328.018
+      ],
+      "radius_m": 2.0,
+      "notes": "Preserve Cycle 5 Rue du Grand-Pont medieval plaza pruning left of Fontaine du Lion"
+    }
+  ]
+}

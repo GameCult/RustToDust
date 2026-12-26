@@ -1,0 +1,12 @@
+{
+  "schema": 1,
+  "overrides": [
+    {
+      "bid": 2147,
+      "action": "patch_roof",
+      "max_roof_span_y": 3.4,
+      "ticket_id": "c6w2-cathedral-graduation-and-planta-fin",
+      "notes": "Clamp Palais du Gouvernement (bid=2147, -334.66, -143.39) oversized zi=30/31/32 roof spans (52.02m salmon fin, 6.75m span) down to match front wing ridge height (~48.62-48.67m, 3.40m span) without suppressing the Palais."
+    }
+  ]
+}

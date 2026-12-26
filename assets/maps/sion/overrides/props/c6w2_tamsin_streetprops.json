@@ -1,0 +1,917 @@
+{
+  "schema": 1,
+  "overrides": [
+    {
+      "id": "tamsin_rdpr_12961_shelter_cw",
+      "action": "move",
+      "layer": "rdpr",
+      "prop_kind": 2,
+      "target_xz": [
+        583.85,
+        377.51
+      ],
+      "radius_m": 1.5,
+      "new_xz": [
+        583.85,
+        365.51
+      ],
+      "notes": "Move RDPR[12961] PostAutoShelter (shelter_cw) off carriageway onto clean sidewalk"
+    },
+    {
+      "id": "tamsin_rdpr_12973_shelter_cw",
+      "action": "move",
+      "layer": "rdpr",
+      "prop_kind": 2,
+      "target_xz": [
+        -491.288,
+        -243.116
+      ],
+      "radius_m": 1.5,
+      "new_xz": [
+        -492.073,
+        -245.489
+      ],
+      "notes": "Move RDPR[12973] PostAutoShelter (shelter_cw) off overlap onto clean sidewalk"
+    },
+    {
+      "id": "tamsin_rdpr_13014_shelter_cw",
+      "action": "move",
+      "layer": "rdpr",
+      "prop_kind": 2,
+      "target_xz": [
+        1494.66,
+        80.658
+      ],
+      "radius_m": 1.5,
+      "new_xz": [
+        1493.66,
+        82.39
+      ],
+      "notes": "Move RDPR[13014] PostAutoShelter (shelter_cw) off overlap onto clean sidewalk"
+    },
+    {
+      "id": "tamsin_rdpr_13063_mailbox_rail",
+      "action": "move",
+      "layer": "rdpr",
+      "prop_kind": 1,
+      "target_xz": [
+        -1179.968,
+        763.513
+      ],
+      "radius_m": 1.5,
+      "new_xz": [
+        -1187.468,
+        750.523
+      ],
+      "notes": "Move RDPR[13063] LaPosteMailbox (mailbox_rail) off overlap onto clean sidewalk"
+    },
+    {
+      "id": "tamsin_rdpr_13193_lantern_rail",
+      "action": "move",
+      "layer": "rdpr",
+      "prop_kind": 3,
+      "target_xz": [
+        -1180.768,
+        763.513
+      ],
+      "radius_m": 2.0,
+      "new_xz": [
+        -1179.968,
+        748.513
+      ],
+      "notes": "Move RDPR[13193] StreetLantern (lantern_rail) off overlap onto clean sidewalk"
+    },
+    {
+      "id": "tamsin_rdpr_13560_lantern_rail",
+      "action": "move",
+      "layer": "rdpr",
+      "prop_kind": 3,
+      "target_xz": [
+        17.763,
+        660.52
+      ],
+      "radius_m": 1.5,
+      "new_xz": [
+        17.763,
+        655.52
+      ],
+      "notes": "Move RDPR[13560] StreetLantern (lantern_rail) off overlap onto clean sidewalk"
+    },
+    {
+      "id": "tamsin_rdpr_13765_lantern_in_shelter",
+      "action": "move",
+      "layer": "rdpr",
+      "prop_kind": 3,
+      "target_xz": [
+        -297.546,
+        -385.27
+      ],
+      "radius_m": 1.5,
+      "new_xz": [
+        -300.196,
+        -384.365
+      ],
+      "notes": "Move RDPR[13765] StreetLantern (lantern_in_shelter) off overlap onto clean sidewalk"
+    },
+    {
+      "id": "tamsin_rdpr_13609_lantern_in_shelter",
+      "action": "move",
+      "layer": "rdpr",
+      "prop_kind": 3,
+      "target_xz": [
+        -823.602,
+        1360.803
+      ],
+      "radius_m": 1.5,
+      "new_xz": [
+        -821.103,
+        1359.54
+      ],
+      "notes": "Move RDPR[13609] StreetLantern (lantern_in_shelter) off overlap onto clean sidewalk"
+    },
+    {
+      "id": "tamsin_rdpr_13255_lantern_in_shelter",
+      "action": "move",
+      "layer": "rdpr",
+      "prop_kind": 3,
+      "target_xz": [
+        924.13,
+        323.693
+      ],
+      "radius_m": 1.5,
+      "new_xz": [
+        925.616,
+        321.319
+      ],
+      "notes": "Move RDPR[13255] StreetLantern (lantern_in_shelter) off overlap onto clean sidewalk"
+    },
+    {
+      "id": "tamsin_rdpr_13504_lantern_in_shelter",
+      "action": "move",
+      "layer": "rdpr",
+      "prop_kind": 3,
+      "target_xz": [
+        -229.328,
+        593.895
+      ],
+      "radius_m": 1.5,
+      "new_xz": [
+        -226.569,
+        593.42
+      ],
+      "notes": "Move RDPR[13504] StreetLantern (lantern_in_shelter) off overlap onto clean sidewalk"
+    },
+    {
+      "id": "tamsin_rdpr_13638_lantern_in_tree",
+      "action": "move",
+      "layer": "rdpr",
+      "prop_kind": 3,
+      "target_xz": [
+        -500.624,
+        -271.007
+      ],
+      "radius_m": 1.5,
+      "new_xz": [
+        -500.065,
+        -269.296
+      ],
+      "notes": "Move RDPR[13638] StreetLantern (lantern_in_tree) off overlap onto clean sidewalk"
+    },
+    {
+      "id": "tamsin_rdpr_13019_mailbox_lantern_clip",
+      "action": "move",
+      "layer": "rdpr",
+      "prop_kind": 1,
+      "target_xz": [
+        -7.979,
+        335.049
+      ],
+      "radius_m": 1.5,
+      "new_xz": [
+        -9.227,
+        335.685
+      ],
+      "notes": "Move RDPR[13019] LaPosteMailbox (mailbox_lantern_clip:13074) off overlap onto clean sidewalk"
+    },
+    {
+      "id": "tamsin_rdpr_13020_mailbox_lantern_clip",
+      "action": "move",
+      "layer": "rdpr",
+      "prop_kind": 1,
+      "target_xz": [
+        -1435.933,
+        399.74
+      ],
+      "radius_m": 1.5,
+      "new_xz": [
+        -1437.291,
+        400.078
+      ],
+      "notes": "Move RDPR[13020] LaPosteMailbox (mailbox_lantern_clip:13075) off overlap onto clean sidewalk"
+    },
+    {
+      "id": "tamsin_rdpr_13021_mailbox_lantern_clip",
+      "action": "move",
+      "layer": "rdpr",
+      "prop_kind": 1,
+      "target_xz": [
+        -362.238,
+        427.856
+      ],
+      "radius_m": 1.5,
+      "new_xz": [
+        -363.612,
+        427.586
+      ],
+      "notes": "Move RDPR[13021] LaPosteMailbox (mailbox_lantern_clip:13082) off overlap onto clean sidewalk"
+    },
+    {
+      "id": "tamsin_rdpr_13022_mailbox_lantern_clip",
+      "action": "move",
+      "layer": "rdpr",
+      "prop_kind": 1,
+      "target_xz": [
+        -1265.207,
+        374.616
+      ],
+      "radius_m": 1.5,
+      "new_xz": [
+        -1266.606,
+        374.656
+      ],
+      "notes": "Move RDPR[13022] LaPosteMailbox (mailbox_lantern_clip:13083) off overlap onto clean sidewalk"
+    },
+    {
+      "id": "tamsin_rdpr_13023_mailbox_lantern_clip",
+      "action": "move",
+      "layer": "rdpr",
+      "prop_kind": 1,
+      "target_xz": [
+        -142.171,
+        376.323
+      ],
+      "radius_m": 1.5,
+      "new_xz": [
+        -143.519,
+        376.701
+      ],
+      "notes": "Move RDPR[13023] LaPosteMailbox (mailbox_lantern_clip:13087) off overlap onto clean sidewalk"
+    },
+    {
+      "id": "tamsin_rdpr_13024_mailbox_lantern_clip",
+      "action": "move",
+      "layer": "rdpr",
+      "prop_kind": 1,
+      "target_xz": [
+        -65.005,
+        355.373
+      ],
+      "radius_m": 1.5,
+      "new_xz": [
+        -66.352,
+        355.753
+      ],
+      "notes": "Move RDPR[13024] LaPosteMailbox (mailbox_lantern_clip:13089) off overlap onto clean sidewalk"
+    },
+    {
+      "id": "tamsin_rdpr_13025_mailbox_lantern_clip",
+      "action": "move",
+      "layer": "rdpr",
+      "prop_kind": 1,
+      "target_xz": [
+        -1523.151,
+        424.652
+      ],
+      "radius_m": 1.5,
+      "new_xz": [
+        -1524.487,
+        425.069
+      ],
+      "notes": "Move RDPR[13025] LaPosteMailbox (mailbox_lantern_clip:13091) off overlap onto clean sidewalk"
+    },
+    {
+      "id": "tamsin_rdpr_13027_mailbox_lantern_clip",
+      "action": "move",
+      "layer": "rdpr",
+      "prop_kind": 1,
+      "target_xz": [
+        -1023.102,
+        366.357
+      ],
+      "radius_m": 1.5,
+      "new_xz": [
+        -1024.5,
+        366.428
+      ],
+      "notes": "Move RDPR[13027] LaPosteMailbox (mailbox_lantern_clip:13096) off overlap onto clean sidewalk"
+    },
+    {
+      "id": "tamsin_rdpr_13028_mailbox_lantern_clip",
+      "action": "move",
+      "layer": "rdpr",
+      "prop_kind": 1,
+      "target_xz": [
+        -923.285,
+        361.164
+      ],
+      "radius_m": 1.5,
+      "new_xz": [
+        -924.681,
+        361.267
+      ],
+      "notes": "Move RDPR[13028] LaPosteMailbox (mailbox_lantern_clip:13098) off overlap onto clean sidewalk"
+    },
+    {
+      "id": "tamsin_rdpr_13029_mailbox_lantern_clip",
+      "action": "move",
+      "layer": "rdpr",
+      "prop_kind": 1,
+      "target_xz": [
+        -896.988,
+        359.554
+      ],
+      "radius_m": 1.5,
+      "new_xz": [
+        -898.386,
+        359.618
+      ],
+      "notes": "Move RDPR[13029] LaPosteMailbox (mailbox_lantern_clip:13099) off overlap onto clean sidewalk"
+    },
+    {
+      "id": "tamsin_rdpr_13030_mailbox_lantern_clip",
+      "action": "move",
+      "layer": "rdpr",
+      "prop_kind": 1,
+      "target_xz": [
+        -701.623,
+        351.347
+      ],
+      "radius_m": 1.5,
+      "new_xz": [
+        -703.022,
+        351.29
+      ],
+      "notes": "Move RDPR[13030] LaPosteMailbox (mailbox_lantern_clip:13105) off overlap onto clean sidewalk"
+    },
+    {
+      "id": "tamsin_rdpr_13031_mailbox_lantern_clip",
+      "action": "move",
+      "layer": "rdpr",
+      "prop_kind": 1,
+      "target_xz": [
+        1199.091,
+        -1179.364
+      ],
+      "radius_m": 1.5,
+      "new_xz": [
+        1198.115,
+        -1178.36
+      ],
+      "notes": "Move RDPR[13031] LaPosteMailbox (mailbox_lantern_clip:13107) off overlap onto clean sidewalk"
+    },
+    {
+      "id": "tamsin_rdpr_13032_mailbox_lantern_clip",
+      "action": "move",
+      "layer": "rdpr",
+      "prop_kind": 1,
+      "target_xz": [
+        1347.803,
+        -1305.09
+      ],
+      "radius_m": 1.5,
+      "new_xz": [
+        1346.671,
+        -1304.266
+      ],
+      "notes": "Move RDPR[13032] LaPosteMailbox (mailbox_lantern_clip:13113) off overlap onto clean sidewalk"
+    },
+    {
+      "id": "tamsin_rdpr_13033_mailbox_lantern_clip",
+      "action": "move",
+      "layer": "rdpr",
+      "prop_kind": 1,
+      "target_xz": [
+        1511.223,
+        -1412.374
+      ],
+      "radius_m": 1.5,
+      "new_xz": [
+        1510.027,
+        -1411.646
+      ],
+      "notes": "Move RDPR[13033] LaPosteMailbox (mailbox_lantern_clip:13118) off overlap onto clean sidewalk"
+    },
+    {
+      "id": "tamsin_rdpr_13034_mailbox_lantern_clip",
+      "action": "move",
+      "layer": "rdpr",
+      "prop_kind": 1,
+      "target_xz": [
+        912.981,
+        -843.776
+      ],
+      "radius_m": 1.5,
+      "new_xz": [
+        911.982,
+        -842.795
+      ],
+      "notes": "Move RDPR[13034] LaPosteMailbox (mailbox_lantern_clip:13119) off overlap onto clean sidewalk"
+    },
+    {
+      "id": "tamsin_rdpr_13035_mailbox_lantern_clip",
+      "action": "move",
+      "layer": "rdpr",
+      "prop_kind": 1,
+      "target_xz": [
+        1042.757,
+        -991.314
+      ],
+      "radius_m": 1.5,
+      "new_xz": [
+        1041.892,
+        -990.213
+      ],
+      "notes": "Move RDPR[13035] LaPosteMailbox (mailbox_lantern_clip:13125) off overlap onto clean sidewalk"
+    },
+    {
+      "id": "tamsin_rdpr_13036_mailbox_lantern_clip",
+      "action": "move",
+      "layer": "rdpr",
+      "prop_kind": 1,
+      "target_xz": [
+        864.405,
+        -796.535
+      ],
+      "radius_m": 1.5,
+      "new_xz": [
+        863.473,
+        -795.49
+      ],
+      "notes": "Move RDPR[13036] LaPosteMailbox (mailbox_lantern_clip:13126) off overlap onto clean sidewalk"
+    },
+    {
+      "id": "tamsin_rdpr_13037_mailbox_lantern_clip",
+      "action": "move",
+      "layer": "rdpr",
+      "prop_kind": 1,
+      "target_xz": [
+        822.066,
+        -755.919
+      ],
+      "radius_m": 1.5,
+      "new_xz": [
+        822.662,
+        -757.186
+      ],
+      "notes": "Move RDPR[13037] LaPosteMailbox (mailbox_lantern_clip:13128) off overlap onto clean sidewalk"
+    },
+    {
+      "id": "tamsin_rdpr_13038_mailbox_lantern_clip",
+      "action": "move",
+      "layer": "rdpr",
+      "prop_kind": 1,
+      "target_xz": [
+        559.343,
+        -269.296
+      ],
+      "radius_m": 1.5,
+      "new_xz": [
+        558.72,
+        -268.042
+      ],
+      "notes": "Move RDPR[13038] LaPosteMailbox (mailbox_lantern_clip:13132) off overlap onto clean sidewalk"
+    },
+    {
+      "id": "tamsin_rdpr_13040_mailbox_lantern_clip",
+      "action": "move",
+      "layer": "rdpr",
+      "prop_kind": 1,
+      "target_xz": [
+        139.964,
+        248.333
+      ],
+      "radius_m": 1.5,
+      "new_xz": [
+        138.901,
+        249.244
+      ],
+      "notes": "Move RDPR[13040] LaPosteMailbox (mailbox_lantern_clip:13138) off overlap onto clean sidewalk"
+    },
+    {
+      "id": "tamsin_rdpr_13041_mailbox_lantern_clip",
+      "action": "move",
+      "layer": "rdpr",
+      "prop_kind": 1,
+      "target_xz": [
+        226.016,
+        181.635
+      ],
+      "radius_m": 1.5,
+      "new_xz": [
+        224.928,
+        182.516
+      ],
+      "notes": "Move RDPR[13041] LaPosteMailbox (mailbox_lantern_clip:13139) off overlap onto clean sidewalk"
+    },
+    {
+      "id": "tamsin_rdpr_13042_mailbox_lantern_clip",
+      "action": "move",
+      "layer": "rdpr",
+      "prop_kind": 1,
+      "target_xz": [
+        810.194,
+        726.753
+      ],
+      "radius_m": 1.5,
+      "new_xz": [
+        809.22,
+        725.747
+      ],
+      "notes": "Move RDPR[13042] LaPosteMailbox (mailbox_lantern_clip:13142) off overlap onto clean sidewalk"
+    },
+    {
+      "id": "tamsin_rdpr_13043_mailbox_lantern_clip",
+      "action": "move",
+      "layer": "rdpr",
+      "prop_kind": 1,
+      "target_xz": [
+        934.148,
+        908.887
+      ],
+      "radius_m": 1.5,
+      "new_xz": [
+        933.144,
+        907.912
+      ],
+      "notes": "Move RDPR[13043] LaPosteMailbox (mailbox_lantern_clip:13145) off overlap onto clean sidewalk"
+    },
+    {
+      "id": "tamsin_rdpr_13045_mailbox_lantern_clip",
+      "action": "move",
+      "layer": "rdpr",
+      "prop_kind": 1,
+      "target_xz": [
+        810.973,
+        1133.376
+      ],
+      "radius_m": 1.5,
+      "new_xz": [
+        812.355,
+        1133.152
+      ],
+      "notes": "Move RDPR[13045] LaPosteMailbox (mailbox_lantern_clip:13155) off overlap onto clean sidewalk"
+    },
+    {
+      "id": "tamsin_rdpr_13046_mailbox_lantern_clip",
+      "action": "move",
+      "layer": "rdpr",
+      "prop_kind": 1,
+      "target_xz": [
+        705.475,
+        1169.181
+      ],
+      "radius_m": 1.5,
+      "new_xz": [
+        706.542,
+        1168.274
+      ],
+      "notes": "Move RDPR[13046] LaPosteMailbox (mailbox_lantern_clip:13157) off overlap onto clean sidewalk"
+    },
+    {
+      "id": "tamsin_rdpr_13047_mailbox_lantern_clip",
+      "action": "move",
+      "layer": "rdpr",
+      "prop_kind": 1,
+      "target_xz": [
+        79.709,
+        1449.214
+      ],
+      "radius_m": 1.5,
+      "new_xz": [
+        81.044,
+        1448.794
+      ],
+      "notes": "Move RDPR[13047] LaPosteMailbox (mailbox_lantern_clip:13158) off overlap onto clean sidewalk"
+    },
+    {
+      "id": "tamsin_rdpr_13048_mailbox_lantern_clip",
+      "action": "move",
+      "layer": "rdpr",
+      "prop_kind": 1,
+      "target_xz": [
+        662.932,
+        1207.699
+      ],
+      "radius_m": 1.5,
+      "new_xz": [
+        663.959,
+        1206.747
+      ],
+      "notes": "Move RDPR[13048] LaPosteMailbox (mailbox_lantern_clip:13164) off overlap onto clean sidewalk"
+    },
+    {
+      "id": "tamsin_rdpr_13050_mailbox_lantern_clip",
+      "action": "move",
+      "layer": "rdpr",
+      "prop_kind": 1,
+      "target_xz": [
+        296.358,
+        1315.622
+      ],
+      "radius_m": 1.5,
+      "new_xz": [
+        297.717,
+        1315.284
+      ],
+      "notes": "Move RDPR[13050] LaPosteMailbox (mailbox_lantern_clip:13175) off overlap onto clean sidewalk"
+    },
+    {
+      "id": "tamsin_rdpr_13051_mailbox_lantern_clip",
+      "action": "move",
+      "layer": "rdpr",
+      "prop_kind": 1,
+      "target_xz": [
+        190.789,
+        1354.369
+      ],
+      "radius_m": 1.5,
+      "new_xz": [
+        191.892,
+        1353.507
+      ],
+      "notes": "Move RDPR[13051] LaPosteMailbox (mailbox_lantern_clip:13178) off overlap onto clean sidewalk"
+    },
+    {
+      "id": "tamsin_rdpr_13052_mailbox_lantern_clip",
+      "action": "move",
+      "layer": "rdpr",
+      "prop_kind": 1,
+      "target_xz": [
+        131.652,
+        1414.576
+      ],
+      "radius_m": 1.5,
+      "new_xz": [
+        132.642,
+        1413.586
+      ],
+      "notes": "Move RDPR[13052] LaPosteMailbox (mailbox_lantern_clip:13181) off overlap onto clean sidewalk"
+    },
+    {
+      "id": "tamsin_rdpr_13054_mailbox_lantern_clip",
+      "action": "move",
+      "layer": "rdpr",
+      "prop_kind": 1,
+      "target_xz": [
+        887.12,
+        852.963
+      ],
+      "radius_m": 1.5,
+      "new_xz": [
+        886.376,
+        851.777
+      ],
+      "notes": "Move RDPR[13054] LaPosteMailbox (mailbox_lantern_clip:13182) off overlap onto clean sidewalk"
+    },
+    {
+      "id": "tamsin_rdpr_13055_mailbox_lantern_clip",
+      "action": "move",
+      "layer": "rdpr",
+      "prop_kind": 1,
+      "target_xz": [
+        907.828,
+        881.885
+      ],
+      "radius_m": 1.5,
+      "new_xz": [
+        906.939,
+        880.803
+      ],
+      "notes": "Move RDPR[13055] LaPosteMailbox (mailbox_lantern_clip:13183) off overlap onto clean sidewalk"
+    },
+    {
+      "id": "tamsin_rdpr_13056_mailbox_lantern_clip",
+      "action": "move",
+      "layer": "rdpr",
+      "prop_kind": 1,
+      "target_xz": [
+        863.958,
+        813.831
+      ],
+      "radius_m": 1.5,
+      "new_xz": [
+        863.255,
+        812.621
+      ],
+      "notes": "Move RDPR[13056] LaPosteMailbox (mailbox_lantern_clip:13184) off overlap onto clean sidewalk"
+    },
+    {
+      "id": "tamsin_rdpr_13057_mailbox_lantern_clip",
+      "action": "move",
+      "layer": "rdpr",
+      "prop_kind": 1,
+      "target_xz": [
+        -1262.864,
+        465.42
+      ],
+      "radius_m": 1.5,
+      "new_xz": [
+        -1262.747,
+        466.816
+      ],
+      "notes": "Move RDPR[13057] LaPosteMailbox (mailbox_lantern_clip:13185) off overlap onto clean sidewalk"
+    },
+    {
+      "id": "tamsin_rdpr_13059_mailbox_lantern_clip",
+      "action": "move",
+      "layer": "rdpr",
+      "prop_kind": 1,
+      "target_xz": [
+        -1269.196,
+        393.62
+      ],
+      "radius_m": 1.5,
+      "new_xz": [
+        -1269.041,
+        395.011
+      ],
+      "notes": "Move RDPR[13059] LaPosteMailbox (mailbox_lantern_clip:13186) off overlap onto clean sidewalk"
+    },
+    {
+      "id": "tamsin_rdpr_13060_mailbox_lantern_clip",
+      "action": "move",
+      "layer": "rdpr",
+      "prop_kind": 1,
+      "target_xz": [
+        -1265.999,
+        505.11
+      ],
+      "radius_m": 1.5,
+      "new_xz": [
+        -1266.356,
+        503.756
+      ],
+      "notes": "Move RDPR[13060] LaPosteMailbox (mailbox_lantern_clip:13187) off overlap onto clean sidewalk"
+    },
+    {
+      "id": "tamsin_rdpr_13061_mailbox_lantern_clip",
+      "action": "move",
+      "layer": "rdpr",
+      "prop_kind": 1,
+      "target_xz": [
+        -1231.827,
+        591.264
+      ],
+      "radius_m": 1.5,
+      "new_xz": [
+        -1231.436,
+        592.608
+      ],
+      "notes": "Move RDPR[13061] LaPosteMailbox (mailbox_lantern_clip:13189) off overlap onto clean sidewalk"
+    },
+    {
+      "id": "tamsin_rdpr_13062_mailbox_lantern_clip",
+      "action": "move",
+      "layer": "rdpr",
+      "prop_kind": 1,
+      "target_xz": [
+        -1199.815,
+        699.084
+      ],
+      "radius_m": 1.5,
+      "new_xz": [
+        -1199.418,
+        700.426
+      ],
+      "notes": "Move RDPR[13062] LaPosteMailbox (mailbox_lantern_clip:13190) off overlap onto clean sidewalk"
+    },
+    {
+      "id": "tamsin_rdpr_13064_mailbox_lantern_clip",
+      "action": "move",
+      "layer": "rdpr",
+      "prop_kind": 1,
+      "target_xz": [
+        -1035.223,
+        1248.098
+      ],
+      "radius_m": 1.5,
+      "new_xz": [
+        -1034.74,
+        1249.412
+      ],
+      "notes": "Move RDPR[13064] LaPosteMailbox (mailbox_lantern_clip:13194) off overlap onto clean sidewalk"
+    },
+    {
+      "id": "tamsin_rdpr_13065_mailbox_lantern_clip",
+      "action": "move",
+      "layer": "rdpr",
+      "prop_kind": 1,
+      "target_xz": [
+        -1018.922,
+        1272.614
+      ],
+      "radius_m": 1.5,
+      "new_xz": [
+        -1018.08,
+        1273.732
+      ],
+      "notes": "Move RDPR[13065] LaPosteMailbox (mailbox_lantern_clip:13196) off overlap onto clean sidewalk"
+    },
+    {
+      "id": "tamsin_rdpr_13066_mailbox_lantern_clip",
+      "action": "move",
+      "layer": "rdpr",
+      "prop_kind": 1,
+      "target_xz": [
+        -1143.036,
+        883.645
+      ],
+      "radius_m": 1.5,
+      "new_xz": [
+        -1142.645,
+        884.989
+      ],
+      "notes": "Move RDPR[13066] LaPosteMailbox (mailbox_lantern_clip:13197) off overlap onto clean sidewalk"
+    },
+    {
+      "id": "tamsin_rdpr_13068_mailbox_lantern_clip",
+      "action": "move",
+      "layer": "rdpr",
+      "prop_kind": 1,
+      "target_xz": [
+        763.443,
+        -822.018
+      ],
+      "radius_m": 1.5,
+      "new_xz": [
+        764.636,
+        -822.749
+      ],
+      "notes": "Move RDPR[13068] LaPosteMailbox (mailbox_lantern_clip:13200) off overlap onto clean sidewalk"
+    },
+    {
+      "id": "tamsin_rdpr_13069_mailbox_lantern_clip",
+      "action": "move",
+      "layer": "rdpr",
+      "prop_kind": 1,
+      "target_xz": [
+        994.412,
+        -593.819
+      ],
+      "radius_m": 1.5,
+      "new_xz": [
+        993.208,
+        -594.535
+      ],
+      "notes": "Move RDPR[13069] LaPosteMailbox (mailbox_lantern_clip:13204) off overlap onto clean sidewalk"
+    },
+    {
+      "id": "tamsin_rdpr_13070_mailbox_lantern_clip",
+      "action": "move",
+      "layer": "rdpr",
+      "prop_kind": 1,
+      "target_xz": [
+        1088.795,
+        -538.181
+      ],
+      "radius_m": 1.5,
+      "new_xz": [
+        1087.595,
+        -538.902
+      ],
+      "notes": "Move RDPR[13070] LaPosteMailbox (mailbox_lantern_clip:13206) off overlap onto clean sidewalk"
+    },
+    {
+      "id": "tamsin_rdpr_13071_mailbox_lantern_clip",
+      "action": "move",
+      "layer": "rdpr",
+      "prop_kind": 1,
+      "target_xz": [
+        1256.928,
+        -437.734
+      ],
+      "radius_m": 1.5,
+      "new_xz": [
+        1255.752,
+        -438.494
+      ],
+      "notes": "Move RDPR[13071] LaPosteMailbox (mailbox_lantern_clip:13212) off overlap onto clean sidewalk"
+    },
+    {
+      "id": "tamsin_rdpr_13072_mailbox_lantern_clip",
+      "action": "move",
+      "layer": "rdpr",
+      "prop_kind": 1,
+      "target_xz": [
+        1287.2,
+        -418.221
+      ],
+      "radius_m": 1.5,
+      "new_xz": [
+        1286.026,
+        -418.983
+      ],
+      "notes": "Move RDPR[13072] LaPosteMailbox (mailbox_lantern_clip:13213) off overlap onto clean sidewalk"
+    }
+  ]
+}

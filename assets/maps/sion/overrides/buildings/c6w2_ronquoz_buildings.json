@@ -1,0 +1,27 @@
+{
+  "schema": 1,
+  "notes": "Cycle 6 Wave 2 (elara-avfrance): cure Ronquoz/Airfield building anomalies bid=451 (WALL_ABOVE_ROOF +2.59m), bid=307 (EXTREME_ROOF_SPAN 39.12m), and bid=411 (EXTREME_ROOF_SPAN 33.36m).",
+  "overrides": [
+    {
+      "bid": 451,
+      "action": "patch_roof",
+      "clamp_walls_to_roof": true,
+      "ticket_id": "ANOM-c1d305ee1d",
+      "notes": "Ronquoz Hochhaus: remove roofless above-roof wall stubs zi=48..52 (33.98..36.63m) above flat roof zi=47 (34.04m)"
+    },
+    {
+      "bid": 307,
+      "action": "patch_roof",
+      "max_roof_span_y": 12.0,
+      "ticket_id": "ANOM-350372d5b9",
+      "notes": "Ronquoz industrial complex: smoothly compress 39.12m multi-tier roof span (2.39..41.51m) to 12.0m watertight stepped profile"
+    },
+    {
+      "bid": 411,
+      "action": "patch_roof",
+      "max_roof_span_y": 10.0,
+      "ticket_id": "ANOM-616afaa179",
+      "notes": "Ronquoz warehouse adjacent to bid=451: smoothly compress 33.36m spillover roof span (3.41..36.77m) to 10.0m watertight stepped profile"
+    }
+  ]
+}

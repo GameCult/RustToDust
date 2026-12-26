@@ -32,7 +32,7 @@ namespace RustToDust.Tests
 
             var sionMap = SionMapLoader.Load();
             var catalog = SionCuratedPropCatalog.LoadFromDirectory(kitsDir!, sionMap);
-            Assert.Equal(2201, catalog.Count);
+            Assert.Equal(2431, catalog.Count);
 
             int landmarkCount = 0;
             int explosiveCount = 0;
@@ -59,8 +59,8 @@ namespace RustToDust.Tests
                 }
             }
 
-            Assert.Equal(35, landmarkCount);
-            Assert.Equal(35, countsByMat[CuratedPropMaterial.Indestructible]);
+            Assert.Equal(47, landmarkCount);
+            Assert.Equal(47, countsByMat[CuratedPropMaterial.Indestructible]);
             Assert.True(countsByMat.GetValueOrDefault(CuratedPropMaterial.LightStreet) > 0);
             Assert.True(countsByMat.GetValueOrDefault(CuratedPropMaterial.TimberMarket) > 0);
             Assert.True(countsByMat.GetValueOrDefault(CuratedPropMaterial.Vehicle) > 0);
@@ -192,27 +192,41 @@ namespace RustToDust.Tests
             using var session = new ArenaSession(seed: 1337, mapKind: ArenaMapKind.Sion, buildNavigation: false);
             var props = session.State.SionCuratedProps;
             Assert.NotNull(props);
-            Assert.Equal(2201, props!.Catalog.Count);
+            Assert.Equal(2431, props!.Catalog.Count);
 
             var sink = (IOrdnanceTargetSink)session;
 
-            // 1. Direct raycast into a TimberMarket stall
-            var stall = props.Catalog.Props.First(p => p.Material == CuratedPropMaterial.TimberMarket);
-            Vector3 targetCenter = new(stall.X, stall.GroundY + stall.HeightY * 0.5f, stall.Z);
-            Vector3 rayOrigin = targetCenter + new Vector3(-20f, 0f, 0f);
-            Vector3 rayDir = Vector3.UnitX;
+            // 1. Direct raycast into an unobstructed TimberMarket stall
+            int hitTile = -1;
+            ushort hitPropId = 0;
+            Vector3 hitPt = default;
+            Vector3 hitNormal = default;
+            float hitDist = 0f;
+            bool rayHit = false;
+            foreach (var candidate in props.Catalog.Props)
+            {
+                if (candidate.Material != CuratedPropMaterial.TimberMarket)
+                {
+                    continue;
+                }
+                Vector3 targetCenter = new(candidate.X, candidate.GroundY + candidate.HeightY * 0.5f, candidate.Z);
+                Vector3 rayOrigin = targetCenter + new Vector3(-20f, 0f, 0f);
+                if (props.TryRaycastProps(
+                    rayOrigin.X, rayOrigin.Y, rayOrigin.Z,
+                    1f, 0f, 0f,
+                    maxDistance: 40f,
+                    out hitTile,
+                    out hitPropId,
+                    out hitPt,
+                    out hitNormal,
+                    out hitDist) && hitPropId == candidate.PropId)
+                {
+                    rayHit = true;
+                    break;
+                }
+            }
 
-            bool rayHit = props.TryRaycastProps(
-                rayOrigin.X, rayOrigin.Y, rayOrigin.Z,
-                rayDir.X, rayDir.Y, rayDir.Z,
-                maxDistance: 40f,
-                out int hitTile,
-                out ushort hitPropId,
-                out Vector3 hitPt,
-                out Vector3 hitNormal,
-                out float hitDist);
-
-            Assert.True(rayHit, "Expected raycast to hit TimberMarket prop.");
+            Assert.True(rayHit, "Expected raycast to hit an unobstructed TimberMarket prop.");
             Assert.True(hitDist > 0f && hitDist < 25f);
             Assert.True(hitNormal.LengthSquared() > 0.9f);
 

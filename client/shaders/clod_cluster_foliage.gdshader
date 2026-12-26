@@ -35,6 +35,20 @@ float vnoise2(vec2 p) {
 	return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
 }
 
+// Horizontally periodic cylindrical value noise (constant arc-length derivative, zero UV seam or pole stretching)
+float vnoise2_cyl(vec2 p, float period_x) {
+	vec2 i = floor(p);
+	vec2 f = fract(p);
+	f = f * f * (3.0 - 2.0 * f);
+	float ix0 = mod(i.x, period_x);
+	float ix1 = mod(i.x + 1.0, period_x);
+	float a = hash21(vec2(ix0, i.y));
+	float b = hash21(vec2(ix1, i.y));
+	float c = hash21(vec2(ix0, i.y + 1.0));
+	float d = hash21(vec2(ix1, i.y + 1.0));
+	return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+
 // Single pointed ovate leaflet SDF in local leaf frame (x = across, y = along tip)
 float sd_ovate_leaf(vec2 q, float half_w, float half_l, float serrate) {
 	float y_n = clamp(q.y / max(half_l, 1e-4), -1.0, 1.0);
@@ -424,20 +438,25 @@ void fragment() {
 		// Population 3: Bare Silvery-Grey Winter Deciduous (Betula / Fraxinus / dormant Valais crowns)
 		if (!is_leaf) {
 			float height_t = clamp(v_attr.y * 2.1, 0.0, 1.0);
-			float bu = UV.x * 6.2831853;
-			float bv = UV.y * 2.6;
-			float lenticel = smoothstep(0.65, 0.95, sin(bv * 14.0 + cos(bu * 2.0) * 1.4)) * (1.0 - height_t * 0.5);
-			vec3 bark_base = vec3(0.115, 0.110, 0.104);
-			vec3 twig_silver = vec3(0.245, 0.238, 0.228);
+			float u_wrap = fract(UV.x);
+			float bv = UV.y * 2.4;
+			// Seamless broken horizontal birch/ash lenticels + fine lower-trunk bark grain (zero accordion sine stripes!)
+			float lent_n = vnoise2_cyl(vec2(u_wrap * 12.0 + branch_jit * 5.0, bv * 11.0), 12.0);
+			float lent_band = vnoise2_cyl(vec2(u_wrap * 6.0 - 1.7, bv * 5.5), 6.0);
+			float lenticel = smoothstep(0.68, 0.88, lent_n * 0.65 + lent_band * 0.35) * (1.0 - height_t * 0.55);
+			float base_fissure = (1.0 - smoothstep(0.24, 0.52, vnoise2_cyl(vec2(u_wrap * 20.0, bv * 2.2), 20.0))) * (1.0 - smoothstep(0.08, 0.34, height_t));
+			vec3 bark_base = vec3(0.118, 0.112, 0.106);
+			vec3 twig_silver = vec3(0.248, 0.240, 0.230);
 			albedo = mix(bark_base, twig_silver, height_t);
-			albedo = mix(albedo, albedo * 0.58, lenticel * close_bark * 0.55);
-			albedo *= mix(0.88, 1.14, inst_tint * 0.55 + branch_jit * 0.45);
+			albedo = mix(albedo, albedo * 0.64, lenticel * close_bark * 0.55);
+			albedo = mix(albedo, albedo * 0.54, base_fissure * close_bark * 0.65);
+			albedo *= mix(0.90, 1.12, inst_tint * 0.55 + branch_jit * 0.45);
 			float top_silver = smoothstep(0.05, 0.75, v_world_ny) * height_t;
 			albedo = mix(albedo, albedo * vec3(1.14, 1.15, 1.16), top_silver * 0.45);
-			micro_height = 0.5 - 0.35 * lenticel;
-			bump_strength = 0.28 * close_bark;
-			rough_out = 0.86;
-			spec_out = 0.16;
+			micro_height = clamp(0.55 - 0.28 * lenticel - 0.35 * base_fissure, 0.0, 1.0);
+			bump_strength = 0.22 * close_bark;
+			rough_out = mix(0.84, 0.94, base_fissure);
+			spec_out = 0.14;
 		} else {
 			vec3 wisp_lo = vec3(0.175, 0.165, 0.150);
 			vec3 wisp_hi = vec3(0.255, 0.236, 0.210);
@@ -450,24 +469,22 @@ void fragment() {
 		ao_floor = 0.68;
 		ao_light_affect = 0.12;
 	} else if (!is_leaf) {
-		// Seamless anisotropic furrowed alpine bark (eliminates untextured plastic cylinder trunks!)
-		float bu = UV.x * 6.2831853;
-		float bv = UV.y * 2.4;
-		vec2 cyl = vec2(cos(bu), sin(bu));
-		float warp = 0.38 * sin(bv * 1.8 + cyl.x * 2.1) + 0.20 * cos(bv * 4.1 - cyl.y * 2.7);
-		float ridge_freq = is_cypress ? 16.0 : (is_plane ? 6.0 : 11.0);
-		float r1 = sin(bu * ridge_freq + warp * 4.4 + bv * 0.55);
-		float r2 = sin(bu * (ridge_freq * 2.0 + 1.0) - warp * 3.1 - bv * 1.05);
-		float cross_crack = smoothstep(0.64, 0.95, abs(sin(bv * 3.6 + r1 * 0.85 + branch_jit * 6.283)));
-		float bark_h = clamp(0.50 + 0.32 * r1 + 0.15 * r2 - 0.24 * cross_crack, 0.0, 1.0);
-		float fissure = 1.0 - smoothstep(0.14, 0.52, bark_h);
+		// Seamless anisotropic fine-plated alpine bark (zero UV seam pinch, zero vertical accordion pleats!)
+		float u_wrap = fract(UV.x);
+		float bv = UV.y * 2.2;
+		float p_u = is_plane ? 10.0 : (is_cypress ? 24.0 : 18.0);
+		float g_coarse = vnoise2_cyl(vec2(u_wrap * p_u + branch_jit * 7.0, bv * 1.4), p_u);
+		float g_mid    = vnoise2_cyl(vec2(u_wrap * (p_u * 2.0) + (g_coarse - 0.5) * 1.4, bv * 3.1), p_u * 2.0);
+		float g_fine   = vnoise2_cyl(vec2(u_wrap * (p_u * 3.0) + (g_mid - 0.5) * 0.8, bv * 7.2), p_u * 3.0);
+		float bark_h = clamp(g_coarse * 0.36 + g_mid * 0.42 + g_fine * 0.22, 0.0, 1.0);
+		float fissure = 1.0 - smoothstep(0.24, 0.52, bark_h);
 
-		vec3 bark_dark = vec3(0.052, 0.043, 0.036);
-		vec3 bark_light = vec3(0.128, 0.110, 0.092);
+		vec3 bark_dark = vec3(0.058, 0.049, 0.042);
+		vec3 bark_light = vec3(0.128, 0.112, 0.094);
 
 		if (is_plane) {
 			// Iconic London Plane mottled peeling camouflage bark (cream-buff, olive-grey, warm taupe)
-			float patch_n = vnoise2(vec2(cyl.x * 2.8 + cyl.y * 1.9 + branch_jit * 5.0, bv * 1.6));
+			float patch_n = vnoise2_cyl(vec2(u_wrap * 6.0 + branch_jit * 5.0, bv * 1.8), 6.0);
 			vec3 plane_cream = vec3(0.245, 0.228, 0.188);
 			vec3 plane_olive = vec3(0.128, 0.132, 0.102);
 			vec3 plane_taupe = vec3(0.095, 0.086, 0.072);
@@ -475,7 +492,7 @@ void fragment() {
 			albedo = mix(albedo, plane_cream, smoothstep(0.60, 0.84, patch_n));
 			bark_h = mix(bark_h, patch_n, 0.55);
 		} else {
-			albedo = mix(bark_dark, bark_light, clamp(v_attr.y * 1.5 + bark_h * 0.45, 0.0, 1.0));
+			albedo = mix(bark_dark, bark_light, clamp(v_attr.y * 1.35 + bark_h * 0.40, 0.0, 1.0));
 			if (arch == 1u && v_attr.y > 0.18) {
 				// Scots pine upper-trunk warm terracotta-sienna flaking bark plates
 				float plate_t = smoothstep(0.18, 0.36, v_attr.y) * smoothstep(0.35, 0.72, bark_h);
@@ -492,22 +509,22 @@ void fragment() {
 			}
 		}
 
-		// Deepen fissures & add subtle sunlit pale-grey alpine lichen/moss on upper/north crevices
-		albedo *= mix(1.0, 0.48, fissure * close_bark);
+		// Gentle crevice darkening & subtle sunlit pale-grey alpine lichen on upper/north crevices
+		albedo *= mix(1.0, 0.72, fissure * close_bark);
 		if (is_palais_plum_zone) {
 			// Soften stark black Palais plum trunks into natural weathered Valais plum-bark grey-brown
 			albedo = mix(albedo, vec3(0.076, 0.064, 0.056), 0.48);
 		}
-		float lichen = smoothstep(0.62, 0.86, vnoise2(vec2(bu * 3.0, bv * 2.5))) * smoothstep(-0.1, 0.6, v_world_ny);
+		float lichen = smoothstep(0.62, 0.86, vnoise2_cyl(vec2(u_wrap * 12.0, bv * 2.5), 12.0)) * smoothstep(-0.1, 0.6, v_world_ny);
 		albedo = mix(albedo, vec3(0.145, 0.152, 0.118), lichen * close_bark * 0.28);
-		albedo *= mix(0.86, 1.14, branch_jit);
+		albedo *= mix(0.88, 1.12, branch_jit);
 
 		micro_height = bark_h;
-		bump_strength = (is_plane ? 0.30 : 0.65) * close_bark;
-		rough_out = mix(0.82, 0.98, fissure);
-		spec_out = mix(0.14, 0.04, fissure);
-		ao_floor = 0.48;
-		ao_light_affect = 0.22;
+		bump_strength = (is_plane ? 0.22 : 0.34) * close_bark;
+		rough_out = mix(0.84, 0.96, fissure);
+		spec_out = mix(0.12, 0.05, fissure);
+		ao_floor = 0.50;
+		ao_light_affect = 0.20;
 	} else if (is_conifer) {
 		// Population 1: Sunlit Alpine & Mediterranean Conifers (Scots Pine / Valais Spruce / Atlas Cedar / Italian Cypress)
 		vec3 col_lo = is_cypress

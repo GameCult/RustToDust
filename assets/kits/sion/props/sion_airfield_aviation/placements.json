@@ -3,7 +3,7 @@
   "zone": "sion_airfield_aviation",
   "notes": "Wave 13-A: A\u00e9roport de Sion (LSGS) / Air-Glaciers Alpine Aviation Apron & Southwest Corridor. Verified with exact SionMapLoader.SampleBaseDemBilinear (zigzag un-mapped heightmap_05m.u16z), dense 0.5 m interior DEM grid, zero RSTR hits, wide aircraft building clearances, and zero prior-manifest overlap.",
   "total_bytes": 717772,
-  "count": 65,
+  "count": 58,
   "y_offset_range": [
     0.0,
     0.104
@@ -33,22 +33,6 @@
     "route_aeroport_north": 11
   },
   "placements": [
-    {
-      "kit": "props/sion_airfield_aviation",
-      "asset": "swiss_alpine_turboprop",
-      "x": -818.866,
-      "z": 587.382,
-      "yOffset": 0.053,
-      "yawDeg": 286.3,
-      "scale": 1.0,
-      "alignToSlope": false,
-      "cullDistM": 1800.0,
-      "shadow": true,
-      "grounding": "terrain",
-      "demY": 0.289,
-      "maxDemDyM": 0.146,
-      "zone": "ronquoz_aviation_belt"
-    },
     {
       "kit": "props/sion_airfield_aviation",
       "asset": "swiss_alpine_turboprop",
@@ -208,22 +192,6 @@
       "demY": 0.397,
       "maxDemDyM": 0.197,
       "zone": "air_glaciers_south_ramp"
-    },
-    {
-      "kit": "props/sion_airfield_aviation",
-      "asset": "air_glaciers_rescue_heli",
-      "x": -892.614,
-      "z": 490.239,
-      "yOffset": 0.027,
-      "yawDeg": 25.2,
-      "scale": 1.0,
-      "alignToSlope": false,
-      "cullDistM": 1600.0,
-      "shadow": true,
-      "grounding": "terrain",
-      "demY": 0.578,
-      "maxDemDyM": 0.116,
-      "zone": "ronquoz_aviation_belt"
     },
     {
       "kit": "props/sion_airfield_aviation",
@@ -404,24 +372,6 @@
       "zone": "air_glaciers_south_ramp",
       "deckMarginM": 0.094,
       "skirtMarginM": 0.442
-    },
-    {
-      "kit": "props/sion_airfield_aviation",
-      "asset": "alpine_glider_trailer_stand",
-      "x": -1002.384,
-      "z": 604.095,
-      "yOffset": 0.0,
-      "yawDeg": 184.16,
-      "scale": 1.0,
-      "alignToSlope": false,
-      "cullDistM": 1200.0,
-      "shadow": true,
-      "grounding": "terrain",
-      "demY": 0.335,
-      "maxDemDyM": 0.073,
-      "zone": "route_aeroport_north",
-      "deckMarginM": 0.076,
-      "skirtMarginM": 0.521
     },
     {
       "kit": "props/sion_airfield_aviation",
@@ -768,24 +718,6 @@
     {
       "kit": "props/sion_airfield_aviation",
       "asset": "lsgs_atc_radar_windsock",
-      "x": -867.019,
-      "z": 626.878,
-      "yOffset": 0.0,
-      "yawDeg": 37.16,
-      "scale": 1.0,
-      "alignToSlope": false,
-      "cullDistM": 1500.0,
-      "shadow": true,
-      "grounding": "terrain",
-      "demY": 0.106,
-      "maxDemDyM": 0.065,
-      "zone": "ronquoz_aviation_belt",
-      "deckMarginM": 0.119,
-      "skirtMarginM": 0.976
-    },
-    {
-      "kit": "props/sion_airfield_aviation",
-      "asset": "lsgs_atc_radar_windsock",
       "x": -657.048,
       "z": 1202.889,
       "yOffset": 0.0,
@@ -800,24 +732,6 @@
       "zone": "air_glaciers_south_ramp",
       "deckMarginM": 0.091,
       "skirtMarginM": 0.923
-    },
-    {
-      "kit": "props/sion_airfield_aviation",
-      "asset": "lsgs_atc_radar_windsock",
-      "x": -933.692,
-      "z": 598.462,
-      "yOffset": 0.0,
-      "yawDeg": 20.54,
-      "scale": 1.0,
-      "alignToSlope": false,
-      "cullDistM": 1500.0,
-      "shadow": true,
-      "grounding": "terrain",
-      "demY": 0.222,
-      "maxDemDyM": 0.029,
-      "zone": "ronquoz_aviation_belt",
-      "deckMarginM": 0.135,
-      "skirtMarginM": 0.996
     },
     {
       "kit": "props/sion_airfield_aviation",
@@ -854,24 +768,6 @@
       "zone": "route_aeroport_north",
       "deckMarginM": 0.074,
       "skirtMarginM": 0.908
-    },
-    {
-      "kit": "props/sion_airfield_aviation",
-      "asset": "lsgs_atc_radar_windsock",
-      "x": -694.85,
-      "z": 802.005,
-      "yOffset": 0.0,
-      "yawDeg": 106.33,
-      "scale": 1.0,
-      "alignToSlope": false,
-      "cullDistM": 1500.0,
-      "shadow": true,
-      "grounding": "terrain",
-      "demY": 1.632,
-      "maxDemDyM": 0.153,
-      "zone": "chateauneuf_hangar_east",
-      "deckMarginM": 0.081,
-      "skirtMarginM": 0.926
     },
     {
       "kit": "props/sion_airfield_aviation",
@@ -1074,24 +970,6 @@
     {
       "kit": "props/sion_airfield_aviation",
       "asset": "lsgs_apron_floodlight_sign",
-      "x": -924.385,
-      "z": 492.988,
-      "yOffset": 0.0,
-      "yawDeg": 106.42,
-      "scale": 1.0,
-      "alignToSlope": false,
-      "cullDistM": 1600.0,
-      "shadow": true,
-      "grounding": "terrain",
-      "demY": 0.11,
-      "maxDemDyM": 0.053,
-      "zone": "ronquoz_aviation_belt",
-      "deckMarginM": 0.096,
-      "skirtMarginM": 0.892
-    },
-    {
-      "kit": "props/sion_airfield_aviation",
-      "asset": "lsgs_apron_floodlight_sign",
       "x": -1004.925,
       "z": 632.496,
       "yOffset": 0.0,
@@ -1143,5 +1021,6 @@
       "deckMarginM": 0.107,
       "skirtMarginM": 0.869
     }
-  ]
+  ],
+  "overrides_sha256": "0728ea089dfdaad0"
 }

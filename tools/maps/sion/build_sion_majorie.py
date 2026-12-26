@@ -1669,7 +1669,36 @@ class MajorieBuilder:
         # Small round corner bastion turret at (-101.0, -274.2), top Y=62.2m (local +2.2)
         bx, _, bz = w2l(-101.0, 60.0, -274.2)
         self.add_cylinder_bastion(bx, bz, y0=-18.0, y1=2.15, r_bot=3.1, r_top=2.7, segs=16, mat_key="rubble_rampart", uv_scale=4.4)
-        self.add_recessed_window(bx, bz, (0.0, 1.0), (1.0, 0.0), 0.0, 2.54, -3.2, 0.58, 1.38, out_axis="+v", reveal=0.22)
+        # Flush-seated lower bastion foot postern doorway tucked cleanly inside cylinder curve & grounded into rock corner
+        u_bf, v_bf = (0.0, 1.0), (1.0, 0.0)
+        hw_bf, jamb_bf = 0.28, 0.09
+        y0_bf, y1_bf = -3.20, -1.86
+        # Deeply buried stone threshold plinth seating doorway flush into bedrock crag collar (zero floating corner!)
+        self.add_oriented_box(
+            bx, bz, -4.60, y0_bf + 0.04, u_bf, v_bf,
+            -hw_bf - jamb_bf, hw_bf + jamb_bf, 2.25, 2.75,
+            "rubble_dark", uv_scale=2.4, vcol_bot=(0.48, 0.47, 0.45, 1.0), vcol_top=(0.72, 0.71, 0.69, 1.0),
+        )
+        # Recessed dark oak postern door panel + shadowed reveal
+        self.add_oriented_box(
+            bx, bz, y0_bf + 0.03, y1_bf - 0.02, u_bf, v_bf,
+            -hw_bf, hw_bf, 2.52, 2.64,
+            "oak", uv_scale=1.6, vcol_bot=(0.46, 0.45, 0.44, 1.0), vcol_top=(0.56, 0.55, 0.53, 1.0),
+        )
+        # Flush stone jambs & lintel tucked inside cylinder outer curve (r_edge <= 2.75m < r_cyl=2.78..2.81m)
+        for sgn_bf in (-1.0, 1.0):
+            ja_bf = sgn_bf * hw_bf if sgn_bf > 0 else sgn_bf * (hw_bf + jamb_bf)
+            jb_bf = sgn_bf * (hw_bf + jamb_bf) if sgn_bf > 0 else sgn_bf * hw_bf
+            self.add_oriented_box(
+                bx, bz, y0_bf + 0.02, y1_bf, u_bf, v_bf,
+                ja_bf, jb_bf, 2.42, 2.74,
+                "trim", uv_scale=2.4, vcol_bot=(0.60, 0.59, 0.57, 1.0), vcol_top=(0.76, 0.75, 0.73, 1.0),
+            )
+        self.add_oriented_box(
+            bx, bz, y1_bf - 0.02, y1_bf + 0.14, u_bf, v_bf,
+            -hw_bf - jamb_bf, hw_bf + jamb_bf, 2.42, 2.74,
+            "trim", uv_scale=2.4, vcol_bot=(0.56, 0.55, 0.53, 1.0), vcol_top=(0.74, 0.73, 0.71, 1.0),
+        )
 
         # Plain weathered rubble wall continuing NE from Bastion along east garden edge
         self.add_terrace_wall((-99.6, -276.2), (-95.8, -285.5), y_bot_w=42.0, y_top_w=62.2, thickness=0.85, crenellated=False, batter=0.45, loopholes=4)

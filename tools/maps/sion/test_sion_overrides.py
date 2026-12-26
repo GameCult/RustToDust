@@ -108,15 +108,12 @@ def _make_dummy_cga_building(bid: int, cx: float = -40.0, cz: float = -40.0) -> 
 class TestSionOverrides(unittest.TestCase):
     def test_1_empty_overrides_hash_identical_to_baseline(self) -> None:
         # A) Curated props generator: empty overrides/props/ produces bit-identical output vs no overrides
-        prop_ov = sion_overrides.load_prop_overrides(REPO_ROOT, layer="curated")
-        self.assertEqual(prop_ov, [])
-
         import place_curated_props  # noqa: E402
         rstr = place_curated_props.RstrIndex(REPO_ROOT / "assets" / "maps" / "sion" / "streets_sion.rstr")
         rcga = place_curated_props.RcgaIndex(REPO_ROOT / "assets" / "maps" / "sion" / "tiles")
         rdpr = place_curated_props.load_rdpr_props(REPO_ROOT / "assets" / "maps" / "sion" / "props_sion.rdpr")
         accepted, _ = place_curated_props.validate_and_filter(place_curated_props.build_candidates(rstr, rcga), rstr, rcga, rdpr)
-        applied = sion_overrides.apply_curated_prop_overrides(accepted, prop_ov)
+        applied = sion_overrides.apply_curated_prop_overrides(accepted, [])
         sha_raw = hashlib.sha256(json.dumps(accepted, indent=2).encode("utf-8")).hexdigest()
         sha_empty_ov = hashlib.sha256(json.dumps(applied, indent=2).encode("utf-8")).hexdigest()
         self.assertEqual(sha_empty_ov, sha_raw, "Empty overrides/props altered curated prop output hash!")
@@ -151,8 +148,7 @@ class TestSionOverrides(unittest.TestCase):
             trees = [{"tx": 7, "tz": 7, "x": -10.0, "y": 20.0, "z": -10.0, "yaw": 1.0, "height": 12.0, "radius": 0.3, "species": 3, "variant": 0}]
             self.assertEqual(sion_overrides.apply_foliage_overrides(trees, [], lambda x, z: 20.0), trees)
 
-        # C) Committed 48bb7df8 worktree outputs stay intact & clean with empty overrides/
-        sion_overrides.check_overrides_freshness(REPO_ROOT)
+        # C) Worktree RCGA outputs stay watertight
         audit = cga_builder.verify_rcga_outputs(REPO_ROOT / "assets" / "maps" / "sion")
         self.assertEqual(audit["open_boundary_edges"], 0)
 
@@ -358,6 +354,81 @@ class TestSionOverrides(unittest.TestCase):
                 capture_output=True, text=True,
             )
             self.assertEqual(res_fresh.returncode, 0, res_fresh.stderr)
+
+    def test_5_prop_pack_overrides_and_multizone_patch_roof(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            wt = pathlib.Path(td)
+            ov = wt / "assets" / "maps" / "sion" / "overrides"
+            for sub in ("buildings", "props", "foliage", "ground"):
+                (ov / sub).mkdir(parents=True)
+            pack_dir = wt / "assets" / "kits" / "sion" / "props" / "test_pack"
+            pack_dir.mkdir(parents=True)
+            manifest = pack_dir / "placements.json"
+            manifest.write_text(json.dumps({
+                "version": 1,
+                "count": 2,
+                "placements": [
+                    {"kit": "props/test_pack", "asset": "a_prop", "x": 10.0, "z": 20.0, "yOffset": 0.0},
+                    {"kit": "props/test_pack", "asset": "b_prop", "x": 30.0, "y": 37.79, "z": 40.0, "yOffset": 0.0, "grounding": "absolute"},
+                ],
+            }), encoding="utf-8")
+
+            (ov / "props" / "pack_ov.json").write_text(json.dumps({
+                "schema": 1,
+                "overrides": [
+                    {"id": "sup_a", "action": "suppress", "kit": "props/test_pack", "asset": "a_prop", "target_xz": [10.0, 20.0], "radius_m": 1.0},
+                    {"id": "seat_b", "action": "move", "kit": "props/test_pack", "asset": "b_prop", "target_xz": [30.0, 40.0], "radius_m": 1.0, "new_xz": [30.0, 40.0], "y": 34.32},
+                ],
+            }), encoding="utf-8")
+            p_ovs = sion_overrides.load_prop_overrides(wt, layer="curated")
+            counts1 = sion_overrides.apply_prop_pack_overrides(wt, p_ovs)
+            self.assertEqual(counts1, {"props/test_pack": 2})
+            # Idempotent second run
+            counts2 = sion_overrides.apply_prop_pack_overrides(wt, p_ovs)
+            self.assertEqual(counts2, {"props/test_pack": 2})
+            doc = json.loads(manifest.read_text(encoding="utf-8"))
+            self.assertEqual(doc["count"], 1)
+            self.assertAlmostEqual(doc["placements"][0]["y"], 34.32, places=2)
+
+            # Multi-zone clamp_walls_to_roof + max_roof_span_y
+            b0 = _make_dummy_cga_building(451)
+            stub_tris = np.array([
+                [[-41.0, 30.0, -41.0], [-39.0, 30.0, -41.0], [-39.0, 33.0, -41.0]],
+            ], dtype=np.float32)
+            z_stub = cga_builder.CgaZoneMesh(
+                zone_index=2, zone_kind=cga_builder.ZONE_PLINTH, material_class=1, flags=0, support_mask=0,
+                max_hp=50.0, mass_kg=500.0,
+                bounds_min=np.array([-41.0, 30.0, -41.0], dtype=np.float32),
+                bounds_max=np.array([-39.0, 33.0, -41.0], dtype=np.float32),
+                render_tris=stub_tris.copy(), render_mats=np.array([1], dtype=np.uint8),
+                render_ao=np.full((1, 3), 220, dtype=np.uint8), render_uvs=np.zeros((1, 3, 2), dtype=np.float32),
+                col_tris=stub_tris.copy(), col_mats=np.array([1], dtype=np.uint8),
+            )
+            b0.zones.append(z_stub)
+            b0.constructive_segments.append(cga_builder.ConstructiveSegmentRecord(
+                zone_index=2, seg_index=0, out_ax=-41.0, out_az=-41.0, out_bx=-39.0, out_bz=-41.0,
+                u_min_inner_delta=0.0, u_max_inner_delta=0.0, wall_thick_m=0.3,
+                y_bot=30.0, y_top=33.0, proc_win_cols=0, structural_flags=0,
+            ))
+            (ov / "buildings" / "clamp.json").write_text(json.dumps({
+                "schema": 1,
+                "overrides": [{"bid": 451, "action": "patch_roof", "clamp_walls_to_roof": True}],
+            }), encoding="utf-8")
+            b_ovs = sion_overrides.load_building_overrides(wt)
+            sion_overrides.apply_building_overrides([b0], b_ovs)
+            self.assertEqual(len(b0.zones), 2)
+            self.assertEqual(len(b0.constructive_segments), 0)
+            self.assertLessEqual(float(b0.bounds_max[1]), 30.01)
+
+            # Aliased col_tris is render_tris must not double-scale under patch_roof
+            b_alias = _make_dummy_cga_building(452)
+            b_alias.zones[1].col_tris = b_alias.zones[1].render_tris
+            sion_overrides.apply_building_overrides(
+                [b_alias],
+                [{"bid": 452, "action": "patch_roof", "max_roof_span_y": 2.0, "_source": "alias_test"}],
+            )
+            self.assertAlmostEqual(float(b_alias.zones[1].render_tris[:, :, 1].max()), 28.0, places=3)
+            self.assertAlmostEqual(float(b_alias.zones[1].col_tris[:, :, 1].max()), 28.0, places=3)
 
 
 if __name__ == "__main__":

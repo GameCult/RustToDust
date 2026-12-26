@@ -112,43 +112,46 @@ class MeshBuilder:
             frames_u[i] = ui
             frames_v[i] = np.cross(ti, ui)
 
-        angles = np.linspace(0.0, math.tau, sides, endpoint=False, dtype=np.float32)
-        ca = np.cos(angles)[None, :, None]  # (1, S, 1)
+        angles = np.linspace(0.0, math.tau, sides + 1, endpoint=True, dtype=np.float32)
+        angles[-1] = angles[0]
+        ca = np.cos(angles)[None, :, None]  # (1, S+1, 1)
         sa = np.sin(angles)[None, :, None]
 
-        ring_dir = frames_u[:, None, :] * ca + frames_v[:, None, :] * sa  # (K, S, 3)
-        # Subtle organic trunk root-buttress fluting on main trunks (sides >= 7) so close-up trunks aren't sterile cylinders
+        ring_dir = frames_u[:, None, :] * ca + frames_v[:, None, :] * sa  # (K, S+1, 3)
+        # Subtle organic trunk root-buttress fluting concentrated at the root flare (zero mid-trunk helical ribs)
         if sides >= 7 and k >= 4:
             t_along = np.linspace(0.0, 1.0, k, dtype=np.float32)[:, None]
             flute_phase = float(jitter_byte) * 0.07
-            flute = 1.0 + (0.09 * np.exp(-t_along * 3.8) + 0.03) * np.cos(angles[None, :] * 3.0 + flute_phase + t_along * 1.4)
+            flute = 1.0 + (0.09 * np.exp(-t_along * 4.5) + 0.01) * np.cos(angles[None, :] * 3.0 + flute_phase + t_along * 0.8)
             eff_r = radii[:, None] * flute
         else:
             eff_r = radii[:, None]
         pos = pts[:, None, :] + ring_dir * eff_r[:, :, None]
         nrm = ring_dir
 
-        u_coord = np.broadcast_to((angles / math.tau)[None, :], (k, sides))
+        u_vals = np.linspace(0.0, 1.0, sides + 1, endpoint=True, dtype=np.float32)
+        u_coord = np.broadcast_to(u_vals[None, :], (k, sides + 1))
         seg_d = np.zeros(k, dtype=np.float32)
         seg_d[1:] = np.cumsum(np.linalg.norm(pts[1:] - pts[:-1], axis=1))
-        v_coord = np.broadcast_to((seg_d * 0.5)[:, None], (k, sides))
+        v_coord = np.broadcast_to((seg_d * 0.5)[:, None], (k, sides + 1))
         uv = np.stack([u_coord, v_coord], axis=-1)
 
-        attr = np.zeros((k, sides, 4), dtype=np.uint8)
+        attr = np.zeros((k, sides + 1, 4), dtype=np.uint8)
         attr[..., 0] = np.clip(np.round(ao_vals[:, None] * 255.0), 30, 255).astype(np.uint8)
         bark_grad = np.clip(np.round((pts[:, 1] / 14.0) * 120.0), 0, 127).astype(np.uint8)
         attr[..., 1] = bark_grad[:, None]
         attr[..., 2] = np.clip(np.round(flex_vals[:, None] * 255.0), 0, 255).astype(np.uint8)
         attr[..., 3] = np.uint8(jitter_byte)
 
-        # Indices for tube quads (CCW outward)
+        # Indices for tube quads (CCW outward) with explicit u=1.0 seam vertex (no UV wrap-backwards artifact)
+        stride = sides + 1
         r_idx = np.arange(k - 1, dtype=np.uint32)[:, None]
         s_idx = np.arange(sides, dtype=np.uint32)[None, :]
-        s_next = (s_idx + 1) % sides
-        a = r_idx * sides + s_idx
-        b = r_idx * sides + s_next
-        c = (r_idx + 1) * sides + s_next
-        d = (r_idx + 1) * sides + s_idx
+        s_next = s_idx + 1
+        a = r_idx * stride + s_idx
+        b = r_idx * stride + s_next
+        c = (r_idx + 1) * stride + s_next
+        d = (r_idx + 1) * stride + s_idx
         tris = np.stack([a, b, c, a, c, d], axis=-1).reshape(-1)
 
         self.add_chunk(

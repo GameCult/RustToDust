@@ -19,6 +19,7 @@ All negative contracts are strictly enforced:
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import pathlib
@@ -61,13 +62,13 @@ SPECIES_NAME_TO_ID: dict[str, int] = {
 
 BUILDING_ACTIONS = {"suppress", "replace_glb", "patch_roof", "patch_palette"}
 BUILDING_ALLOWED_KEYS = {
-    "bid", "action", "glb", "roof_y", "max_roof_span_y", "roof_pal", "wall_pal", "notes", "ticket_id",
+    "bid", "action", "glb", "roof_y", "max_roof_span_y", "clamp_walls_to_roof", "roof_pal", "wall_pal", "notes", "ticket_id",
 }
 
 PROP_ACTIONS = {"suppress", "move", "add"}
 PROP_ALLOWED_KEYS = {
     "id", "action", "layer", "target_xz", "radius_m", "new_xz",
-    "kit", "asset", "group", "prop_kind", "x", "z", "yawDeg", "yaw_deg",
+    "kit", "asset", "group", "prop_kind", "x", "y", "z", "yawDeg", "yaw_deg",
     "yOffset", "y_offset_m", "scale", "alignToSlope", "cullDistM", "shadow", "notes", "ticket_id",
 }
 
@@ -162,13 +163,15 @@ def load_building_overrides(repo_root: pathlib.Path) -> list[dict[str, Any]]:
             if not glb_path.exists():
                 raise OverrideTargetError(f"{fp} bid={bid}: replacement GLB not found: {glb_path}")
         elif action == "patch_roof":
-            has_field = any(k in item for k in ("roof_y", "max_roof_span_y", "roof_pal"))
+            has_field = any(k in item for k in ("roof_y", "max_roof_span_y", "clamp_walls_to_roof", "roof_pal"))
             if not has_field:
-                raise OverrideSchemaError(f"{fp} bid={bid}: 'patch_roof' requires at least one of roof_y, max_roof_span_y, roof_pal")
+                raise OverrideSchemaError(f"{fp} bid={bid}: 'patch_roof' requires at least one of roof_y, max_roof_span_y, clamp_walls_to_roof, roof_pal")
             if "roof_y" in item and not _is_finite_num(item["roof_y"]):
                 raise OverrideSchemaError(f"{fp} bid={bid}: 'roof_y' must be finite number")
             if "max_roof_span_y" in item and (not _is_finite_num(item["max_roof_span_y"]) or float(item["max_roof_span_y"]) < 0.0):
                 raise OverrideSchemaError(f"{fp} bid={bid}: 'max_roof_span_y' must be >= 0")
+            if "clamp_walls_to_roof" in item and not isinstance(item["clamp_walls_to_roof"], bool):
+                raise OverrideSchemaError(f"{fp} bid={bid}: 'clamp_walls_to_roof' must be boolean")
             if "roof_pal" in item and (not isinstance(item["roof_pal"], int) or isinstance(item["roof_pal"], bool)):
                 raise OverrideSchemaError(f"{fp} bid={bid}: 'roof_pal' must be int")
         elif action == "patch_palette":
@@ -226,26 +229,94 @@ def apply_building_overrides(
                         z.render_mats[:] = rpal
             target_ry = float(ov["roof_y"]) if "roof_y" in ov else None
             max_span = float(ov["max_roof_span_y"]) if "max_roof_span_y" in ov else None
-            for z in b.zones:
-                if int(z.zone_kind) != 4 or len(z.render_tris) == 0:
-                    continue
+            clamp_walls = bool(ov.get("clamp_walls_to_roof", False))
+
+            roof_zs = [z for z in b.zones if int(z.zone_kind) == 4 and len(z.render_tris) > 0]
+            if max_span is not None and roof_zs:
+                g_rmin = min(float(z.render_tris[:, :, 1].min()) for z in roof_zs)
+                g_rmax = max(float(z.render_tris[:, :, 1].max()) for z in roof_zs)
+                if (g_rmax - g_rmin) > max_span and (g_rmax - g_rmin) > 1e-4:
+                    scale_y = max_span / (g_rmax - g_rmin)
+                    for z in b.zones:
+                        if len(z.render_tris) > 0:
+                            ry = z.render_tris[:, :, 1]
+                            mask = ry > g_rmin
+                            if mask.any():
+                                ry[mask] = g_rmin + (ry[mask] - g_rmin) * scale_y
+                            z.bounds_min[1] = float(z.render_tris[:, :, 1].min())
+                            z.bounds_max[1] = float(z.render_tris[:, :, 1].max())
+                        if len(z.col_tris) > 0 and z.col_tris is not z.render_tris:
+                            cy = z.col_tris[:, :, 1]
+                            cmask = cy > g_rmin
+                            if cmask.any():
+                                cy[cmask] = g_rmin + (cy[cmask] - g_rmin) * scale_y
+                    for cs in getattr(b, "constructive_segments", []):
+                        if cs.y_bot > g_rmin:
+                            cs.y_bot = g_rmin + (cs.y_bot - g_rmin) * scale_y
+                        if cs.y_top > g_rmin:
+                            cs.y_top = g_rmin + (cs.y_top - g_rmin) * scale_y
+
+            for z in roof_zs:
                 ys = z.render_tris[:, :, 1]
                 cur_min = float(ys.min())
-                cur_max = float(ys.max())
-                if max_span is not None and (cur_max - cur_min) > max_span and (cur_max - cur_min) > 1e-4:
-                    scale_y = max_span / (cur_max - cur_min)
-                    z.render_tris[:, :, 1] = cur_min + (z.render_tris[:, :, 1] - cur_min) * scale_y
-                    if len(z.col_tris) > 0:
-                        z.col_tris[:, :, 1] = cur_min + (z.col_tris[:, :, 1] - cur_min) * scale_y
                 if target_ry is not None:
                     new_max = float(z.render_tris[:, :, 1].max())
                     if abs(new_max - cur_min) > 1e-4:
                         s_y = max(0.05, (target_ry - cur_min) / (new_max - cur_min))
                         z.render_tris[:, :, 1] = cur_min + (z.render_tris[:, :, 1] - cur_min) * s_y
-                        if len(z.col_tris) > 0:
+                        if len(z.col_tris) > 0 and z.col_tris is not z.render_tris:
                             z.col_tris[:, :, 1] = cur_min + (z.col_tris[:, :, 1] - cur_min) * s_y
                 z.bounds_min[1] = float(z.render_tris[:, :, 1].min())
                 z.bounds_max[1] = float(z.render_tris[:, :, 1].max())
+
+            if clamp_walls and roof_zs:
+                r_top = max(float(z.bounds_max[1]) for z in roof_zs)
+                kept_zones = []
+                old_to_new: dict[int, int] = {}
+                for z in b.zones:
+                    if int(z.zone_kind) != 4 and len(z.render_tris) > 0:
+                        zmin_y = float(z.render_tris[:, :, 1].min())
+                        if zmin_y >= r_top - 0.15:
+                            continue
+                        ry = z.render_tris[:, :, 1]
+                        if float(ry.max()) > r_top:
+                            ry[ry > r_top] = r_top
+                            z.bounds_max[1] = float(ry.max())
+                        if len(z.col_tris) > 0 and z.col_tris is not z.render_tris:
+                            cy = z.col_tris[:, :, 1]
+                            if float(cy.max()) > r_top:
+                                cy[cy > r_top] = r_top
+                    old_to_new[int(z.zone_index)] = len(kept_zones)
+                    kept_zones.append(z)
+                if len(kept_zones) != len(b.zones):
+                    for z in kept_zones:
+                        new_mask = 0
+                        old_m = int(z.support_mask)
+                        for o_i, n_i in old_to_new.items():
+                            if (old_m >> o_i) & 1:
+                                new_mask |= (1 << n_i)
+                        z.support_mask = new_mask
+                        z.zone_index = old_to_new[int(z.zone_index)]
+                    new_gmask = 0
+                    old_gm = int(b.ground_anchored_mask)
+                    for o_i, n_i in old_to_new.items():
+                        if (old_gm >> o_i) & 1:
+                            new_gmask |= (1 << n_i)
+                    b.ground_anchored_mask = new_gmask
+                    if hasattr(b, "constructive_segments") and b.constructive_segments:
+                        b.constructive_segments = [
+                            cs for cs in b.constructive_segments if int(cs.zone_index) in old_to_new
+                        ]
+                        for cs in b.constructive_segments:
+                            cs.zone_index = old_to_new[int(cs.zone_index)]
+                    if hasattr(b, "constructive_slabs") and b.constructive_slabs:
+                        b.constructive_slabs = [
+                            csl for csl in b.constructive_slabs if int(csl.zone_index) in old_to_new
+                        ]
+                        for csl in b.constructive_slabs:
+                            csl.zone_index = old_to_new[int(csl.zone_index)]
+                b.zones = kept_zones
+
             if b.zones:
                 b.bounds_max[1] = max(float(z.bounds_max[1]) for z in b.zones)
                 roof_zs = [z for z in b.zones if int(z.zone_kind) == 4]
@@ -347,9 +418,12 @@ def apply_curated_prop_overrides(
             tx, tz = float(ov["target_xz"][0]), float(ov["target_xz"][1])
             rad = float(ov.get("radius_m", 2.5))
             req_asset = ov.get("asset")
+            req_kit = ov.get("kit")
             cands = []
             for idx, p in enumerate(result):
                 if p.get("_deleted"):
+                    continue
+                if req_kit and p.get("kit") != req_kit:
                     continue
                 if req_asset and p.get("asset") != req_asset:
                     continue
@@ -371,6 +445,8 @@ def apply_curated_prop_overrides(
                 nx, nz = float(ov["new_xz"][0]), float(ov["new_xz"][1])
                 result[match_idx]["x"] = round(nx, 3)
                 result[match_idx]["z"] = round(nz, 3)
+                if "y" in ov and _is_finite_num(ov["y"]):
+                    result[match_idx]["y"] = round(float(ov["y"]), 3)
                 if "yawDeg" in ov or "yaw_deg" in ov:
                     result[match_idx]["yawDeg"] = round(float(ov.get("yawDeg", ov.get("yaw_deg"))), 2)
                 if "yOffset" in ov or "y_offset_m" in ov:
@@ -393,6 +469,54 @@ def apply_curated_prop_overrides(
             })
 
     return [p for p in result if not p.get("_deleted")]
+
+
+def apply_prop_pack_overrides(
+    repo_root: pathlib.Path,
+    overrides: list[dict[str, Any]],
+) -> dict[str, int]:
+    """
+    Apply declarative overrides whose 'kit' targets assets/kits/sion/props/<pack>/placements.json.
+    Idempotent via 'overrides_sha256' stamp so repeated runs of place_curated_props.py do not
+    fail on already-suppressed entries, while still failing loudly on unknown targets or conflicts.
+    """
+    if not overrides:
+        return {}
+
+    by_kit: dict[str, list[dict[str, Any]]] = {}
+    for ov in overrides:
+        kit = str(ov.get("kit", "")).replace("\\", "/").strip("/")
+        if not kit.startswith("props/"):
+            continue
+        by_kit.setdefault(kit, []).append(ov)
+
+    applied_counts: dict[str, int] = {}
+    kits_dir = repo_root / "assets" / "kits" / "sion"
+    for kit, kit_ovs in sorted(by_kit.items()):
+        manifest_path = kits_dir / kit / "placements.json"
+        if not manifest_path.exists():
+            raise OverrideTargetError(f"Prop pack manifest not found for kit='{kit}': {manifest_path}")
+        doc = json.loads(manifest_path.read_text(encoding="utf-8"))
+        placements = doc.get("placements")
+        if not isinstance(placements, list):
+            raise OverrideSchemaError(f"{manifest_path}: missing 'placements' list")
+
+        # Deterministic hash of active overrides targeting this kit (excluding volatile _source)
+        clean_ovs = [{k: v for k, v in o.items() if not k.startswith("_")} for o in kit_ovs]
+        ov_sha = hashlib.sha256(json.dumps(clean_ovs, sort_keys=True).encode("utf-8")).hexdigest()[:16]
+        if doc.get("overrides_sha256") == ov_sha:
+            applied_counts[kit] = len(kit_ovs)
+            continue
+
+        updated = apply_curated_prop_overrides(placements, kit_ovs)
+        doc["placements"] = updated
+        if "count" in doc:
+            doc["count"] = len(updated)
+        doc["overrides_sha256"] = ov_sha
+        manifest_path.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+        applied_counts[kit] = len(kit_ovs)
+
+    return applied_counts
 
 
 def apply_rdpr_prop_overrides(
@@ -643,6 +767,16 @@ def check_overrides_freshness(repo_root: pathlib.Path) -> None:
         ("foliage", [sion_dir / "trees_sion.bin"]),
         ("props", [repo_root / "assets" / "kits" / "sion" / "sion_curated_placements.json", sion_dir / "props_sion.rdpr"]),
     ]
+
+    # Also check freshness of any props/<pack>/placements.json targeted by active prop overrides
+    prop_dir = ov_root / "props"
+    if prop_dir.is_dir() and any(prop_dir.glob("*.json")):
+        for ov in load_prop_overrides(repo_root, layer="curated"):
+            kit = str(ov.get("kit", "")).replace("\\", "/").strip("/")
+            if kit.startswith("props/"):
+                pack_json = repo_root / "assets" / "kits" / "sion" / kit / "placements.json"
+                if pack_json not in checks[2][1]:
+                    checks[2][1].append(pack_json)
 
     for sub, targets in checks:
         sdir = ov_root / sub

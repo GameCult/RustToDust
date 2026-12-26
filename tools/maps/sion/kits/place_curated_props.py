@@ -640,9 +640,15 @@ def main() -> int:
 
     candidates = build_candidates(rstr, rcga)
     accepted, rejected = validate_and_filter(candidates, rstr, rcga, rdpr)
-    if prop_overrides:
-        accepted = sion_overrides.apply_curated_prop_overrides(accepted, prop_overrides)
-        print(f"Applied {len(prop_overrides)} curated prop override(s) from overrides/props/")
+    root_overrides = [ov for ov in prop_overrides if not str(ov.get("kit", "")).replace("\\", "/").strip("/").startswith("props/")]
+    pack_overrides = [ov for ov in prop_overrides if str(ov.get("kit", "")).replace("\\", "/").strip("/").startswith("props/")]
+    if root_overrides:
+        accepted = sion_overrides.apply_curated_prop_overrides(accepted, root_overrides)
+        print(f"Applied {len(root_overrides)} curated prop override(s) to sion_curated_placements.json")
+    if pack_overrides:
+        pack_counts = sion_overrides.apply_prop_pack_overrides(REPO_ROOT, pack_overrides)
+        for kit, cnt in sorted(pack_counts.items()):
+            print(f"Applied {cnt} prop pack override(s) to {kit}/placements.json")
 
     payload = {
         "version": 1,

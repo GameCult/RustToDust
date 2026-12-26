@@ -7,9 +7,9 @@
       "rootOffset": 0,
       "rootCount": 2,
       "clusterOffset": 24,
-      "clusterCount": 4923,
-      "canonCenterY": 6.52058,
-      "canonRadius": 8.39605,
+      "clusterCount": 4954,
+      "canonCenterY": 6.52108,
+      "canonRadius": 8.39561,
       "maxRootError": 7.70556
     },
     {
@@ -18,10 +18,10 @@
       "lod0Tris": 43304,
       "rootOffset": 2,
       "rootCount": 2,
-      "clusterOffset": 4947,
-      "clusterCount": 3572,
-      "canonCenterY": 6.93189,
-      "canonRadius": 7.93469,
+      "clusterOffset": 4978,
+      "clusterCount": 3590,
+      "canonCenterY": 6.93153,
+      "canonRadius": 7.93504,
       "maxRootError": 3.92325
     },
     {
@@ -30,10 +30,10 @@
       "lod0Tris": 48572,
       "rootOffset": 4,
       "rootCount": 2,
-      "clusterOffset": 8519,
-      "clusterCount": 3864,
-      "canonCenterY": 7.19715,
-      "canonRadius": 7.81773,
+      "clusterOffset": 8568,
+      "clusterCount": 3899,
+      "canonCenterY": 7.19722,
+      "canonRadius": 7.81716,
       "maxRootError": 6.6845
     },
     {
@@ -42,10 +42,10 @@
       "lod0Tris": 42242,
       "rootOffset": 6,
       "rootCount": 2,
-      "clusterOffset": 12383,
-      "clusterCount": 3600,
-      "canonCenterY": 6.79159,
-      "canonRadius": 8.40293,
+      "clusterOffset": 12467,
+      "clusterCount": 3617,
+      "canonCenterY": 6.79152,
+      "canonRadius": 8.40299,
       "maxRootError": 3.49432
     },
     {
@@ -54,8 +54,8 @@
       "lod0Tris": 23530,
       "rootOffset": 8,
       "rootCount": 2,
-      "clusterOffset": 15983,
-      "clusterCount": 1968,
+      "clusterOffset": 16084,
+      "clusterCount": 1980,
       "canonCenterY": 1.78536,
       "canonRadius": 2.99023,
       "maxRootError": 2.86951
@@ -66,10 +66,10 @@
       "lod0Tris": 51730,
       "rootOffset": 10,
       "rootCount": 2,
-      "clusterOffset": 17951,
-      "clusterCount": 4545,
-      "canonCenterY": 6.43645,
-      "canonRadius": 7.62447,
+      "clusterOffset": 18064,
+      "clusterCount": 4563,
+      "canonCenterY": 6.43711,
+      "canonRadius": 7.62381,
       "maxRootError": 7.14094
     },
     {
@@ -78,11 +78,11 @@
       "lod0Tris": 8088,
       "rootOffset": 12,
       "rootCount": 2,
-      "clusterOffset": 22496,
-      "clusterCount": 335,
-      "canonCenterY": 6.64425,
-      "canonRadius": 8.56504,
-      "maxRootError": 0.532949
+      "clusterOffset": 22627,
+      "clusterCount": 453,
+      "canonCenterY": 6.64389,
+      "canonRadius": 8.56535,
+      "maxRootError": 0.723308
     },
     {
       "archetypeIdx": 7,
@@ -90,10 +90,10 @@
       "lod0Tris": 47076,
       "rootOffset": 14,
       "rootCount": 2,
-      "clusterOffset": 22831,
-      "clusterCount": 3373,
-      "canonCenterY": 6.94251,
-      "canonRadius": 8.44738,
+      "clusterOffset": 23080,
+      "clusterCount": 3435,
+      "canonCenterY": 6.94261,
+      "canonRadius": 8.44729,
       "maxRootError": 4.58328
     },
     {
@@ -102,11 +102,11 @@
       "lod0Tris": 65390,
       "rootOffset": 16,
       "rootCount": 2,
-      "clusterOffset": 26204,
-      "clusterCount": 5774,
-      "canonCenterY": 7.24887,
-      "canonRadius": 7.75574,
-      "maxRootError": 7.46874
+      "clusterOffset": 26515,
+      "clusterCount": 5837,
+      "canonCenterY": 7.24888,
+      "canonRadius": 7.75572,
+      "maxRootError": 7.18944
     },
     {
       "archetypeIdx": 9,
@@ -114,10 +114,10 @@
       "lod0Tris": 40052,
       "rootOffset": 18,
       "rootCount": 2,
-      "clusterOffset": 31978,
-      "clusterCount": 3207,
-      "canonCenterY": 6.1105,
-      "canonRadius": 7.67362,
+      "clusterOffset": 32352,
+      "clusterCount": 3226,
+      "canonCenterY": 6.11062,
+      "canonRadius": 7.67352,
       "maxRootError": 3.42283
     },
     {
@@ -126,10 +126,10 @@
       "lod0Tris": 64712,
       "rootOffset": 20,
       "rootCount": 2,
-      "clusterOffset": 35185,
-      "clusterCount": 5637,
-      "canonCenterY": 6.5962,
-      "canonRadius": 7.5885,
+      "clusterOffset": 35578,
+      "clusterCount": 5667,
+      "canonCenterY": 6.59644,
+      "canonRadius": 7.58826,
       "maxRootError": 8.84569
     },
     {
@@ -138,10 +138,10 @@
       "lod0Tris": 33346,
       "rootOffset": 22,
       "rootCount": 2,
-      "clusterOffset": 40822,
-      "clusterCount": 2897,
-      "canonCenterY": 3.34246,
-      "canonRadius": 4.53488,
+      "clusterOffset": 41245,
+      "clusterCount": 2906,
+      "canonCenterY": 3.34261,
+      "canonRadius": 4.53473,
       "maxRootError": 3.80009
     }
   ]

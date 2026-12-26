@@ -604,28 +604,44 @@ def _generate_textures(tex_dir: Path) -> dict[str, dict[str, Path]]:
     fresco = np.clip(fresco * (0.82 + 0.22 * n_fr)[..., None], 0.0, 1.0)
     save_set("tympanum_fresco", fresco, 0.5 + 0.3 * n_fr, 0.86 + 0.1 * n_fr, norm_str=1.5, q=78, q_norm=68, q_rough=64)
 
-    # 10. Natural dappled dark mossy Valais parvis lawn with autumn leaf/soil breakup (256x256, matches Mapillary 1969702140165070!)
+    # 10. Natural dappled dark mossy Valais parvis lawn with crisp grass-tuft & autumn leaf-litter breakup (256x256, matches Mapillary 1969702140165070!)
     LW = 256
     nl1 = _fbm(LW, LW, 5, 4, 241)
-    nl2 = _fbm(LW, LW, 22, 4, 242)
+    nl2 = _fbm(LW, LW, 18, 4, 242)
     nl3 = _fbm(LW, LW, 48, 3, 243)
-    leaf_mask = np.clip((_fbm(LW, LW, 14, 3, 244) - 0.58) * 3.2, 0.0, 0.65) * np.clip((nl3 - 0.38) * 2.4, 0.0, 1.0)
-    soil_mask = np.clip((_fbm(LW, LW, 4, 3, 245) - 0.56) * 2.0, 0.0, 0.38)
-    gr_r = 0.078 + 0.036 * (nl1 - 0.5) + 0.028 * (nl2 - 0.5) + 0.016 * (nl3 - 0.5)
-    gr_g = 0.132 + 0.046 * (nl1 - 0.5) + 0.034 * (nl2 - 0.5) + 0.020 * (nl3 - 0.5)
-    gr_b = 0.046 + 0.018 * (nl1 - 0.5) + 0.014 * (nl2 - 0.5)
-    lf_r = 0.24 + 0.06 * (nl3 - 0.5)
-    lf_g = 0.16 + 0.04 * (nl3 - 0.5)
-    lf_b = 0.075 + 0.02 * (nl3 - 0.5)
-    sl_r, sl_g, sl_b = 0.125, 0.105, 0.072
-    base_l = np.stack([
+    nl4 = _fbm(LW, LW, 96, 2, 246)
+    rng_lw = np.random.default_rng(247)
+    blade_speck = rng_lw.uniform(-1.0, 1.0, (LW, LW)).astype(np.float32)
+    # Crisp scattered autumn leaf-litter patches & warm dry thatch/soil flecks
+    leaf_cluster = _fbm(LW, LW, 12, 3, 244)
+    leaf_detail = _fbm(LW, LW, 56, 2, 248)
+    leaf_mask = np.clip((leaf_cluster - 0.48) * 3.8, 0.0, 0.85) * np.clip((leaf_detail - 0.44) * 3.6, 0.0, 1.0)
+    # Individual bright fallen leaf specks scattered across turf
+    leaf_speck = ((leaf_detail > 0.68) & (nl4 > 0.52)).astype(np.float32) * 0.72
+    leaf_mask = np.clip(np.maximum(leaf_mask, leaf_speck), 0.0, 0.92)
+    soil_mask = np.clip((_fbm(LW, LW, 6, 3, 245) - 0.50) * 2.6, 0.0, 0.52) * np.clip((0.62 - nl3) * 2.5, 0.0, 1.0)
+    moss_mask = np.clip((nl1 - 0.52) * 2.8, 0.0, 0.55)
+    # Rich Valais turf base with strong blade-scale and clump-scale contrast
+    gr_r = 0.072 + 0.052 * (nl1 - 0.5) + 0.044 * (nl2 - 0.5) + 0.032 * (nl3 - 0.5) + 0.022 * (nl4 - 0.5) + 0.012 * blade_speck
+    gr_g = 0.138 + 0.072 * (nl1 - 0.5) + 0.058 * (nl2 - 0.5) + 0.042 * (nl3 - 0.5) + 0.028 * (nl4 - 0.5) + 0.016 * blade_speck
+    gr_b = 0.038 + 0.024 * (nl1 - 0.5) + 0.020 * (nl2 - 0.5) + 0.014 * (nl3 - 0.5) + 0.008 * blade_speck
+    # Deep velvety moss patches
+    gr_r = gr_r * (1.0 - moss_mask * 0.35) + 0.048 * (moss_mask * 0.35)
+    gr_g = gr_g * (1.0 - moss_mask * 0.35) + 0.102 * (moss_mask * 0.35)
+    gr_b = gr_b * (1.0 - moss_mask * 0.35) + 0.026 * (moss_mask * 0.35)
+    # Warm russet/ochre fallen leaf litter & dry grass stems
+    lf_r = 0.32 + 0.12 * (nl3 - 0.5) + 0.06 * (nl4 - 0.5)
+    lf_g = 0.21 + 0.08 * (nl3 - 0.5) + 0.04 * (nl4 - 0.5)
+    lf_b = 0.085 + 0.03 * (nl3 - 0.5)
+    sl_r, sl_g, sl_b = 0.135 + 0.03 * (nl3 - 0.5), 0.108 + 0.025 * (nl3 - 0.5), 0.068 + 0.015 * (nl3 - 0.5)
+    base_l = np.clip(np.stack([
         (gr_r * (1.0 - soil_mask) + sl_r * soil_mask) * (1.0 - leaf_mask) + lf_r * leaf_mask,
         (gr_g * (1.0 - soil_mask) + sl_g * soil_mask) * (1.0 - leaf_mask) + lf_g * leaf_mask,
         (gr_b * (1.0 - soil_mask) + sl_b * soil_mask) * (1.0 - leaf_mask) + lf_b * leaf_mask,
-    ], axis=-1)
-    h_l = 0.35 + 0.38 * nl2 + 0.27 * nl3
-    r_l = np.full((LW, LW), 0.93, dtype=np.float32)
-    save_set("parvis_lawn", base_l, h_l, r_l, norm_str=3.0, q=76, q_norm=68, q_rough=60)
+    ], axis=-1), 0.015, 0.95)
+    h_l = np.clip(0.28 + 0.28 * nl2 + 0.26 * nl3 + 0.18 * nl4 + 0.12 * leaf_mask + 0.06 * blade_speck, 0.0, 1.0)
+    r_l = np.clip(0.92 - 0.11 * leaf_mask - 0.05 * moss_mask + 0.04 * soil_mask + 0.03 * (nl3 - 0.5), 0.76, 0.97).astype(np.float32)
+    save_set("parvis_lawn", base_l, h_l, r_l, norm_str=4.2, q=75, q_norm=66, q_rough=58)
 
     return files
 
@@ -1110,50 +1126,84 @@ class CathedralBuilder:
             kn = (k + 1) % np_c
             self._add_face((back_pts[k], back_pts[kn], front_pts[kn], front_pts[k]), "limestone_trim", 2.0, vcol=ao_deep)
 
-        # Tangent-aligned stone arch hood voussoirs (inner chamfer + outer moulded dripstone label!)
-        for k in range(2, len(prof) - 1):
-            s0, y0_a = prof[k]
-            s1, y1_a = prof[k + 1]
+        # Continuous mitered stone arch hood voussoirs (inner chamfer + outer moulded dripstone label, zero crown wedges!)
+        arch_pts = prof[2:]
+        m_seg = len(arch_pts) - 1
+        seg_normals: list[tuple[float, float]] = []
+        for k in range(m_seg):
+            s0, y0_a = arch_pts[k]
+            s1, y1_a = arch_pts[k + 1]
             dx_a, dy_a = s1 - s0, y1_a - y0_a
-            seg_len = math.hypot(dx_a, dy_a)
-            if seg_len < 1e-4:
-                continue
+            seg_len = max(math.hypot(dx_a, dy_a), 1e-6)
             ns, ny = dy_a / seg_len, -dx_a / seg_len
-            if ny < -0.15 and abs(s0 + s1) < hw * 0.5:
-                ns, ny = -ns, -ny
             sm, ym = 0.5 * (s0 + s1), 0.5 * (y0_a + y1_a)
-            if ns * sm + ny * (ym - y_spring) < 0:
+            if ns * sm + ny * (ym - y_spring) < 0.0:
                 ns, ny = -ns, -ny
-            w_th = 0.30
-            ts, ty = dx_a / seg_len * 0.04, dy_a / seg_len * 0.04
+            seg_normals.append((ns, ny))
+
+        miters: list[tuple[float, float]] = []
+        for i in range(len(arch_pts)):
+            if i == 0:
+                # Seat flush on right springline pier
+                miters.append((1.0, 0.0))
+            elif i == len(arch_pts) - 1:
+                # Seat flush on left springline pier
+                miters.append((-1.0, 0.0))
+            else:
+                n0s, n0y = seg_normals[i - 1]
+                n1s, n1y = seg_normals[i]
+                bs, by = n0s + n1s, n0y + n1y
+                bl = math.hypot(bs, by)
+                if bl < 1e-5:
+                    miters.append((n0s, n0y))
+                else:
+                    bs, by = bs / bl, by / bl
+                    denom = max(0.58, bs * n0s + by * n0y)
+                    miters.append((bs / denom, by / denom))
+
+        w_th = 0.30
+        for k in range(m_seg):
+            s0, y0_a = arch_pts[k]
+            s1, y1_a = arch_pts[k + 1]
+            m0s, m0y = miters[k]
+            m1s, m1y = miters[k + 1]
             poly_v = [
-                (s0 - ns * 0.02 - ts, y0_a - ny * 0.02 - ty),
-                (s1 - ns * 0.02 + ts, y1_a - ny * 0.02 + ty),
-                (s1 + ns * w_th + ts, y1_a + ny * w_th + ty),
-                (s0 + ns * w_th - ts, y0_a + ny * w_th - ty),
+                (s0 - m0s * 0.02, y0_a - m0y * 0.02),
+                (s1 - m1s * 0.02, y1_a - m1y * 0.02),
+                (s1 + m1s * w_th, y1_a + m1y * w_th),
+                (s0 + m0s * w_th, y0_a + m0y * w_th),
             ]
             fv = [(cx + px * sp + ox * (reveal_depth + 0.02), yp, cz + pz * sp + oz * (reveal_depth + 0.02)) for sp, yp in poly_v]
             bv = [(cx + px * sp + ox * 0.01, yp, cz + pz * sp + oz * 0.01) for sp, yp in poly_v]
             self._add_face(fv, "limestone_trim", 2.0, vcol=ao_mid)
             self._add_face(list(reversed(bv)), "limestone_trim", 2.0, vcol=ao_inner)
-            for vi in range(4):
+            # Emit inner soffit (vi=0) & outer extrados (vi=2) cleanly; cap only springline ends (no internal shared-joint seams!)
+            for vi in (0, 2):
                 vj = (vi + 1) % 4
                 self._add_face((bv[vi], bv[vj], fv[vj], fv[vi]), "limestone_trim", 2.0, vcol=ao_inner if vi == 0 else ao_mid)
-            # Projecting outer Gothic hood-moulding (dripstone label) casting crisp arched shadow!
+            if k == 0:
+                self._add_face((bv[3], bv[0], fv[0], fv[3]), "limestone_trim", 2.0, vcol=ao_mid)
+            if k == m_seg - 1:
+                self._add_face((bv[1], bv[2], fv[2], fv[1]), "limestone_trim", 2.0, vcol=ao_mid)
+            # Projecting outer Gothic hood-moulding (dripstone label) with exact shared mitered apex!
             if hood_mould and pointed and width >= 1.4:
                 poly_h = [
-                    (s0 + ns * (w_th - 0.02) - ts, y0_a + ny * (w_th - 0.02) - ty),
-                    (s1 + ns * (w_th - 0.02) + ts, y1_a + ny * (w_th - 0.02) + ty),
-                    (s1 + ns * (w_th + 0.13) + ts, y1_a + ny * (w_th + 0.13) + ty),
-                    (s0 + ns * (w_th + 0.13) - ts, y0_a + ny * (w_th + 0.13) - ty),
+                    (s0 + m0s * (w_th - 0.02), y0_a + m0y * (w_th - 0.02)),
+                    (s1 + m1s * (w_th - 0.02), y1_a + m1y * (w_th - 0.02)),
+                    (s1 + m1s * (w_th + 0.13), y1_a + m1y * (w_th + 0.13)),
+                    (s0 + m0s * (w_th + 0.13), y0_a + m0y * (w_th + 0.13)),
                 ]
                 fvh = [(cx + px * sp + ox * (reveal_depth + 0.14), yp, cz + pz * sp + oz * (reveal_depth + 0.14)) for sp, yp in poly_h]
                 bvh = [(cx + px * sp + ox * (reveal_depth - 0.04), yp, cz + pz * sp + oz * (reveal_depth - 0.04)) for sp, yp in poly_h]
                 self._add_face(fvh, "limestone_trim", 2.0)
                 self._add_face(list(reversed(bvh)), "limestone_trim", 2.0, vcol=ao_inner)
-                for vi in range(4):
+                for vi in (0, 2):
                     vj = (vi + 1) % 4
                     self._add_face((bvh[vi], bvh[vj], fvh[vj], fvh[vi]), "limestone_trim", 2.0, vcol=ao_mid)
+                if k == 0:
+                    self._add_face((bvh[3], bvh[0], fvh[0], fvh[3]), "limestone_trim", 2.0, vcol=ao_mid)
+                if k == m_seg - 1:
+                    self._add_face((bvh[1], bvh[2], fvh[2], fvh[1]), "limestone_trim", 2.0, vcol=ao_mid)
         if hood_mould and pointed and width >= 1.4:
             # Small carved horizontal label-stops at arch springline (matching cathedral_exterior.jpg!)
             for s in (-1.0, 1.0):
@@ -1958,9 +2008,9 @@ class CathedralBuilder:
             def _ground_y(z_val: float) -> float:
                 # Gentle south parvis grade matching DTM: ~-0.06m at z=13.2 sloping to ~-0.24m at z=22.0
                 return -0.05 - 0.020 * max(0.0, z_val - 13.0)
-            # Subdivided organic mossy parvis lawn surface (0 extra texture bytes, crisp vertex-color meadow breakup!)
-            nx_l = max(3, int((x1 - x0) / 2.6))
-            nz_l = max(3, int((z1 - z0) / 2.6))
+            # Subdivided organic mossy parvis lawn surface (finer 1.6m grid + tighter UV tiling for crisp 6m grass/leaf-litter texture!)
+            nx_l = max(5, int((x1 - x0) / 1.6))
+            nz_l = max(5, int((z1 - z0) / 1.6))
             xs_l = np.linspace(x0 + 0.14, x1 - 0.14, nx_l + 1)
             zs_l = np.linspace(z0 + 0.14, z1 - 0.14, nz_l + 1)
             pts_g = []
@@ -1973,12 +2023,19 @@ class CathedralBuilder:
                     # Slight natural crown in center of bed, dipping cleanly to curb inner rim
                     fx = 1.0 - abs((ix / nx_l) * 2.0 - 1.0)
                     fz = 1.0 - abs((iz / nz_l) * 2.0 - 1.0)
-                    crown = 0.045 * (fx * fz) ** 0.55
-                    py_v = _ground_y(pz_v) + 0.07 + crown + float(rng_lb.uniform(-0.012, 0.012))
-                    edge_ao = 0.74 + 0.26 * min(1.0, min(fx, fz) * 2.2)
-                    tone = float(rng_lb.uniform(0.84, 1.14)) * edge_ao
+                    crown = 0.052 * (fx * fz) ** 0.55
+                    py_v = _ground_y(pz_v) + 0.068 + crown + float(rng_lb.uniform(-0.018, 0.018))
+                    edge_ao = 0.68 + 0.32 * min(1.0, min(fx, fz) * 2.0)
+                    # Organic dappled leaf-litter / sunlit-turf warmth breakup across bed
+                    warm = float(rng_lb.uniform(-0.08, 0.10))
+                    tone = float(rng_lb.uniform(0.76, 1.18)) * edge_ao
                     row_p.append((px_v, py_v, pz_v))
-                    row_c.append((min(1.0, tone * 0.96), min(1.0, tone * 1.04), min(1.0, tone * 0.88), 1.0))
+                    row_c.append((
+                        min(1.0, max(0.2, tone * (0.96 + warm))),
+                        min(1.0, max(0.2, tone * (1.03 - 0.25 * max(0.0, warm)))),
+                        min(1.0, max(0.2, tone * (0.85 - 0.40 * max(0.0, warm)))),
+                        1.0,
+                    ))
                 pts_g.append(row_p)
                 vcs_g.append(row_c)
             for iz in range(nz_l):
@@ -1988,7 +2045,7 @@ class CathedralBuilder:
                     p11, p01 = pts_g[iz + 1][ix + 1], pts_g[iz + 1][ix]
                     c00, c10 = vcs_g[iz][ix], vcs_g[iz][ix + 1]
                     c11, c01 = vcs_g[iz + 1][ix + 1], vcs_g[iz + 1][ix]
-                    self._add_face((p00, p01, p11, p10), "parvis_lawn", 2.0, vcol=tuple((a + b + c + d) * 0.25 for a, b, c, d in zip(c00, c01, c11, c10)))
+                    self._add_face((p00, p01, p11, p10), "parvis_lawn", 1.25, vcol=tuple((a + b + c + d) * 0.25 for a, b, c, d in zip(c00, c01, c11, c10)))
             # Jointed weathered Valais granite kerbstones framing all 4 sides of the bed (buried to y=-1.3m so ZERO float!)
             kw_b = 0.18
             # Front (south, z=z1) & Back (north, z=z0) kerb runs along X
