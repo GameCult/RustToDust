@@ -189,15 +189,20 @@ namespace RustToDust.Tests
             bool testedBridgeOverWater = false;
             foreach (var (bx, bz) in bridgeCandidates)
             {
-                float bTerrY = waterSession.State.Terrain.SampleHeight(bx, bz);
-                float bStreetY = sion.Streets.SampleStreetMaxY(bx, bz);
-                if (sion.IsWaterAt(bx, bz) && float.IsFinite(bStreetY) && bStreetY > bTerrY + 0.25f)
+                float bBedY = waterSession.State.Terrain.IsTinMode &&
+                              sion.Ground.TrySampleGroundLowest(bx, bz, out float lowY, out _, 0.25f)
+                    ? lowY
+                    : waterSession.State.Terrain.SampleHeight(bx, bz);
+                float bDeckY = waterSession.State.Terrain.IsTinMode
+                    ? waterSession.State.Terrain.SampleHeight(bx, bz)
+                    : sion.Streets.SampleStreetMaxY(bx, bz);
+                if (sion.IsWaterAt(bx, bz) && float.IsFinite(bDeckY) && bDeckY > bBedY + 0.25f)
                 {
-                    float deckCenterY = bStreetY + MatchRules.GetRideHeight(Catalog.Mule);
+                    float deckCenterY = bDeckY + MatchRules.GetRideHeight(Catalog.Mule);
                     Assert.False(MatchState.IsPointWadingInWater(
                         sion, waterSession.State.Terrain, Catalog.Mule,
                         bx, deckCenterY, bz, isGroundedActive: true),
-                        $"Bridge deck at ({bx:F1}, {bz:F1}) streetY={bStreetY:F2} terrY={bTerrY:F2} should not count as wading");
+                        $"Bridge deck at ({bx:F1}, {bz:F1}) deckY={bDeckY:F2} bedY={bBedY:F2} should not count as wading");
                     testedBridgeOverWater = true;
                 }
             }

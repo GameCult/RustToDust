@@ -6,7 +6,9 @@ using System.IO.Compression;
 using System.Numerics;
 using System.Text;
 using RustToDust.Core;
+using RustToDust.Ymir;
 using Xunit;
+using Ymir.Box3D;
 
 namespace RustToDust.Tests
 {
@@ -1517,6 +1519,130 @@ namespace RustToDust.Tests
             int pc = Math.Abs(p - c);
             if (pa <= pb && pa <= pc) return a;
             return pb <= pc ? b : c;
+        }
+
+        [Fact]
+        public void SionGroundCut3a_UsesTinModeWithZeroHeightfieldsAndImmutableGroundCraters()
+        {
+            using var session = new ArenaSession(seed: 42, ArenaMapKind.Sion, slot0Human: true, skipInitialDrop: true);
+            var state = session.State;
+            var terrain = state.Terrain;
+            var sion = state.SionMap!;
+
+            Assert.True(sion.Ground.PopulatedTileCount > 0);
+            Assert.True(terrain.IsTinMode);
+            Assert.False(terrain.IsHeightmapMode);
+            Assert.Equal(0, session.TileSync.ResidentTileCount);
+            Assert.True(session.TileSync.ResidentStreetTileCount > 0);
+
+            int hfBodies = 0;
+            var view = session.World.View;
+            for (int lane = 0; lane < view.Count; lane++)
+            {
+                if ((Box3DSoaKind)view.Kind[lane] == Box3DSoaKind.StaticHeightField)
+                {
+                    hfBodies++;
+                }
+            }
+            Assert.Equal(0, hfBodies);
+
+            // Exact BVH triangle normal and crater immutability on ground_sion.rsgd
+            const float px = -178.0f;
+            const float pz = -260.0f;
+            Assert.True(sion.Ground.TrySampleGroundHighest(px, pz, out float bvhY, out Vector3 bvhN, minNormalY: 0.25f));
+            Assert.Equal(bvhY, terrain.SampleHeight(px, pz), precision: 4);
+            var (nx, ny, nz) = terrain.SampleNormal(px, pz);
+            Assert.InRange((new Vector3(nx, ny, nz) - Vector3.Normalize(bvhN)).Length(), 0f, 1e-4f);
+
+            state.ApplyTerrainStamp(new TerrainStampEvent
+            {
+                Kind = (byte)TerrainStampKind.Crater,
+                X = px,
+                Z = pz,
+                Radius = 6f,
+                Depth = 2.0f
+            }, recordInLedger: true);
+            Assert.Equal(bvhY, terrain.SampleHeight(px, pz), precision: 4);
+            Assert.Equal(0f, terrain.SampleDeltaHeight(px, pz), precision: 5);
+            Assert.Equal(0, session.TileSync.ResidentTileCount);
+        }
+
+        [Fact]
+        public void SionGroundCut3a_RaycastVerticalLowestFindsRiverbedUnderBridge_AndWadingDistinguishesDeckVsBed()
+        {
+            var sion = SionMapLoader.Load();
+            var ground = sion.Ground;
+            Assert.True(ground.PopulatedTileCount > 0);
+
+            var terrain = TerrainField.LoadGroundCatalog(
+                ground, sion.Metadata.SizeMeters, sion.Metadata.MinY, sion.Metadata.MaxY, 42UL);
+
+            // Verify synthetic underpass/bridge separation on SionTriangleBvh.RaycastVerticalLowest
+            var synthPos = new Vector3[]
+            {
+                new(0, 10, 0), new(0, 10, 10), new(10, 10, 10), new(10, 10, 0),
+                new(2, 18, 2), new(2, 18, 8), new(8, 18, 8), new(8, 18, 2),
+            };
+            var synthIdx = new int[] { 0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7 };
+            var synthBvh = new SionTriangleBvh(synthPos, synthIdx);
+            Assert.True(synthBvh.RaycastVerticalHighest(5f, 5f, out float synthTop, out _, minNormalY: 0.25f));
+            Assert.True(synthBvh.RaycastVerticalLowest(5f, 5f, out float synthLow, out _, minNormalY: 0.25f));
+            Assert.Equal(18f, synthTop, precision: 4);
+            Assert.Equal(10f, synthLow, precision: 4);
+
+            // Real Sion La Sionne / Rhone bridge deck vs riverbed
+            (float bx, float bz)[] bridgeCandidates = { (-33.6f, -48.6f), (-48.1f, -53.0f), (396.9f, 250.5f), (1.4f, -29.3f) };
+            bool checkedBridge = false;
+            foreach (var (bx, bz) in bridgeCandidates)
+            {
+                if (!sion.IsWaterAt(bx, bz)) continue;
+                if (ground.TrySampleGroundLowest(bx, bz, out float bedY, out _, 0.25f) &&
+                    ground.TrySampleGroundHighest(bx, bz, out float deckY, out _, 0.25f) &&
+                    deckY > bedY + 0.25f)
+                {
+                    float onDeckY = deckY + MatchRules.GetRideHeight(Catalog.Mule);
+                    float onBedY = bedY + MatchRules.GetRideHeight(Catalog.Mule);
+                    Assert.False(MatchState.IsPointWadingInWater(sion, terrain, Catalog.Mule, bx, onDeckY, bz, isGroundedActive: true));
+                    Assert.True(MatchState.IsPointWadingInWater(sion, terrain, Catalog.Mule, bx, onBedY, bz, isGroundedActive: true));
+                    checkedBridge = true;
+                }
+            }
+            Assert.True(checkedBridge, "Expected at least one Sion bridge over water with Lowest < Highest");
+        }
+
+        [Fact]
+        public void SionGroundCut3a_SlopedGroundDriveAndBridgeCrossing_WithoutStreetLiftOrHeightfields()
+        {
+            using var session = new ArenaSession(seed: 42, ArenaMapKind.Sion, slot0Human: true, skipInitialDrop: true);
+            var player = session.State.Contenders[0];
+            Assert.True(session.State.Terrain.IsTinMode);
+            Assert.Equal(0, session.TileSync.ResidentTileCount);
+
+            // Place wheeled contender on sloped Rue du Grand-Pont and drive 30 ticks
+            const float gx = -178f;
+            const float gz = -260f;
+            session.SetContenderPose(player.Id, gx, gz, yaw: 0f);
+            float startX = player.X;
+            float startZ = player.Z;
+            for (int t = 0; t < 30; t++)
+            {
+                session.SetHumanInput(0, new PlayerInput(
+                    Throttle: 1f,
+                    Steer: 0f,
+                    AimWorldX: gx,
+                    AimWorldZ: gz + 50f,
+                    Fire: false,
+                    InteractPickup: false,
+                    Brake: false));
+                session.Step();
+            }
+
+            float disp = MathF.Sqrt((player.X - startX) * (player.X - startX) + (player.Z - startZ) * (player.Z - startZ));
+            Assert.True(disp > 1.5f, $"Expected smooth TIN drive without streetLift, got disp={disp:F2}m");
+            float expectedGroundY = session.State.Terrain.SampleHeight(player.X, player.Z);
+            float rideH = MatchRules.GetRideHeight(player.Grid.Spec);
+            Assert.InRange(player.Y, expectedGroundY + rideH - 0.35f, expectedGroundY + rideH + 0.55f);
+            Assert.Equal(0, session.TileSync.ResidentTileCount);
         }
     }
 }

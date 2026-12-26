@@ -1032,7 +1032,14 @@ namespace RustToDust.Tests
             session.TileSync.FlushDirtyHeightfields(session.World, session.State.Terrain, maxTilesPerTick: 16);
 
             float postTerrY = session.State.Terrain.SampleHeight(cx, cz);
-            Assert.True(postTerrY < preTerrY - 0.85f, $"Expected terrain height to depress >0.85m, got {preTerrY:F2}->{postTerrY:F2}");
+            if (session.State.Terrain.IsTinMode)
+            {
+                Assert.InRange(MathF.Abs(postTerrY - preTerrY), 0f, 1e-4f);
+            }
+            else
+            {
+                Assert.True(postTerrY < preTerrY - 0.85f, $"Expected terrain height to depress >0.85m, got {preTerrY:F2}->{postTerrY:F2}");
+            }
 
             var postRay = session.CastStaticWorldRayClosest(new Vector3(cx, preTerrY + 4f, cz), new Vector3(0f, -8f, 0f));
             Assert.True(postRay.Hit && Box3DPhysicsTileSync.IsStreetTileStableId(postRay.StableId),

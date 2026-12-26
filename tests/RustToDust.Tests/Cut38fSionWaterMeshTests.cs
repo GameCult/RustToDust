@@ -72,8 +72,13 @@ namespace RustToDust.Tests
                         coveredLaSionne = true;
                     }
 
-                    float bedY = sion.SampleBaseDemBilinear(p.X, p.Z);
-                    float streetY = sion.Streets.SampleStreetMaxY(p.X, p.Z);
+                    bool hasGround = sion.Ground.PopulatedTileCount > 0;
+                    float bedY = hasGround && sion.Ground.TrySampleGroundLowest(p.X, p.Z, out float lowY, out _, 0.25f)
+                        ? lowY
+                        : sion.SampleBaseDemBilinear(p.X, p.Z);
+                    float streetY = hasGround
+                        ? sion.Ground.SampleGroundMaxY(p.X, p.Z, 0.25f)
+                        : sion.Streets.SampleStreetMaxY(p.X, p.Z);
                     bool underBridge = float.IsFinite(streetY) && streetY > bedY + 0.25f;
                     if (underBridge)
                     {
@@ -131,7 +136,8 @@ namespace RustToDust.Tests
             Assert.True(sionneFlowSamples > 5, "Expected La Sionne flow samples");
             Assert.Equal(0, sionneFlowBad);
 
-            // Pin La Sionne canal water surface flatness (wall-lip DEM spikes must not pull water up retaining walls)
+            // Pin La Sionne canal water surface flatness (wall-lip spikes > 20m must not pull water up retaining walls;
+            // natural downstream bed slope across this 30m reach is ~1.36m on ground_sion.rsgd)
             float minSionneY = float.PositiveInfinity, maxSionneY = float.NegativeInfinity;
             foreach (var chunk in chunks)
             {
@@ -145,7 +151,7 @@ namespace RustToDust.Tests
                     }
                 }
             }
-            Assert.True(maxSionneY - minSionneY < 1.25f,
+            Assert.True(maxSionneY - minSionneY < 1.50f,
                 $"Expected flat La Sionne canal surface, got Y span [{minSionneY:F2}, {maxSionneY:F2}]");
         }
     }

@@ -141,6 +141,7 @@ namespace RustToDust.Tests
             Assert.True(client.IsJoined, "Timed Sion join failed");
             Assert.Equal(MatchPhase.Lobby, client.ViewState.Phase);
             Assert.Equal(0, client.PredTileSync.ResidentTileCount);
+            Assert.Equal(0, client.PredTileSync.ResidentStreetTileCount);
             Assert.False(client.ViewState.HasNavigation);
             Assert.Null(client.ViewState.Nav);
             Assert.Null(client.ViewState.Occupancy);
@@ -184,6 +185,7 @@ namespace RustToDust.Tests
             Assert.True(client.IsJoined);
             Assert.Equal(MatchPhase.Lobby, client.ViewState.Phase);
             Assert.Equal(0, client.PredTileSync.ResidentTileCount);
+            Assert.Equal(0, client.PredTileSync.ResidentStreetTileCount);
 
             Assert.True(host.LaunchFromLobby(client.LocalContenderId));
             Assert.True(host.LaunchFromLobby(client.LocalContenderId));
@@ -196,7 +198,15 @@ namespace RustToDust.Tests
             }
 
             Assert.Equal(MatchPhase.Active, client.ViewState.Phase);
-            Assert.InRange(client.PredTileSync.ResidentTileCount, 1, 9);
+            if (client.ViewState.Terrain.IsTinMode)
+            {
+                Assert.Equal(0, client.PredTileSync.ResidentTileCount);
+                Assert.InRange(client.PredTileSync.ResidentStreetTileCount, 1, 9);
+            }
+            else
+            {
+                Assert.InRange(client.PredTileSync.ResidentTileCount, 1, 9);
+            }
         }
 
         [Fact]
