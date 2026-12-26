@@ -71,7 +71,7 @@ namespace RustToDust.Ymir
         private readonly ConcurrentDictionary<int, Box3DCompiledMesh> _precompiledStreets = new();
         private TerrainField? _precompiledTerrain;
         private SionCityCatalog? _precompiledBuildingCatalog;
-        private SionStreetCatalog? _precompiledStreetCatalog;
+        private object? _precompiledStreetCatalog;
         private CancellationTokenSource? _warmCts;
         private ManualResetEventSlim? _warmStopSignal;
         private Task? _warmTask;
@@ -263,9 +263,31 @@ namespace RustToDust.Ymir
             ReadOnlySpan<(float X, float Z)> focusPoints,
             int maxWorkers = 2)
         {
+            StartBackgroundCollisionWarmCore(terrain, city, ground: null, streets, focusPoints, maxWorkers);
+        }
+
+        public void StartBackgroundCollisionWarm(
+            TerrainField? terrain,
+            SionCityCatalog? city,
+            SionGroundCatalog? ground,
+            ReadOnlySpan<(float X, float Z)> focusPoints,
+            int maxWorkers = 2)
+        {
+            StartBackgroundCollisionWarmCore(terrain, city, ground, streets: null, focusPoints, maxWorkers);
+        }
+
+        private void StartBackgroundCollisionWarmCore(
+            TerrainField? terrain,
+            SionCityCatalog? city,
+            SionGroundCatalog? ground,
+            SionStreetCatalog? streets,
+            ReadOnlySpan<(float X, float Z)> focusPoints,
+            int maxWorkers)
+        {
             Task task = WarmIntactCollisionCoreAsync(
                 terrain,
                 city,
+                ground,
                 streets,
                 focusPoints,
                 CancellationToken.None,
@@ -295,7 +317,30 @@ namespace RustToDust.Ymir
             return WarmIntactCollisionCoreAsync(
                 terrain: null,
                 city,
+                ground: null,
                 streets,
+                singleFocus,
+                cancellationToken,
+                maxWorkers,
+                initialDelayMs: 0,
+                interTileYieldMs: 0);
+        }
+
+        public Task WarmIntactCollisionAsync(
+            SionCityCatalog? city,
+            SionGroundCatalog? ground,
+            float focusX,
+            float focusZ,
+            CancellationToken cancellationToken = default,
+            int maxWorkers = 2)
+        {
+            Span<(float X, float Z)> singleFocus = stackalloc (float X, float Z)[1];
+            singleFocus[0] = (focusX, focusZ);
+            return WarmIntactCollisionCoreAsync(
+                terrain: null,
+                city,
+                ground,
+                streets: null,
                 singleFocus,
                 cancellationToken,
                 maxWorkers,
@@ -313,7 +358,26 @@ namespace RustToDust.Ymir
             WarmIntactCollisionCoreAsync(
                 terrain,
                 city,
+                ground: null,
                 streets,
+                focusPoints,
+                cancellationToken,
+                maxWorkers,
+                initialDelayMs: 0,
+                interTileYieldMs: 0);
+
+        public Task WarmIntactCollisionAsync(
+            TerrainField? terrain,
+            SionCityCatalog? city,
+            SionGroundCatalog? ground,
+            ReadOnlySpan<(float X, float Z)> focusPoints,
+            CancellationToken cancellationToken = default,
+            int maxWorkers = 2) =>
+            WarmIntactCollisionCoreAsync(
+                terrain,
+                city,
+                ground,
+                streets: null,
                 focusPoints,
                 cancellationToken,
                 maxWorkers,
@@ -343,6 +407,7 @@ namespace RustToDust.Ymir
         private Task WarmIntactCollisionCoreAsync(
             TerrainField? terrain,
             SionCityCatalog? city,
+            SionGroundCatalog? ground,
             SionStreetCatalog? streets,
             ReadOnlySpan<(float X, float Z)> focusPoints,
             CancellationToken cancellationToken,
@@ -352,8 +417,10 @@ namespace RustToDust.Ymir
         {
             bool hasTerrain = terrain is { IsHeightmapMode: true };
             bool hasCity = city is not null;
-            bool hasStreets = streets is not null && streets.PopulatedTileCount > 0;
-            if ((!hasTerrain && !hasCity && !hasStreets) ||
+            bool hasGround = ground is not null && ground.PopulatedTileCount > 0;
+            bool hasStreets = !hasGround && streets is not null && streets.PopulatedTileCount > 0;
+            object? streetSource = hasGround ? ground : (hasStreets ? streets : null);
+            if ((!hasTerrain && !hasCity && streetSource is null) ||
                 cancellationToken.IsCancellationRequested ||
                 Volatile.Read(ref _disposed) != 0)
             {
@@ -388,10 +455,10 @@ namespace RustToDust.Ymir
                         DisposeAndClearMeshesLocked(_precompiledBuildings);
                         Volatile.Write(ref _precompiledBuildingCatalog, city);
                     }
-                    if (!ReferenceEquals(_precompiledStreetCatalog, streets))
+                    if (!ReferenceEquals(_precompiledStreetCatalog, streetSource))
                     {
                         DisposeAndClearMeshesLocked(_precompiledStreets);
-                        Volatile.Write(ref _precompiledStreetCatalog, streets);
+                        Volatile.Write(ref _precompiledStreetCatalog, streetSource);
                     }
                 }
 
@@ -445,7 +512,27 @@ namespace RustToDust.Ymir
                     }
                 }
             }
-            if (hasStreets)
+            if (hasGround)
+            {
+                const int grid = SionGroundCatalog.TileGrid;
+                const float tileSize = SionGroundCatalog.TileSizeMeters;
+                const float half = SionGroundCatalog.ArenaHalfExtent;
+                for (int tz = 0; tz < grid; tz++)
+                {
+                    float cz = -half + (tz + 0.5f) * tileSize;
+                    for (int tx = 0; tx < grid; tx++)
+                    {
+                        int idx = tz * grid + tx;
+                        if (!ground!.HasTileCollision(tx, tz) || _precompiledStreets.ContainsKey(idx))
+                        {
+                            continue;
+                        }
+                        float cx = -half + (tx + 0.5f) * tileSize;
+                        work.Add((WarmTileKind.Street, tx, tz, idx, MinDistSqToFocus(cx, cz, focusPoints)));
+                    }
+                }
+            }
+            else if (hasStreets)
             {
                 const int grid = SionStreetCatalog.TileGrid;
                 const float tileSize = SionStreetCatalog.TileSizeMeters;
@@ -605,9 +692,11 @@ namespace RustToDust.Ymir
                                         }
                                     }
                                 }
-                                else if (item.Kind == WarmTileKind.Street && streets is not null)
+                                else if (item.Kind == WarmTileKind.Street && streetSource is not null)
                                 {
-                                    bool ok = streets.BuildTileCollisionMesh(item.Tx, item.Tz, localVerts, localIndices);
+                                    bool ok = hasGround
+                                        ? ground!.BuildTileCollisionMesh(item.Tx, item.Tz, localVerts, localIndices)
+                                        : streets!.BuildTileCollisionMesh(item.Tx, item.Tz, localVerts, localIndices);
                                     if (ok &&
                                         localIndices.Count >= 3 &&
                                         !ct.IsCancellationRequested &&
@@ -621,7 +710,7 @@ namespace RustToDust.Ymir
                                         {
                                             if (Volatile.Read(ref _disposed) == 0 &&
                                                 !ct.IsCancellationRequested &&
-                                                ReferenceEquals(_precompiledStreetCatalog, streets))
+                                                ReferenceEquals(_precompiledStreetCatalog, streetSource))
                                             {
                                                 stored = _precompiledStreets.TryAdd(item.Idx, compiledMesh);
                                             }
@@ -869,7 +958,7 @@ namespace RustToDust.Ymir
 
         public bool HasResidentFloorOrBuildingNear(TerrainField terrain, float worldX, float worldZ, float marginMeters = 6f)
         {
-            if (!terrain.IsHeightmapMode)
+            if (!terrain.IsHeightmapMode && !terrain.IsTinMode)
             {
                 return true;
             }
@@ -886,7 +975,7 @@ namespace RustToDust.Ymir
                 for (int tx = minTx; tx <= maxTx; tx++)
                 {
                     int idx = tz * grid + tx;
-                    if (_residentFlags[idx] || _buildingResidentFlags[idx])
+                    if (_residentFlags[idx] || _streetResidentFlags[idx] || _buildingResidentFlags[idx])
                     {
                         return true;
                     }
@@ -897,19 +986,22 @@ namespace RustToDust.Ymir
 
         public bool HasResidentHeightfieldAt(TerrainField terrain, float worldX, float worldZ)
         {
-            if (!terrain.IsHeightmapMode)
+            if (!terrain.IsHeightmapMode && !terrain.IsTinMode)
             {
                 return true;
             }
             terrain.MapWorldToTile(worldX, worldZ, out int tx, out int tz);
-            return (uint)tx < (uint)terrain.TileGridCount &&
-                   (uint)tz < (uint)terrain.TileGridCount &&
-                   _residentFlags[tz * terrain.TileGridCount + tx];
+            if ((uint)tx >= (uint)terrain.TileGridCount || (uint)tz >= (uint)terrain.TileGridCount)
+            {
+                return false;
+            }
+            int idx = tz * terrain.TileGridCount + tx;
+            return terrain.IsTinMode ? _streetResidentFlags[idx] : _residentFlags[idx];
         }
 
         public bool HasResidentBuildingNear(TerrainField terrain, float worldX, float worldZ, float marginMeters = 6f)
         {
-            if (!terrain.IsHeightmapMode)
+            if (!terrain.IsHeightmapMode && !terrain.IsTinMode)
             {
                 return false;
             }
@@ -3243,6 +3335,36 @@ namespace RustToDust.Ymir
 
         public void SyncNeededStreetTiles(
             Box3DSoaWorld world,
+            SionGroundCatalog? ground,
+            ReadOnlySpan<bool> needed,
+            ReadOnlySpan<bool> immediate = default,
+            int maxNewPrefetchPerTick = int.MaxValue,
+            TerrainField? terrain = null,
+            int maxImmediatePerTick = int.MaxValue,
+            ReadOnlySpan<(float X, float Z)> focusPoints = default,
+            bool asyncPrefetchFallback = false)
+        {
+            if (ground is null || ground.PopulatedTileCount == 0)
+            {
+                return;
+            }
+            SyncNeededGroundOrStreetTilesCore(
+                world,
+                ground,
+                streets: null,
+                ground,
+                SionGroundCatalog.TileGrid,
+                SionGroundCatalog.TileSizeMeters,
+                SionGroundCatalog.ArenaHalfExtent,
+                needed,
+                immediate,
+                maxNewPrefetchPerTick,
+                maxImmediatePerTick,
+                focusPoints);
+        }
+
+        public void SyncNeededStreetTiles(
+            Box3DSoaWorld world,
             SionStreetCatalog? streets,
             ReadOnlySpan<bool> needed,
             ReadOnlySpan<bool> immediate = default,
@@ -3256,8 +3378,35 @@ namespace RustToDust.Ymir
             {
                 return;
             }
+            SyncNeededGroundOrStreetTilesCore(
+                world,
+                streets,
+                streets,
+                ground: null,
+                SionStreetCatalog.TileGrid,
+                SionStreetCatalog.TileSizeMeters,
+                SionStreetCatalog.ArenaHalfExtent,
+                needed,
+                immediate,
+                maxNewPrefetchPerTick,
+                maxImmediatePerTick,
+                focusPoints);
+        }
 
-            const int grid = SionStreetCatalog.TileGrid;
+        private void SyncNeededGroundOrStreetTilesCore(
+            Box3DSoaWorld world,
+            object sourceKey,
+            SionStreetCatalog? streets,
+            SionGroundCatalog? ground,
+            int grid,
+            float tileSize,
+            float half,
+            ReadOnlySpan<bool> needed,
+            ReadOnlySpan<bool> immediate,
+            int maxNewPrefetchPerTick,
+            int maxImmediatePerTick,
+            ReadOnlySpan<(float X, float Z)> focusPoints)
+        {
             _streetSyncTick++;
             for (int tz = 0; tz < grid; tz++)
             {
@@ -3290,12 +3439,12 @@ namespace RustToDust.Ymir
                 Span<int> immIndices = stackalloc int[MaxTiles];
                 Span<float> immDistSq = stackalloc float[MaxTiles];
                 int immCount = CollectImmediateCandidates(
-                    grid, SionStreetCatalog.TileSizeMeters, SionStreetCatalog.ArenaHalfExtent,
+                    grid, tileSize, half,
                     immediate, _streetTileActivated, focusPoints, immIndices, immDistSq);
                 while (immediateBuilt < maxImmediatePerTick && immCount > 0)
                 {
                     int idx = PopBestCandidate(immIndices, immDistSq, ref immCount);
-                    if (EnsureStreetTileResident(world, streets, idx % grid, idx / grid, terrain))
+                    if (EnsureGroundOrStreetTileResidentCore(world, sourceKey, ground, streets, grid, idx % grid, idx / grid))
                     {
                         immediateBuilt++;
                     }
@@ -3322,7 +3471,7 @@ namespace RustToDust.Ymir
                     int idx = tz * grid + tx;
                     if (needed[idx] && !_streetTileActivated[idx])
                     {
-                        if (EnsureStreetTileResident(world, streets, tx, tz, terrain))
+                        if (EnsureGroundOrStreetTileResidentCore(world, sourceKey, ground, streets, grid, tx, tz))
                         {
                             newPrefetch++;
                         }
@@ -3331,18 +3480,39 @@ namespace RustToDust.Ymir
             }
         }
 
+        public bool EnsureStreetTileResident(Box3DSoaWorld world, SionGroundCatalog? ground, int tx, int tz, TerrainField? terrain = null)
+        {
+            if (ground is null || ground.PopulatedTileCount == 0)
+            {
+                return false;
+            }
+            return EnsureGroundOrStreetTileResidentCore(world, ground, ground, streets: null, SionGroundCatalog.TileGrid, tx, tz);
+        }
+
         public bool EnsureStreetTileResident(Box3DSoaWorld world, SionStreetCatalog? streets, int tx, int tz, TerrainField? terrain = null)
         {
             if (streets is null || streets.PopulatedTileCount == 0)
             {
                 return false;
             }
-            if ((uint)tx >= (uint)SionStreetCatalog.TileGrid || (uint)tz >= (uint)SionStreetCatalog.TileGrid)
+            return EnsureGroundOrStreetTileResidentCore(world, streets, ground: null, streets, SionStreetCatalog.TileGrid, tx, tz);
+        }
+
+        private bool EnsureGroundOrStreetTileResidentCore(
+            Box3DSoaWorld world,
+            object sourceKey,
+            SionGroundCatalog? ground,
+            SionStreetCatalog? streets,
+            int grid,
+            int tx,
+            int tz)
+        {
+            if ((uint)tx >= (uint)grid || (uint)tz >= (uint)grid)
             {
                 return false;
             }
 
-            int idx = tz * SionStreetCatalog.TileGrid + tx;
+            int idx = tz * grid + tx;
             _streetLastUsedTick[idx] = _streetSyncTick;
             if (_streetTileActivated[idx])
             {
@@ -3350,7 +3520,7 @@ namespace RustToDust.Ymir
             }
 
             if (!_streetResidentFlags[idx] &&
-                ReferenceEquals(Volatile.Read(ref _precompiledStreetCatalog), streets) &&
+                ReferenceEquals(Volatile.Read(ref _precompiledStreetCatalog), sourceKey) &&
                 _precompiledStreets.ContainsKey(idx))
             {
                 if (world.FreeBodySlots < 4)
@@ -3381,7 +3551,9 @@ namespace RustToDust.Ymir
                 }
             }
 
-            bool hasMesh = streets.BuildTileCollisionMesh(tx, tz, _scratchStreetVerts, _scratchStreetIndices);
+            bool hasMesh = ground is not null
+                ? ground.BuildTileCollisionMesh(tx, tz, _scratchStreetVerts, _scratchStreetIndices)
+                : streets!.BuildTileCollisionMesh(tx, tz, _scratchStreetVerts, _scratchStreetIndices);
             if (hasMesh)
             {
                 if (world.FreeBodySlots < 4)
@@ -3408,6 +3580,19 @@ namespace RustToDust.Ymir
             return true;
         }
 
+        public bool EnsureStreetTileResidentForWorldPos(Box3DSoaWorld world, SionGroundCatalog? ground, float worldX, float worldZ, TerrainField? terrain = null)
+        {
+            if (ground is null || ground.PopulatedTileCount == 0)
+            {
+                return false;
+            }
+            const int grid = SionGroundCatalog.TileGrid;
+            const float half = SionGroundCatalog.ArenaHalfExtent;
+            int tx = Math.Clamp((int)MathF.Floor((worldX + half) / SionGroundCatalog.TileSizeMeters), 0, grid - 1);
+            int tz = Math.Clamp((int)MathF.Floor((worldZ + half) / SionGroundCatalog.TileSizeMeters), 0, grid - 1);
+            return EnsureGroundOrStreetTileResidentCore(world, ground, ground, streets: null, grid, tx, tz);
+        }
+
         public bool EnsureStreetTileResidentForWorldPos(Box3DSoaWorld world, SionStreetCatalog? streets, float worldX, float worldZ, TerrainField? terrain = null)
         {
             if (streets is null || streets.PopulatedTileCount == 0)
@@ -3418,7 +3603,31 @@ namespace RustToDust.Ymir
             const float half = SionStreetCatalog.ArenaHalfExtent;
             int tx = Math.Clamp((int)MathF.Floor((worldX + half) / SionStreetCatalog.TileSizeMeters), 0, grid - 1);
             int tz = Math.Clamp((int)MathF.Floor((worldZ + half) / SionStreetCatalog.TileSizeMeters), 0, grid - 1);
-            return EnsureStreetTileResident(world, streets, tx, tz, terrain);
+            return EnsureGroundOrStreetTileResidentCore(world, streets, ground: null, streets, grid, tx, tz);
+        }
+
+        public void SyncStreetWindow(
+            Box3DSoaWorld world,
+            SionGroundCatalog? ground,
+            float centerX,
+            float centerZ,
+            int halfTileRadius = 1)
+        {
+            if (ground is null || ground.PopulatedTileCount == 0)
+            {
+                return;
+            }
+            SyncGroundOrStreetWindowCore(
+                world,
+                ground,
+                ground,
+                streets: null,
+                SionGroundCatalog.TileGrid,
+                SionGroundCatalog.TileSizeMeters,
+                SionGroundCatalog.ArenaHalfExtent,
+                centerX,
+                centerZ,
+                halfTileRadius);
         }
 
         public void SyncStreetWindow(
@@ -3432,10 +3641,33 @@ namespace RustToDust.Ymir
             {
                 return;
             }
+            SyncGroundOrStreetWindowCore(
+                world,
+                streets,
+                ground: null,
+                streets,
+                SionStreetCatalog.TileGrid,
+                SionStreetCatalog.TileSizeMeters,
+                SionStreetCatalog.ArenaHalfExtent,
+                centerX,
+                centerZ,
+                halfTileRadius);
+        }
 
-            const int grid = SionStreetCatalog.TileGrid;
-            int cx = Math.Clamp((int)MathF.Floor((centerX + SionStreetCatalog.ArenaHalfExtent) / SionStreetCatalog.TileSizeMeters), 0, grid - 1);
-            int cz = Math.Clamp((int)MathF.Floor((centerZ + SionStreetCatalog.ArenaHalfExtent) / SionStreetCatalog.TileSizeMeters), 0, grid - 1);
+        private void SyncGroundOrStreetWindowCore(
+            Box3DSoaWorld world,
+            object sourceKey,
+            SionGroundCatalog? ground,
+            SionStreetCatalog? streets,
+            int grid,
+            float tileSize,
+            float half,
+            float centerX,
+            float centerZ,
+            int halfTileRadius)
+        {
+            int cx = Math.Clamp((int)MathF.Floor((centerX + half) / tileSize), 0, grid - 1);
+            int cz = Math.Clamp((int)MathF.Floor((centerZ + half) / tileSize), 0, grid - 1);
             int minTx = Math.Max(0, cx - halfTileRadius);
             int maxTx = Math.Min(grid - 1, cx + halfTileRadius);
             int minTz = Math.Max(0, cz - halfTileRadius);
@@ -3470,14 +3702,14 @@ namespace RustToDust.Ymir
                         _streetLastUsedTick[idx] = _streetSyncTick;
                         continue;
                     }
-                    EnsureStreetTileResident(world, streets, tx, tz);
+                    EnsureGroundOrStreetTileResidentCore(world, sourceKey, ground, streets, grid, tx, tz);
                 }
             }
         }
 
         public static void MarkTileRegion(TerrainField terrain, Span<bool> needed, float worldX, float worldZ, int halfTileRadius)
         {
-            if (!terrain.IsHeightmapMode)
+            if (!terrain.IsHeightmapMode && !terrain.IsTinMode)
             {
                 return;
             }
@@ -3500,7 +3732,7 @@ namespace RustToDust.Ymir
 
         public static void MarkTileFootprint(TerrainField terrain, Span<bool> needed, float worldX, float worldZ, float marginMeters)
         {
-            if (!terrain.IsHeightmapMode)
+            if (!terrain.IsHeightmapMode && !terrain.IsTinMode)
             {
                 return;
             }

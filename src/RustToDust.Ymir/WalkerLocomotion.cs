@@ -755,7 +755,7 @@ namespace RustToDust.Ymir
         }
 
         private static bool IsDesertFloorSlab(TerrainField terrain, ulong stableId) =>
-            !terrain.IsHeightmapMode && stableId == ArenaSession.GroundStableId;
+            !terrain.IsHeightmapMode && !terrain.IsTinMode && stableId == ArenaSession.GroundStableId;
 
         private static bool IsHeightfieldStableId(ulong stableId) =>
             stableId == ArenaSession.GroundStableId ||
@@ -4460,7 +4460,7 @@ namespace RustToDust.Ymir
             }
 
             // Desert/underground normal deflection: when penetrating heightfield-less terrain, deflect inward velocity along groundN
-            if (!ws.IsScrambleClimbing && !centerHit.FromStaticBoxOrMesh && (!terrain.IsHeightmapMode || bottomClearance < -0.05f) && bottomClearance < 0.02f)
+            if (!ws.IsScrambleClimbing && !centerHit.FromStaticBoxOrMesh && ((!terrain.IsHeightmapMode && !terrain.IsTinMode) || bottomClearance < -0.05f) && bottomClearance < 0.02f)
             {
                 float vDotN = Vector3.Dot(vel, groundN);
                 if (vDotN < 0f)

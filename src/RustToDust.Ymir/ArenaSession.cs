@@ -278,11 +278,22 @@ namespace RustToDust.Ymir
                 {
                     focusPoints[0] = (0f, 0f);
                 }
-                _tileSync.StartBackgroundCollisionWarm(
-                    State.Terrain,
-                    State.SionCity.Catalog,
-                    State.SionMap?.Streets,
-                    focusPoints);
+                if (State.SionMap?.Ground is { PopulatedTileCount: > 0 } ground)
+                {
+                    _tileSync.StartBackgroundCollisionWarm(
+                        State.Terrain,
+                        State.SionCity.Catalog,
+                        ground,
+                        focusPoints);
+                }
+                else
+                {
+                    _tileSync.StartBackgroundCollisionWarm(
+                        State.Terrain,
+                        State.SionCity.Catalog,
+                        State.SionMap?.Streets,
+                        focusPoints);
+                }
             }
         }
 
@@ -1070,9 +1081,23 @@ namespace RustToDust.Ymir
                 _contenderBodies.Remove(contenderId);
             }
             _contenderWalkers.Remove(contenderId);
-            if (State.Terrain.IsHeightmapMode)
+            if (State.Terrain.IsHeightmapMode || State.Terrain.IsTinMode)
             {
-                _tileSync.EnsureTileRegion(_world, State.Terrain, x, z, halfTileRadius: 1);
+                if (State.Terrain.IsHeightmapMode)
+                {
+                    _tileSync.EnsureTileRegion(_world, State.Terrain, x, z, halfTileRadius: 1);
+                }
+                if (State.Terrain.IsTinMode && State.SionMap?.Ground is { PopulatedTileCount: > 0 } ground)
+                {
+                    State.Terrain.MapWorldToTile(x, z, out int cx, out int cz);
+                    for (int tz = Math.Max(0, cz - 1); tz <= Math.Min(SionGroundCatalog.TileGrid - 1, cz + 1); tz++)
+                    {
+                        for (int tx = Math.Max(0, cx - 1); tx <= Math.Min(SionGroundCatalog.TileGrid - 1, cx + 1); tx++)
+                        {
+                            _tileSync.EnsureStreetTileResident(_world, ground, tx, tz, State.Terrain);
+                        }
+                    }
+                }
                 if (State.SionCity is not null)
                 {
                     _tileSync.EnsureBuildingTileResidentForWorldPos(_world, State.SionCity, x, z, rebuildDirtyResident: false);
@@ -1777,7 +1802,7 @@ namespace RustToDust.Ymir
                 {
                     _ = WallAssemblyRecipe.LoadValereOrThrow();
                 }
-                if (tileSync is not null && warmAllActors && state.Terrain.IsHeightmapMode)
+                if (tileSync is not null && warmAllActors && (state.Terrain.IsHeightmapMode || state.Terrain.IsTinMode))
                 {
                     Span<bool> needed = stackalloc bool[Box3DPhysicsTileSync.MaxTiles];
                     Span<bool> immediate = stackalloc bool[Box3DPhysicsTileSync.MaxTiles];
@@ -1790,7 +1815,14 @@ namespace RustToDust.Ymir
                     tileSync.SyncNeededFloodlightTiles(world, state.SionFloodlights, needed, immediate);
                     Span<bool> streetNeeded = stackalloc bool[Box3DPhysicsTileSync.MaxTiles];
                     MarkStreetOccupancyTiles(state, streetNeeded);
-                    tileSync.SyncNeededStreetTiles(world, sion.Streets, streetNeeded, immediate, terrain: state.Terrain);
+                    if (sion.Ground.PopulatedTileCount > 0)
+                    {
+                        tileSync.SyncNeededStreetTiles(world, sion.Ground, streetNeeded, immediate, terrain: state.Terrain);
+                    }
+                    else
+                    {
+                        tileSync.SyncNeededStreetTiles(world, sion.Streets, streetNeeded, immediate, terrain: state.Terrain);
+                    }
                 }
 
                 ulong boxId = StaticBoxStableIdBase;
@@ -1887,13 +1919,20 @@ namespace RustToDust.Ymir
             }
             if (c.IsGroundedActive)
             {
-                if (State.Terrain.IsHeightmapMode)
+                if (State.Terrain.IsHeightmapMode || State.Terrain.IsTinMode)
                 {
                     if (c.IsHuman)
                     {
                         _tileSync.EnsureTileRegion(_world, State.Terrain, c.X, c.Z, halfTileRadius: 1, rebuildDirtyResident: false);
                         _tileSync.EnsureBuildingTileResidentForWorldPos(_world, State.SionCity, c.X, c.Z, rebuildDirtyResident: false);
-                        _tileSync.EnsureStreetTileResidentForWorldPos(_world, State.SionMap?.Streets, c.X, c.Z, State.Terrain);
+                        if (State.SionMap?.Ground is { PopulatedTileCount: > 0 } ground)
+                        {
+                            _tileSync.EnsureStreetTileResidentForWorldPos(_world, ground, c.X, c.Z, State.Terrain);
+                        }
+                        else
+                        {
+                            _tileSync.EnsureStreetTileResidentForWorldPos(_world, State.SionMap?.Streets, c.X, c.Z, State.Terrain);
+                        }
                         _tileSync.EnsureTreeTileResident(_world, State.SionTrees,
                             Math.Clamp((int)MathF.Floor((c.X + SionTreeCatalog.ArenaHalfExtent) / SionTreeCatalog.TileSizeMeters), 0, SionTreeCatalog.TileGrid - 1),
                             Math.Clamp((int)MathF.Floor((c.Z + SionTreeCatalog.ArenaHalfExtent) / SionTreeCatalog.TileSizeMeters), 0, SionTreeCatalog.TileGrid - 1));
@@ -1905,7 +1944,14 @@ namespace RustToDust.Ymir
                     {
                         _tileSync.EnsureTileRegion(_world, State.Terrain, c.X, c.Z, halfTileRadius: 0, rebuildDirtyResident: false);
                         _tileSync.EnsureBuildingTileResidentForWorldPos(_world, State.SionCity, c.X, c.Z, rebuildDirtyResident: false);
-                        _tileSync.EnsureStreetTileResidentForWorldPos(_world, State.SionMap?.Streets, c.X, c.Z, State.Terrain);
+                        if (State.SionMap?.Ground is { PopulatedTileCount: > 0 } ground)
+                        {
+                            _tileSync.EnsureStreetTileResidentForWorldPos(_world, ground, c.X, c.Z, State.Terrain);
+                        }
+                        else
+                        {
+                            _tileSync.EnsureStreetTileResidentForWorldPos(_world, State.SionMap?.Streets, c.X, c.Z, State.Terrain);
+                        }
                     }
                 }
                 SpawnContenderBody(c);
@@ -2146,7 +2192,7 @@ namespace RustToDust.Ymir
 
         private void EnsureActivePhysicsTilesAndFlush()
         {
-            if (!State.Terrain.IsHeightmapMode)
+            if (!State.Terrain.IsHeightmapMode && !State.Terrain.IsTinMode)
             {
                 return;
             }
@@ -2158,14 +2204,17 @@ namespace RustToDust.Ymir
             Span<(float X, float Z)> focusBuf = stackalloc (float, float)[32];
             int focusCount = CollectTileFlushFocusPoints(State, focusBuf);
             ReadOnlySpan<(float X, float Z)> focus = focusBuf.Slice(0, focusCount);
-            _tileSync.SyncNeededTiles(_world, State.Terrain, needed, immediate, maxNewPrefetchPerTick: 1, maxImmediatePerTick: 4, focus);
-            _tileSync.StepDirtyHeightfieldTiles(
-                _world,
-                State.Terrain,
-                _simStepTick,
-                focus,
-                maxSwapsPerTick: 1,
-                asyncWorkerEnabled: _enableBackgroundCollisionWarm);
+            if (State.Terrain.IsHeightmapMode)
+            {
+                _tileSync.SyncNeededTiles(_world, State.Terrain, needed, immediate, maxNewPrefetchPerTick: 1, maxImmediatePerTick: 4, focus);
+                _tileSync.StepDirtyHeightfieldTiles(
+                    _world,
+                    State.Terrain,
+                    _simStepTick,
+                    focus,
+                    maxSwapsPerTick: 1,
+                    asyncWorkerEnabled: _enableBackgroundCollisionWarm);
+            }
             if (State.SionCity is not null)
             {
                 _tileSync.SyncNeededBuildingTiles(_world, State.SionCity, neededBldg, immediateBldg, maxNewPrefetchPerTick: 2, maxImmediatePerTick: 2, focus, asyncPrefetchFallback: _enableBackgroundCollisionWarm);
@@ -2192,7 +2241,13 @@ namespace RustToDust.Ymir
                     maxSwapsPerTick: 1,
                     asyncWorkerEnabled: _enableBackgroundCollisionWarm);
             }
-            if (State.SionMap is { Streets.PopulatedTileCount: > 0 })
+            if (State.SionMap is { Ground.PopulatedTileCount: > 0 })
+            {
+                Span<bool> streetNeeded = stackalloc bool[Box3DPhysicsTileSync.MaxTiles];
+                MarkStreetOccupancyTiles(State, streetNeeded);
+                _tileSync.SyncNeededStreetTiles(_world, State.SionMap.Ground, streetNeeded, immediate, maxNewPrefetchPerTick: 1, State.Terrain, maxImmediatePerTick: 2, focus, asyncPrefetchFallback: _enableBackgroundCollisionWarm);
+            }
+            else if (State.SionMap is { Streets.PopulatedTileCount: > 0 })
             {
                 Span<bool> streetNeeded = stackalloc bool[Box3DPhysicsTileSync.MaxTiles];
                 MarkStreetOccupancyTiles(State, streetNeeded);
@@ -3967,7 +4022,7 @@ namespace RustToDust.Ymir
 
                 if (settledBody)
                 {
-                    bool residentSionHf = State.Terrain.IsHeightmapMode &&
+                    bool residentSionHf = (State.Terrain.IsHeightmapMode || State.Terrain.IsTinMode) &&
                         _tileSync.HasResidentHeightfieldAt(State.Terrain, pos.X, pos.Z);
 
                     if (residentSionHf)
@@ -4100,7 +4155,7 @@ namespace RustToDust.Ymir
             float physHalfH = GetPhysicsHalfHeight(spec);
             bool modified = false;
 
-            bool isHeightmap = terrain.IsHeightmapMode;
+            bool isHeightmap = terrain.IsHeightmapMode || terrain.IsTinMode;
             if (!isHeightmap)
             {
                 if (spec.IsVtol)
@@ -4381,7 +4436,7 @@ namespace RustToDust.Ymir
             EnforceGroundAndIntactBuildingContainment();
 
             var view = _world.View;
-            bool isHeightmap = State.Terrain.IsHeightmapMode;
+            bool isHeightmap = State.Terrain.IsHeightmapMode || State.Terrain.IsTinMode;
             float nearEdge = State.Terrain.MapHalfExtent - 16f;
             var sionCity = State.SionCity;
 
@@ -4749,9 +4804,12 @@ namespace RustToDust.Ymir
             terrainNormal = new Vector3(nx, ny, nz);
 
             bool isSion = mapKind == ArenaMapKind.Sion;
+            bool isTin = terrain.IsTinMode;
             float ghCenterRaw = terrain.SampleHeight(pos.X, pos.Z);
             float centerGap = (pos.Y - spec.HalfHeight) - ghCenterRaw;
-            bool checkRoofSupport = isSion && centerGap > 1.5f && world is not null;
+            bool checkRoofSupport = isSion && world is not null &&
+                (centerGap > 1.5f || (isTin && ghCenterRaw > pos.Y + 0.5f));
+            bool centerUnderOverpass = isTin && ghCenterRaw > pos.Y + 0.5f;
             float streetLift = 0f;
             if (checkRoofSupport)
             {
@@ -4767,7 +4825,9 @@ namespace RustToDust.Ymir
                     !centerRoof.StartedSolid &&
                     IsStaticDriveSurfaceStableId(centerRoof.StableId))
                 {
-                    ghCenterRaw = MathF.Max(ghCenterRaw, centerRoof.Point.Y);
+                    ghCenterRaw = centerUnderOverpass
+                        ? centerRoof.Point.Y
+                        : MathF.Max(ghCenterRaw, centerRoof.Point.Y);
                     Vector3 rn = new(centerRoof.Normal.X, centerRoof.Normal.Y, centerRoof.Normal.Z);
                     if (rn.LengthSquared() > 1e-4f)
                     {
@@ -4780,7 +4840,7 @@ namespace RustToDust.Ymir
                     checkRoofSupport = false;
                 }
             }
-            if (!checkRoofSupport && isSion && streets is not null && centerGap <= 1.5f)
+            if (!isTin && !checkRoofSupport && isSion && streets is not null && centerGap <= 1.5f)
             {
                 float streetY = streets.SampleStreetMaxY(pos.X, pos.Z);
                 if (streetY > ghCenterRaw)
@@ -4840,7 +4900,7 @@ namespace RustToDust.Ymir
             {
                 Vector3 r = Vector3.Transform(corners[k], q);
                 Vector3 wp = pos + r;
-                float gh = terrain.SampleHeight(wp.X, wp.Z) + streetLift;
+                float gh = isTin ? terrain.SampleHeight(wp.X, wp.Z) : (terrain.SampleHeight(wp.X, wp.Z) + streetLift);
                 if (checkRoofSupport)
                 {
                     var cornerRoof = world!.CastCapsuleClosest(
@@ -4854,7 +4914,7 @@ namespace RustToDust.Ymir
                         !cornerRoof.StartedSolid &&
                         IsStaticDriveSurfaceStableId(cornerRoof.StableId))
                     {
-                        gh = MathF.Max(gh, cornerRoof.Point.Y);
+                        gh = centerUnderOverpass ? cornerRoof.Point.Y : MathF.Max(gh, cornerRoof.Point.Y);
                     }
                 }
                 float pen = (gh + restTravel) - wp.Y;
@@ -4885,7 +4945,7 @@ namespace RustToDust.Ymir
             {
                 Vector3 r = Vector3.Transform(edgeMidpoints[k], q);
                 Vector3 wp = pos + r;
-                float gh = terrain.SampleHeight(wp.X, wp.Z) + streetLift;
+                float gh = isTin ? terrain.SampleHeight(wp.X, wp.Z) : (terrain.SampleHeight(wp.X, wp.Z) + streetLift);
                 if (checkRoofSupport)
                 {
                     var midRoof = world!.CastCapsuleClosest(
@@ -4899,7 +4959,7 @@ namespace RustToDust.Ymir
                         !midRoof.StartedSolid &&
                         IsStaticDriveSurfaceStableId(midRoof.StableId))
                     {
-                        gh = MathF.Max(gh, midRoof.Point.Y);
+                        gh = centerUnderOverpass ? midRoof.Point.Y : MathF.Max(gh, midRoof.Point.Y);
                     }
                 }
                 float pen = (gh + 0.14f) - wp.Y;

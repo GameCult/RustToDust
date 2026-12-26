@@ -1878,11 +1878,22 @@ namespace RustToDust.Net
             {
                 Span<(float X, float Z)> focusPoints = stackalloc (float X, float Z)[1];
                 focusPoints[0] = (local.X, local.Z);
-                _predTileSync.StartBackgroundCollisionWarm(
-                    _viewState.Terrain,
-                    _viewState.SionCity?.Catalog,
-                    _viewState.SionMap?.Streets,
-                    focusPoints);
+                if (_viewState.SionMap?.Ground is { PopulatedTileCount: > 0 } ground)
+                {
+                    _predTileSync.StartBackgroundCollisionWarm(
+                        _viewState.Terrain,
+                        _viewState.SionCity?.Catalog,
+                        ground,
+                        focusPoints);
+                }
+                else
+                {
+                    _predTileSync.StartBackgroundCollisionWarm(
+                        _viewState.Terrain,
+                        _viewState.SionCity?.Catalog,
+                        _viewState.SionMap?.Streets,
+                        focusPoints);
+                }
             }
         }
 
@@ -4288,7 +4299,11 @@ namespace RustToDust.Net
             {
                 deferredDirty |= _predTileSync.SyncFloodlightWindow(_predWorld, _viewState.SionFloodlights, centerX, centerZ, halfTileRadius: 1, rebuildDirtyResident);
             }
-            if (_viewState.SionMap is { Streets.PopulatedTileCount: > 0 })
+            if (_viewState.SionMap is { Ground.PopulatedTileCount: > 0 })
+            {
+                _predTileSync.SyncStreetWindow(_predWorld, _viewState.SionMap.Ground, centerX, centerZ, halfTileRadius: 1);
+            }
+            else if (_viewState.SionMap is { Streets.PopulatedTileCount: > 0 })
             {
                 _predTileSync.SyncStreetWindow(_predWorld, _viewState.SionMap.Streets, centerX, centerZ, halfTileRadius: 1);
             }
