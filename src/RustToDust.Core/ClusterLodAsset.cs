@@ -86,9 +86,87 @@ namespace RustToDust.Core
         ushort PackedRoofRgb555,
         ushort Reserved);
 
+    public readonly record struct ClodTileBounds(
+        Vector3 BoundsMin,
+        Vector3 BoundsMax);
+
+    /// <summary>
+    /// Single-authority 22-bit kit attribute packing inside <c>ClodVertex24</c> (<c>palRaw</c> + <c>reserved</c>).
+    /// <list type="bullet">
+    /// <item><description><c>reserved</c> bit 15 (<c>0x8000</c>) = <c>isKit</c> (0 on RCGA -> identical to v2, <c>reserved == 0</c>).</description></item>
+    /// <item><description>When <c>isKit == 1</c>: <c>palRaw = kitSlot(0..4) | (isCivic &lt;&lt; 5) | (facadeStyle &lt;&lt; 6)</c>;
+    /// <c>reserved = wallPal(0..4) | (shutterPal &lt;&lt; 5) | (awningChoice &lt;&lt; 10) | (1 &lt;&lt; 15)</c>; <c>packedRoofRgb555 = 0</c>.</description></item>
+    /// </list>
+    /// </summary>
+    public static class ClodKitVertexAttrs
+    {
+        public const ushort IsKitMask = 0x8000;
+        public const byte WindowGlassSlot = 11;
+
+        public static bool IsKit(ushort reserved) => (reserved & IsKitMask) != 0;
+
+        public static byte GetKitSlot(byte palRaw) => (byte)(palRaw & 31);
+
+        public static bool IsKitWindowGlass(byte palRaw, ushort reserved) =>
+            IsKit(reserved) && GetKitSlot(palRaw) == WindowGlassSlot;
+
+        public static void Pack(
+            bool isKit,
+            byte kitSlot,
+            bool isCivic,
+            ConstructiveFacadeStyle facadeStyle,
+            byte wallPal,
+            byte shutterPal,
+            byte awningChoice,
+            out byte palRaw,
+            out ushort reserved)
+        {
+            palRaw = (byte)((kitSlot & 31) | ((isCivic ? 1 : 0) << 5) | (((int)facadeStyle & 3) << 6));
+            if (!isKit)
+            {
+                reserved = 0;
+                return;
+            }
+
+            reserved = (ushort)(
+                (wallPal & 31) |
+                ((shutterPal & 31) << 5) |
+                ((awningChoice & 7) << 10) |
+                IsKitMask);
+        }
+
+        public static void Unpack(
+            byte palRaw,
+            ushort reserved,
+            out bool isKit,
+            out byte kitSlot,
+            out bool isCivic,
+            out ConstructiveFacadeStyle facadeStyle,
+            out byte wallPal,
+            out byte shutterPal,
+            out byte awningChoice)
+        {
+            isKit = (reserved & IsKitMask) != 0;
+            kitSlot = (byte)(palRaw & 31);
+            isCivic = ((palRaw >> 5) & 1) != 0;
+            facadeStyle = (ConstructiveFacadeStyle)((palRaw >> 6) & 3);
+            if (!isKit)
+            {
+                wallPal = 0;
+                shutterPal = 0;
+                awningChoice = 0;
+                return;
+            }
+
+            wallPal = (byte)(reserved & 31);
+            shutterPal = (byte)((reserved >> 5) & 31);
+            awningChoice = (byte)((reserved >> 10) & 7);
+        }
+    }
+
     /// <summary>
     /// Pure-C# reader, screen-error DAG cut selector, resident-fallback cut selector,
-    /// zero-copy page slicer, and CPU vertex decoder for <c>.clod</c> v1/v2 cluster-LOD assets.
+    /// zero-copy page slicer, and CPU vertex decoder for <c>.clod</c> v1/v2/v3 cluster-LOD assets.
     /// Zero Godot dependencies and zero external NuGet dependencies.
     /// </summary>
     public sealed class ClusterLodAsset
@@ -96,9 +174,11 @@ namespace RustToDust.Core
         public const uint Magic = 0x444F4C43u; // "CLOD"
         public const uint FormatVersion = 1u;
         public const uint FormatVersion2 = 2u;
+        public const uint FormatVersion3 = 3u;
         public const int HeaderBytes = 64;
         public const int PageEntryBytes = 32;
         public const int ClusterEntryBytes = 48;
+        public const int TileBoundsEntryBytes = 32;
         public const int Vertex16Stride = 16;
         public const int Vertex24Stride = 24;
 
@@ -111,6 +191,7 @@ namespace RustToDust.Core
 
         private readonly ClodPageDesc[] _pages;
         private readonly ClodCluster[] _clusters;
+        private readonly ClodTileBounds[] _tileBounds;
         private readonly byte[][] _pinnedPages;
         private readonly string? _sourcePath;
         private readonly byte[]? _retainedFileBytes;
@@ -186,6 +267,7 @@ namespace RustToDust.Core
             ClodHeader header,
             ClodPageDesc[] pages,
             ClodCluster[] clusters,
+            ClodTileBounds[] tileBounds,
             byte[][] pinnedPages,
             string? sourcePath,
             byte[]? retainedFileBytes,
@@ -196,6 +278,7 @@ namespace RustToDust.Core
             Header = header;
             _pages = pages;
             _clusters = clusters;
+            _tileBounds = tileBounds;
             _pinnedPages = pinnedPages;
             _sourcePath = sourcePath;
             _retainedFileBytes = retainedFileBytes;
@@ -207,6 +290,7 @@ namespace RustToDust.Core
         public ClodHeader Header { get; }
         public ReadOnlySpan<ClodPageDesc> Pages => _pages;
         public ReadOnlySpan<ClodCluster> Clusters => _clusters;
+        public ReadOnlySpan<ClodTileBounds> TileBounds => _tileBounds;
         public int PageCount => _pages.Length;
         public int ClusterCount => _clusters.Length;
         public int PinnedPageCount => _pinnedPages.Length;
@@ -291,7 +375,7 @@ namespace RustToDust.Core
                 }
 
                 uint version = BinaryPrimitives.ReadUInt32LittleEndian(hdrBuf.Slice(4, 4));
-                if (version is not (FormatVersion or FormatVersion2))
+                if (version is not (FormatVersion or FormatVersion2 or FormatVersion3))
                 {
                     throw new InvalidDataException($"CLOD '{sourceName}' unsupported version {version}.");
                 }
@@ -310,7 +394,18 @@ namespace RustToDust.Core
                 byte vertexStride = version == FormatVersion ? (byte)Vertex16Stride : hdrBuf[61];
                 ushort materialCount = BinaryPrimitives.ReadUInt16LittleEndian(hdrBuf.Slice(62, 2));
 
-                if (vertexStride != Vertex16Stride && vertexStride != Vertex24Stride)
+                if (version == FormatVersion3)
+                {
+                    if (vertexStride != Vertex24Stride)
+                    {
+                        throw new InvalidDataException($"CLOD v3 '{sourceName}' requires VertexStride {Vertex24Stride} (got {vertexStride}).");
+                    }
+                    if (materialCount == 0 || materialCount > 256)
+                    {
+                        throw new InvalidDataException($"CLOD v3 '{sourceName}' invalid TileBounds count {materialCount} (expected 1..256).");
+                    }
+                }
+                else if (vertexStride != Vertex16Stride && vertexStride != Vertex24Stride)
                 {
                     throw new InvalidDataException($"CLOD '{sourceName}' unsupported VertexStride {vertexStride}.");
                 }
@@ -347,7 +442,8 @@ namespace RustToDust.Core
 
                 long pageTableBytes = (long)pageCountU * PageEntryBytes;
                 long clusterTableBytes = (long)clusterCountU * ClusterEntryBytes;
-                long tablesEnd = HeaderBytes + pageTableBytes + clusterTableBytes;
+                long tileTableBytes = version == FormatVersion3 ? (long)materialCount * TileBoundsEntryBytes : 0L;
+                long tablesEnd = HeaderBytes + pageTableBytes + clusterTableBytes + tileTableBytes;
                 if (tablesEnd > fileLength)
                 {
                     throw new InvalidDataException($"CLOD '{sourceName}' truncated tables ({tablesEnd} > {fileLength}).");
@@ -450,6 +546,10 @@ namespace RustToDust.Core
                     {
                         throw new InvalidDataException($"CLOD '{sourceName}' cluster {i} PageId {pageId} >= PageCount {pageCountU}.");
                     }
+                    if (version == FormatVersion3 && matId >= materialCount)
+                    {
+                        throw new InvalidDataException($"CLOD v3 '{sourceName}' cluster {i} tileIdx {matId} >= TileBounds count {materialCount}.");
+                    }
                     if ((pageOff & 15) != 0)
                     {
                         throw new InvalidDataException($"CLOD '{sourceName}' cluster {i} PageDataOffset {pageOff} is not 16-byte aligned.");
@@ -478,6 +578,31 @@ namespace RustToDust.Core
                     throw new InvalidDataException($"CLOD '{sourceName}' root cluster count mismatch ({countedRoots} != {rootClusterCountU}).");
                 }
 
+                // Read per-tile quantization bounds table for v3
+                ClodTileBounds[] tileBounds;
+                if (version == FormatVersion3)
+                {
+                    byte[] tbBuf = new byte[tileTableBytes];
+                    ReadExact(src, tbBuf, sourceName);
+                    tileBounds = new ClodTileBounds[materialCount];
+                    for (int i = 0; i < materialCount; i++)
+                    {
+                        ReadOnlySpan<byte> s = tbBuf.AsSpan(i * TileBoundsEntryBytes, TileBoundsEntryBytes);
+                        var tMin = ReadVec3(s.Slice(0, 12));
+                        var tMax = ReadVec3(s.Slice(16, 12));
+                        if (!IsFiniteVec3(tMin) || !IsFiniteVec3(tMax) ||
+                            tMin.X > tMax.X || tMin.Y > tMax.Y || tMin.Z > tMax.Z)
+                        {
+                            throw new InvalidDataException($"CLOD v3 '{sourceName}' invalid TileBounds[{i}] {tMin}..{tMax}.");
+                        }
+                        tileBounds[i] = new ClodTileBounds(tMin, tMax);
+                    }
+                }
+                else
+                {
+                    tileBounds = Array.Empty<ClodTileBounds>();
+                }
+
                 // Pre-load & CRC-32 verify pinned root pages
                 var pinnedPages = new byte[pinnedPageCountU][];
                 for (int pi = 0; pi < pinnedPages.Length; pi++)
@@ -491,6 +616,7 @@ namespace RustToDust.Core
                     header,
                     pages,
                     clusters,
+                    tileBounds,
                     pinnedPages,
                     retainAllBytes ? null : sourceName,
                     retained,
@@ -834,8 +960,19 @@ namespace RustToDust.Core
 
             GetClusterRawSlices(pageBytes, in c, out var rawVerts, out var rawTris);
 
-            Vector3 bMin = Header.BoundsMin;
-            Vector3 bSpan = Header.BoundsMax - Header.BoundsMin;
+            Vector3 bMin;
+            Vector3 bSpan;
+            if (Header.Version == FormatVersion3)
+            {
+                ref readonly var tb = ref _tileBounds[c.MaterialId];
+                bMin = tb.BoundsMin;
+                bSpan = tb.BoundsMax - tb.BoundsMin;
+            }
+            else
+            {
+                bMin = Header.BoundsMin;
+                bSpan = Header.BoundsMax - Header.BoundsMin;
+            }
             const float invU16 = 1f / 65535f;
 
             for (int i = 0; i < c.VertexCount; i++)
@@ -894,8 +1031,19 @@ namespace RustToDust.Core
 
             GetClusterRawSlices(pageBytes, in c, out var rawVerts, out var rawTris);
 
-            Vector3 bMin = Header.BoundsMin;
-            Vector3 bSpan = Header.BoundsMax - Header.BoundsMin;
+            Vector3 bMin;
+            Vector3 bSpan;
+            if (Header.Version == FormatVersion3)
+            {
+                ref readonly var tb = ref _tileBounds[c.MaterialId];
+                bMin = tb.BoundsMin;
+                bSpan = tb.BoundsMax - tb.BoundsMin;
+            }
+            else
+            {
+                bMin = Header.BoundsMin;
+                bSpan = Header.BoundsMax - Header.BoundsMin;
+            }
             const float invU16 = 1f / 65535f;
 
             for (int i = 0; i < c.VertexCount; i++)
