@@ -1509,19 +1509,29 @@ namespace RustToDust.Core
                             continue;
                         }
 
-                        // Cornice / Eave along top story eaves
+                        // Cornice / Eave along top story eaves: ONLY emit when the supporting top-story wall bay
+                        // directly underneath is also intact and unoccluded (never leave floating eave beams).
                         if (isTopStorySeg)
                         {
                             float corniceY = seg.YTop - 0.10f;
+                            float topStoryY0 = baseY + (nStories - 1) * effStoryH;
+                            float topStoryY1 = topStoryY0 + effStoryH;
                             bool useTimberBracket = (kitId == SionKitId.OldTownHeritage || bm.MicroZone == CgaMicroZone.Clavau) &&
                                                     ((segHash & 1u) == 0u);
                             for (int col = 0; col < nCols; col++)
                             {
                                 float u0 = seg.UMin + col * colW;
                                 float u1 = u0 + colW;
-                                if (segDecomp && !IsKitStructuralSpanIntact(
-                                    in seg, in grid, zData, si, buildingId, (byte)z,
-                                    u0, u1, seg.YTop - effStoryH, seg.YTop, destruction, snapshot))
+                                if (segPartialOcc is not null && IsBayOccluded(segPartialOcc, u0, u1, topStoryY0, topStoryY1))
+                                {
+                                    continue;
+                                }
+                                if (segDecomp && (!IsKitBayIntact(
+                                        in seg, in grid, zData, si, buildingId, (byte)z,
+                                        u0, u1, topStoryY0, topStoryY1, destruction, snapshot) ||
+                                    !IsKitStructuralSpanIntact(
+                                        in seg, in grid, zData, si, buildingId, (byte)z,
+                                        u0, u1, topStoryY0, topStoryY1, destruction, snapshot)))
                                 {
                                     continue;
                                 }

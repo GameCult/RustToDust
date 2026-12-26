@@ -306,7 +306,7 @@ def main() -> None:
     io_st, ik_st, ib_st, isn_st, in_st = (fs.index(c) for c in ("OBJEKTART", "KUNSTBAUTE", "BELAGSART", "STRASSENNAME", "NAME"))
     track_records: list[tuple[int, int, np.ndarray]] = []
     road_track_geoms: list[LineString] = []
-    road_carriageway_geoms: list[tuple[LineString, float]] = []
+    road_carriageway_geoms: list[tuple[LineString, float, float]] = []
     lantern_candidates: list[tuple[float, float, float, float]] = []
     mailbox_candidates: list[tuple[float, float, float, float]] = []
 
@@ -323,7 +323,7 @@ def main() -> None:
             hw = ROAD_SPECS[obj][0] if obj in ROAD_SPECS else 1.5
             sw = ROAD_SPECS[obj][1] if obj in ROAD_SPECS else 0.0
             road_track_geoms.append(seg)
-            road_carriageway_geoms.append((seg, hw))
+            road_carriageway_geoms.append((seg, hw, sw))
             mid_pt = seg.interpolate(0.5, normalized=True)
             ot = _is_old_town_xz(float(mid_pt.x), float(mid_pt.y), name)
             if not is_bridge and bel == 200 and not ot:
@@ -424,20 +424,74 @@ def main() -> None:
             gz += 9.0
             row_i += 1
 
-    cw_tree = STRtree([g for g, _hw in road_carriageway_geoms]) if road_carriageway_geoms else None
+    cw_tree = STRtree([g for g, _hw, _sw in road_carriageway_geoms]) if road_carriageway_geoms else None
+    max_cw_hw = max((hw_v for _g, hw_v, _sw in road_carriageway_geoms), default=6.5)
 
     def _clear_of_carriageway(pt: Point, extra_pad: float = 0.35) -> bool:
         if cw_tree is None:
             return True
         return not any(
             road_carriageway_geoms[int(ri)][0].distance(pt) < road_carriageway_geoms[int(ri)][1] + extra_pad
-            for ri in cw_tree.query(pt.buffer(6.5 + extra_pad))
+            for ri in cw_tree.query(pt.buffer(max_cw_hw + extra_pad + 0.5))
         )
 
+    def _snap_bus_stop_to_sidewalk(bx: float, bz: float) -> tuple[float, float, float] | None:
+        pt_orig = Point(bx, bz)
+        if cw_tree is None:
+            return None if _in_water(bx, bz) else (bx, bz, 0.0)
+        cand_idxs = [int(ri) for ri in cw_tree.query(pt_orig.buffer(25.0))]
+        if not cand_idxs:
+            if _in_water(bx, bz) or not _clear_of_carriageway(pt_orig, extra_pad=0.35):
+                return None
+            return bx, bz, 0.0
+        best_ri = min(cand_idxs, key=lambda ri: road_carriageway_geoms[ri][0].distance(pt_orig))
+        seg, hw, sw = road_carriageway_geoms[best_ri]
+        s_proj = float(seg.project(pt_orig))
+        p_proj = seg.interpolate(s_proj)
+        pa = seg.interpolate(max(0.0, s_proj - 0.5))
+        pb = seg.interpolate(min(seg.length, s_proj + 0.5))
+        dx, dz = float(pb.x - pa.x), float(pb.y - pa.y)
+        dl = max(1e-6, math.hypot(dx, dz))
+        nx0, nz0 = -dz / dl, dx / dl
+        pref_side = 1.0 if ((bx - float(p_proj.x)) * nx0 + (bz - float(p_proj.y)) * nz0) >= 0.0 else -1.0
+        off_base = hw + max(0.8, 0.5 * sw)
+
+        for ds in (0.0, 3.0, -3.0, 6.0, -6.0, 9.0, -9.0):
+            s_cur = max(0.5, min(max(0.5, seg.length - 0.5), s_proj + ds))
+            pc = seg.interpolate(s_cur)
+            pa_c = seg.interpolate(max(0.0, s_cur - 0.5))
+            pb_c = seg.interpolate(min(seg.length, s_cur + 0.5))
+            cdx, cdz = float(pb_c.x - pa_c.x), float(pb_c.y - pa_c.y)
+            cdl = max(1e-6, math.hypot(cdx, cdz))
+            nx_c, nz_c = -cdz / cdl, cdx / cdl
+            for side in (pref_side, -pref_side):
+                for pad_extra in (0.0, 0.45, 0.90, 1.50):
+                    off = off_base + pad_extra
+                    sx = float(pc.x) + side * nx_c * off
+                    sz = float(pc.y) + side * nz_c * off
+                    if abs(sx) >= HALF_EXTENT_M - 1.0 or abs(sz) >= HALF_EXTENT_M - 1.0:
+                        continue
+                    if _in_water(sx, sz):
+                        continue
+                    pt_c = Point(sx, sz)
+                    if any(raw_bldg_boxes[int(bi)].distance(pt_c) < 0.65 for bi in raw_bldg_tree.query(pt_c.buffer(0.75))):
+                        continue
+                    if not _clear_of_carriageway(pt_c, extra_pad=0.55):
+                        continue
+                    yaw = math.atan2(-side * nx_c, -side * nz_c)
+                    return sx, sz, yaw
+        return None
+
+    shelters_emitted = 0
     for bx, bz in bus_stops:
-        if _in_water(bx, bz):
+        snapped = _snap_bus_stop_to_sidewalk(bx, bz)
+        if snapped is None:
             continue
-        add_prop(PROP_POSTAUTO_SHELTER, bx, _prop_y(bx, bz), bz, 0.0, 1.0)
+        sx, sz, syaw = snapped
+        if not _clear_of_carriageway(Point(sx, sz), extra_pad=0.35):
+            raise RuntimeError(f"PostAutoShelter at ({sx:.2f}, {sz:.2f}) overlaps carriageway!")
+        add_prop(PROP_POSTAUTO_SHELTER, sx, _prop_y(sx, sz), sz, syaw, 1.0)
+        shelters_emitted += 1
     mb_kept = 0
     for mx, _my, mz, yaw in mailbox_candidates:
         if mb_kept >= 55:
@@ -493,6 +547,19 @@ def main() -> None:
     ):
         fx, fy, fz = _find_open_spot(cx, cz)
         add_prop(fkind, fx, fy, fz, fyaw, scale=fscale)
+
+    # Hard invariant: 0 PROP_POSTAUTO_SHELTER overlapping any carriageway polygon
+    shelter_cw_overlaps = [
+        (px, pz)
+        for kind, _tx, _tz, _vf, px, _py, pz, _yaw, _sc in props
+        if kind == PROP_POSTAUTO_SHELTER and not _clear_of_carriageway(Point(px, pz), extra_pad=0.35)
+    ]
+    if shelter_cw_overlaps:
+        raise RuntimeError(
+            f"RDPR carriageway invariant FAILED: {len(shelter_cw_overlaps)} PROP_POSTAUTO_SHELTER(s) overlap carriageway: "
+            f"{shelter_cw_overlaps[:5]}"
+        )
+    print(f"[RDPR Verify] PROP_POSTAUTO_SHELTER count={shelters_emitted}, carriageway_overlaps=0")
 
     prop_buf = bytearray()
     for kind, tx, tz, vflags, px, py, pz, pyaw, pscale in props:

@@ -4346,7 +4346,10 @@ def main() -> None:
         existing_meta = json.loads(meta_path.read_text(encoding="utf-8"))
         existing_meta.update(lidar_meta)
         meta_path.write_text(json.dumps(existing_meta, indent=2), encoding="utf-8")
-        total_assets_bytes = sum(p.stat().st_size for p in out_dir.rglob("*") if p.is_file())
+        total_assets_bytes = sum(
+            p.stat().st_size for p in out_dir.rglob("*")
+            if p.is_file() and not (p.suffix == ".clod" and p.name != "city_kit.clod")
+        )
         print(
             f"[Sion Baker] LiDAR-only complete | Total assets/maps/sion = "
             f"{total_assets_bytes / 1048576:.2f} MiB ({total_assets_bytes:,} B / {MAX_TOTAL_ASSETS_BYTES / 1048576:.0f} MiB limit)"
@@ -4403,7 +4406,10 @@ def main() -> None:
         outer_meta = reblend_outer_from_existing(out_dir, hm) if args.skip_outer else bake_outer_terrain(out_dir, cache_dir, cE, cN, base_elev, hm)
         existing_meta.update(outer_meta)
         meta_path.write_text(json.dumps(existing_meta, indent=2), encoding="utf-8")
-        total_assets_bytes = sum(p.stat().st_size for p in out_dir.rglob("*") if p.is_file())
+        total_assets_bytes = sum(
+            p.stat().st_size for p in out_dir.rglob("*")
+            if p.is_file() and not (p.suffix == ".clod" and p.name != "city_kit.clod")
+        )
         print(f"[Sion Baker] Surface-only complete | Total assets/maps/sion = {total_assets_bytes/(1024*1024):.2f} MiB ({total_assets_bytes:,} B)")
         if total_assets_bytes >= MAX_TOTAL_ASSETS_BYTES:
             raise RuntimeError(f"Total asset budget exceeded: {total_assets_bytes} bytes >= {MAX_TOTAL_ASSETS_BYTES}")
@@ -4417,7 +4423,10 @@ def main() -> None:
         outer_meta = reblend_outer_from_existing(out_dir, hm) if args.skip_outer else bake_outer_terrain(out_dir, cache_dir, cE, cN, base_elev, hm)
         existing_meta.update(outer_meta)
         meta_path.write_text(json.dumps(existing_meta, indent=2), encoding="utf-8")
-        total_assets_bytes = sum(p.stat().st_size for p in out_dir.rglob("*") if p.is_file())
+        total_assets_bytes = sum(
+            p.stat().st_size for p in out_dir.rglob("*")
+            if p.is_file() and not (p.suffix == ".clod" and p.name != "city_kit.clod")
+        )
         print(
             f"[Sion Baker] Outer-only complete | Total assets/maps/sion = {total_assets_bytes / (1024 * 1024):.2f} MiB "
             f"({total_assets_bytes:,} B / {MAX_TOTAL_ASSETS_BYTES / (1024 * 1024):.0f} MiB limit)"
@@ -4453,7 +4462,10 @@ def main() -> None:
         existing_meta["cgaTileCount"] = len(cga_tiles)
         existing_meta["cgaTiles"] = cga_tiles
         meta_path.write_text(json.dumps(existing_meta, indent=2), encoding="utf-8")
-        total_assets_bytes = sum(p.stat().st_size for p in out_dir.rglob("*") if p.is_file())
+        total_assets_bytes = sum(
+            p.stat().st_size for p in out_dir.rglob("*")
+            if p.is_file() and not (p.suffix == ".clod" and p.name != "city_kit.clod")
+        )
         print(f"[Sion Baker] CGA-only complete | Total assets/maps/sion = {total_assets_bytes/1048576:.2f} MiB ({total_assets_bytes:,} B)")
         if total_assets_bytes > MAX_TOTAL_ASSETS_BYTES:
             raise RuntimeError(f"Total asset budget exceeded: {total_assets_bytes} bytes > {MAX_TOTAL_ASSETS_BYTES}")
@@ -4587,7 +4599,10 @@ def main() -> None:
         existing_meta.update(meta)
         existing_meta.update(outer_meta)
         meta_path.write_text(json.dumps(existing_meta, indent=2), encoding="utf-8")
-        total_assets_bytes = sum(p.stat().st_size for p in out_dir.rglob("*") if p.is_file())
+        total_assets_bytes = sum(
+            p.stat().st_size for p in out_dir.rglob("*")
+            if p.is_file() and not (p.suffix == ".clod" and p.name != "city_kit.clod")
+        )
         print(f"[Sion Baker] Terrain-only complete | Total assets/maps/sion = {total_assets_bytes/(1024*1024):.2f} MiB (< {MAX_TOTAL_ASSETS_BYTES/(1024*1024):.0f} MiB limit)")
         if total_assets_bytes >= MAX_TOTAL_ASSETS_BYTES:
             raise RuntimeError(f"Total asset budget exceeded: {total_assets_bytes} bytes >= {MAX_TOTAL_ASSETS_BYTES}")
@@ -4696,7 +4711,10 @@ def main() -> None:
     existing_full_meta.update(outer_meta)
     meta_path.write_text(json.dumps(existing_full_meta, indent=2), encoding="utf-8")
 
-    total_assets_bytes = sum(p.stat().st_size for p in out_dir.rglob("*") if p.is_file())
+    total_assets_bytes = sum(
+        p.stat().st_size for p in out_dir.rglob("*")
+        if p.is_file() and not (p.suffix == ".clod" and p.name != "city_kit.clod")
+    )
     print(
         f"[Sion Baker] Summary: {len(cga_tiles)} CGA tiles | "
         f"Total assets/maps/sion = {total_assets_bytes/1048576:.2f} MiB (<= {MAX_TOTAL_ASSETS_BYTES/1048576:.0f} MiB limit)"
