@@ -33,6 +33,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <unordered_map>
 #include <unordered_set>
 #include <utility>
 #include <vector>
@@ -345,9 +346,13 @@ static void loadRclf(const std::string& path, std::vector<MaterialMesh>& outMate
         v.pos[0] = readF32LE(vp + 0);
         v.pos[1] = readF32LE(vp + 4);
         v.pos[2] = readF32LE(vp + 8);
+        if (!std::isfinite(v.pos[0]) || !std::isfinite(v.pos[1]) || !std::isfinite(v.pos[2]))
+            throw std::runtime_error("RCGAEXP v2 vertex " + std::to_string(i) + " has non-finite position");
         v.normal[0] = readF32LE(vp + 12);
         v.normal[1] = readF32LE(vp + 16);
         v.normal[2] = readF32LE(vp + 20);
+        if (!std::isfinite(v.normal[0]) || !std::isfinite(v.normal[1]) || !std::isfinite(v.normal[2]))
+            throw std::runtime_error("RCGAEXP v2 vertex " + std::to_string(i) + " has non-finite normal");
         v.uv[0] = readF32LE(vp + 24);
         v.uv[1] = readF32LE(vp + 28);
         std::memcpy(v.attr, vp + 32, 4);
@@ -563,9 +568,13 @@ static void loadRcgaExport(const std::string& path, std::vector<MaterialMesh>& o
         v.pos[0] = readF32LE(vp + 0);
         v.pos[1] = readF32LE(vp + 4);
         v.pos[2] = readF32LE(vp + 8);
+        if (!std::isfinite(v.pos[0]) || !std::isfinite(v.pos[1]) || !std::isfinite(v.pos[2]))
+            throw std::runtime_error("RCGAEXP v2 vertex " + std::to_string(i) + " has non-finite position");
         v.normal[0] = readF32LE(vp + 12);
         v.normal[1] = readF32LE(vp + 16);
         v.normal[2] = readF32LE(vp + 20);
+        if (!std::isfinite(v.normal[0]) || !std::isfinite(v.normal[1]) || !std::isfinite(v.normal[2]))
+            throw std::runtime_error("RCGAEXP v2 vertex " + std::to_string(i) + " has non-finite normal");
         v.uv[0] = readF32LE(vp + 24);
         v.uv[1] = readF32LE(vp + 28);
         v.attr[0] = vp[32]; // zoneIndex
@@ -636,9 +645,13 @@ static void loadRcgaExportV2(const std::string& path, std::vector<MaterialMesh>&
         v.pos[0] = readF32LE(vp + 0);
         v.pos[1] = readF32LE(vp + 4);
         v.pos[2] = readF32LE(vp + 8);
+        if (!std::isfinite(v.pos[0]) || !std::isfinite(v.pos[1]) || !std::isfinite(v.pos[2]))
+            throw std::runtime_error("RCGAEXP v2 vertex " + std::to_string(i) + " has non-finite position");
         v.normal[0] = readF32LE(vp + 12);
         v.normal[1] = readF32LE(vp + 16);
         v.normal[2] = readF32LE(vp + 20);
+        if (!std::isfinite(v.normal[0]) || !std::isfinite(v.normal[1]) || !std::isfinite(v.normal[2]))
+            throw std::runtime_error("RCGAEXP v2 vertex " + std::to_string(i) + " has non-finite normal");
         v.uv[0] = readF32LE(vp + 24);
         v.uv[1] = readF32LE(vp + 28);
         v.attr[0] = vp[32]; // zoneIndex
@@ -1767,7 +1780,10 @@ static void writeClod(
     else if (vertexStride == 24u)
     {
         if (formatVersion == kClodVersion3)
+        {
             cfg.cluster_spatial = true;
+            cfg.simplify_preserve_folds = true;
+        }
         cfg.simplify_fallback_sloppy = false;
         cfg.simplify_fallback_permissive = false;
     }
@@ -1812,8 +1828,71 @@ static void writeClod(
             }
         }
 
+        // BuildSimplifiedKitProxy emits unshared quad vertices, which turns 2-slot T-junctions
+        // across adjacent bays into 4-wedge Kind_Locked corners under meshopt_SimplifyVertex_Protect.
+        // Welding identical kit vertices restores 2-wedge Kind_Seam topology so high LODs converge.
+        if (formatVersion == kClodVersion3 && !mat.vertices.empty())
+        {
+            auto fbits = [](float f) -> uint32_t {
+                uint32_t u = 0;
+                std::memcpy(&u, &f, 4);
+                return u == 0x80000000u ? 0u : u;
+            };
+            std::vector<uint32_t> weldRemap(mat.vertices.size());
+            std::vector<InputVertex> uniqueVerts;
+            uniqueVerts.reserve(mat.vertices.size());
+            std::unordered_map<uint64_t, std::vector<uint32_t>> buckets;
+            buckets.reserve(mat.vertices.size());
+            for (size_t i = 0; i < mat.vertices.size(); ++i)
+            {
+                const InputVertex& v = mat.vertices[i];
+                if ((v.reserved & 0x8000u) == 0u)
+                {
+                    weldRemap[i] = static_cast<uint32_t>(uniqueVerts.size());
+                    uniqueVerts.push_back(v);
+                    continue;
+                }
+                uint64_t h = (static_cast<uint64_t>(fbits(v.pos[0])) * 73856093ULL) ^
+                             (static_cast<uint64_t>(fbits(v.pos[1])) * 19349663ULL) ^
+                             (static_cast<uint64_t>(fbits(v.pos[2])) * 83492791ULL) ^
+                             (static_cast<uint64_t>(v.buildingId) * 2654435761ULL);
+                auto& bucket = buckets[h];
+                uint32_t found = UINT32_MAX;
+                for (uint32_t cand : bucket)
+                {
+                    const InputVertex& c = uniqueVerts[cand];
+                    if (fbits(c.pos[0]) == fbits(v.pos[0]) &&
+                        fbits(c.pos[1]) == fbits(v.pos[1]) &&
+                        fbits(c.pos[2]) == fbits(v.pos[2]) &&
+                        fbits(c.normal[0]) == fbits(v.normal[0]) &&
+                        fbits(c.normal[1]) == fbits(v.normal[1]) &&
+                        fbits(c.normal[2]) == fbits(v.normal[2]) &&
+                        c.buildingId == v.buildingId &&
+                        c.packedRoofRgb555 == v.packedRoofRgb555 &&
+                        c.reserved == v.reserved &&
+                        c.attr[0] == v.attr[0] &&
+                        c.attr[1] == v.attr[1] &&
+                        c.attr[3] == v.attr[3])
+                    {
+                        found = cand;
+                        break;
+                    }
+                }
+                if (found == UINT32_MAX)
+                {
+                    found = static_cast<uint32_t>(uniqueVerts.size());
+                    uniqueVerts.push_back(v);
+                    bucket.push_back(found);
+                }
+                weldRemap[i] = found;
+            }
+            mat.vertices.swap(uniqueVerts);
+            for (uint32_t& idx : mat.indices)
+                idx = weldRemap[idx];
+        }
+
         // In 24B mode, lock any vertex whose 3D position is shared across different (buildingId, zoneIndex)
-        // (and in v3, across isKit or kitSlot==11 glass vs non-glass) so simplification never collapses across seams.
+        // (and in v3, across isKit, kitSlot, or awningChoice) so simplification never collapses across seams.
         std::vector<unsigned char> vertexLocks;
         if (vertexStride == 24u)
         {
@@ -1834,9 +1913,11 @@ static void writeClod(
                     {
                         uint16_t isKitI = static_cast<uint16_t>(mat.vertices[i].reserved & 0x8000u);
                         uint16_t isKitR = static_cast<uint16_t>(mat.vertices[r].reserved & 0x8000u);
-                        bool isGlassI = (isKitI != 0u) && ((mat.vertices[i].attr[1] & 31u) == 11u);
-                        bool isGlassR = (isKitR != 0u) && ((mat.vertices[r].attr[1] & 31u) == 11u);
-                        cross = (isKitI != isKitR) || (isGlassI != isGlassR);
+                        uint8_t kitSlotI = (isKitI != 0u) ? static_cast<uint8_t>(mat.vertices[i].attr[1] & 31u) : 0u;
+                        uint8_t kitSlotR = (isKitR != 0u) ? static_cast<uint8_t>(mat.vertices[r].attr[1] & 31u) : 0u;
+                        uint8_t awningI = (isKitI != 0u) ? static_cast<uint8_t>((mat.vertices[i].reserved >> 10) & 7u) : 0u;
+                        uint8_t awningR = (isKitR != 0u) ? static_cast<uint8_t>((mat.vertices[r].reserved >> 10) & 7u) : 0u;
+                        cross = (isKitI != isKitR) || (kitSlotI != kitSlotR) || (awningI != awningR);
                     }
                     if (cross)
                     {
