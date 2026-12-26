@@ -3420,80 +3420,100 @@ public partial class Smoke : Node
         Check(MathF.Abs(outBoundsTint.R - 0.56f) < 0.01f && MathF.Abs(outBoundsTint.G - 0.53f) < 0.01f,
             $"Expected neutral alpine fallback tint outside Sion bounds, got {outBoundsTint}");
 
-        // Verify live crater brush on Sion allocates sparse GPU scar slot & depresses GPU height
+        // Verify Sion ground contract: immutable RSGD TIN (0 playable DEM leaves, 0 GPU scar slots)
+        // or legacy heightmap crater brush + GradedTrack parity.
         float sionCpuPre = sionState.Terrain.SampleHeight(player.X, player.Z);
         sionState.Terrain.StampCrater(player.X, player.Z, radius: 5.0f, depth: 1.5f);
         _main.Terrain.Sync(sionState.Terrain, sionState.SionMap);
-        Check(_main.Terrain.ActiveGpuScarSlots >= 1, $"Expected >= 1 active GPU scar slot on Sion after crater, got {_main.Terrain.ActiveGpuScarSlots}");
-        if (DisplayServer.GetName() != "headless")
+        if (sionState.Terrain.IsTinMode)
         {
-            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
-            Check(_main.Terrain.TrySampleBakedHeight(player.X, player.Z, out float sionGpuPost),
-                "Expected TrySampleBakedHeight to succeed on Sion crater tile");
+            Check(_main.Terrain.ActiveGpuScarSlots == 0,
+                $"Expected 0 active GPU scar slots on immutable Sion TIN, got {_main.Terrain.ActiveGpuScarSlots}");
+            Check(_main.Terrain.VisiblePlayableLeafCount == 0,
+                $"Expected 0 visible playable DEM leaves on Sion TIN, got {_main.Terrain.VisiblePlayableLeafCount}");
+            Check(_main.Streets.StreetTileCount == 256,
+                $"Expected 256 RSGD ground tiles in StreetRenderer, got {_main.Streets.StreetTileCount}");
+            Check(_main.Streets.ActiveTileCount > 0,
+                $"Expected > 0 active RSGD ground tiles in StreetRenderer, got {_main.Streets.ActiveTileCount}");
+            Check(_main.Terrain.HasSionOuterDem,
+                "Expected TerrainRenderer.HasSionOuterDem == true on Sion TIN (outer Alpine valley kept)");
             float sionCpuPost = sionState.Terrain.SampleHeight(player.X, player.Z);
-            Check(MathF.Abs(sionGpuPost - sionCpuPost) <= 0.25f,
-                $"Expected Sion GPU crater height ({sionGpuPost:F3}m) to match CPU ({sionCpuPost:F3}m) within 0.25m");
-            Check(sionGpuPost < sionCpuPre - 0.8f,
-                $"Expected Sion GPU crater height ({sionGpuPost:F3}m) to depress below pre-crater ({sionCpuPre:F3}m)");
-
-            // Verify CPU-GPU GradedTrack parity <= 0.10m across multiple hillside brushes at t = -0.5, 0, +0.5
-            if (sionState.SionMap is { Tracks.Count: > 0 } sMap)
+            Check(MathF.Abs(sionCpuPost - sionCpuPre) <= 1e-3f,
+                $"Expected StampCrater to leave immutable Sion TIN height invariant (pre={sionCpuPre:F4}m, post={sionCpuPost:F4}m)");
+        }
+        else
+        {
+            Check(_main.Terrain.ActiveGpuScarSlots >= 1, $"Expected >= 1 active GPU scar slot on Sion after crater, got {_main.Terrain.ActiveGpuScarSlots}");
+            if (DisplayServer.GetName() != "headless")
             {
-                // Move once over Clavau hillside so steep hillside track tiles are baked in GPU cache, then restore camera
-                Vector3 savedCamPos = _main.Camera.GlobalPosition;
-                Quaternion savedCamQuat = _main.Camera.Quaternion;
-                var clavauCam = new Vector3(732.0f, 186.5f, -1208.0f);
-                _main.Camera.GlobalPosition = clavauCam;
-                _main.Camera.LookAt(new Vector3(950.0f, 175.0f, -1290.0f), Vector3.Up);
-                _main.Terrain.UpdateTileLod(clavauCam);
-                _main.Terrain.Sync(sionState.Terrain, sionState.SionMap);
                 await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
-                await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+                Check(_main.Terrain.TrySampleBakedHeight(player.X, player.Z, out float sionGpuPost),
+                    "Expected TrySampleBakedHeight to succeed on Sion crater tile");
+                float sionCpuPost = sionState.Terrain.SampleHeight(player.X, player.Z);
+                Check(MathF.Abs(sionGpuPost - sionCpuPost) <= 0.25f,
+                    $"Expected Sion GPU crater height ({sionGpuPost:F3}m) to match CPU ({sionCpuPost:F3}m) within 0.25m");
+                Check(sionGpuPost < sionCpuPre - 0.8f,
+                    $"Expected Sion GPU crater height ({sionGpuPost:F3}m) to depress below pre-crater ({sionCpuPre:F3}m)");
 
-                int checkedBrushes = 0;
-                float maxTrackParityErr = 0f;
-                float[] ts = { -0.5f, 0f, +0.5f };
-                foreach (var tb in sMap.Tracks.Brushes)
+                // Verify CPU-GPU GradedTrack parity <= 0.10m across multiple hillside brushes at t = -0.5, 0, +0.5
+                if (sionState.SionMap is { Tracks.Count: > 0 } sMap)
                 {
-                    if (checkedBrushes >= 12)
+                    // Move once over Clavau hillside so steep hillside track tiles are baked in GPU cache, then restore camera
+                    Vector3 savedCamPos = _main.Camera.GlobalPosition;
+                    Quaternion savedCamQuat = _main.Camera.Quaternion;
+                    var clavauCam = new Vector3(732.0f, 186.5f, -1208.0f);
+                    _main.Camera.GlobalPosition = clavauCam;
+                    _main.Camera.LookAt(new Vector3(950.0f, 175.0f, -1290.0f), Vector3.Up);
+                    _main.Terrain.UpdateTileLod(clavauCam);
+                    _main.Terrain.Sync(sionState.Terrain, sionState.SionMap);
+                    await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+                    await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+
+                    int checkedBrushes = 0;
+                    float maxTrackParityErr = 0f;
+                    float[] ts = { -0.5f, 0f, +0.5f };
+                    foreach (var tb in sMap.Tracks.Brushes)
                     {
-                        break;
-                    }
-                    sionState.Terrain.MapWorldToTile(tb.X, tb.Z, out int ttx, out int ttz);
-                    if (!_main.Terrain.TryGetTileDeltaTextures(ttx, ttz, out _, out _, out _, out _, out _))
-                    {
-                        continue;
-                    }
-                    float cosR = MathF.Cos(tb.RotationRad);
-                    float sinR = MathF.Sin(tb.RotationRad);
-                    bool brushSampled = false;
-                    foreach (float t in ts)
-                    {
-                        float px = tb.X + t * tb.RadiusX * cosR - sinR * (tb.RadiusZ * 0.45f);
-                        float pz = tb.Z + t * tb.RadiusX * sinR + cosR * (tb.RadiusZ * 0.45f);
-                        float trackCpu = sionState.Terrain.SampleHeight(px, pz);
-                        if (_main.Terrain.TrySampleBakedHeight(px, pz, out float trackGpu))
+                        if (checkedBrushes >= 12)
                         {
-                            float err = MathF.Abs(trackGpu - trackCpu);
-                            if (err > maxTrackParityErr) maxTrackParityErr = err;
-                            Check(err <= 0.10f,
-                                $"Expected GradedTrack GPU height ({trackGpu:F3}m) to match CPU ({trackCpu:F3}m) within 0.10m at t={t:F1} ({px:F1},{pz:F1}) err={err:F4}m");
-                            brushSampled = true;
+                            break;
+                        }
+                        sionState.Terrain.MapWorldToTile(tb.X, tb.Z, out int ttx, out int ttz);
+                        if (!_main.Terrain.TryGetTileDeltaTextures(ttx, ttz, out _, out _, out _, out _, out _))
+                        {
+                            continue;
+                        }
+                        float cosR = MathF.Cos(tb.RotationRad);
+                        float sinR = MathF.Sin(tb.RotationRad);
+                        bool brushSampled = false;
+                        foreach (float t in ts)
+                        {
+                            float px = tb.X + t * tb.RadiusX * cosR - sinR * (tb.RadiusZ * 0.45f);
+                            float pz = tb.Z + t * tb.RadiusX * sinR + cosR * (tb.RadiusZ * 0.45f);
+                            float trackCpu = sionState.Terrain.SampleHeight(px, pz);
+                            if (_main.Terrain.TrySampleBakedHeight(px, pz, out float trackGpu))
+                            {
+                                float err = MathF.Abs(trackGpu - trackCpu);
+                                if (err > maxTrackParityErr) maxTrackParityErr = err;
+                                Check(err <= 0.10f,
+                                    $"Expected GradedTrack GPU height ({trackGpu:F3}m) to match CPU ({trackCpu:F3}m) within 0.10m at t={t:F1} ({px:F1},{pz:F1}) err={err:F4}m");
+                                brushSampled = true;
+                            }
+                        }
+                        if (brushSampled)
+                        {
+                            checkedBrushes++;
                         }
                     }
-                    if (brushSampled)
-                    {
-                        checkedBrushes++;
-                    }
-                }
-                Check(checkedBrushes >= 6, $"Expected >= 6 hillside GradedTrack brushes verified on GPU, got {checkedBrushes}");
-                GD.Print($"SMOKE INFO: GradedTrack CPU-GPU parity checked={checkedBrushes} brushes (t=-0.5..+0.5), maxErr={maxTrackParityErr:F4}m");
+                    Check(checkedBrushes >= 6, $"Expected >= 6 hillside GradedTrack brushes verified on GPU, got {checkedBrushes}");
+                    GD.Print($"SMOKE INFO: GradedTrack CPU-GPU parity checked={checkedBrushes} brushes (t=-0.5..+0.5), maxErr={maxTrackParityErr:F4}m");
 
-                _main.Camera.GlobalPosition = savedCamPos;
-                _main.Camera.Quaternion = savedCamQuat;
-                _main.Terrain.UpdateTileLod(savedCamPos);
-                _main.Terrain.Sync(sionState.Terrain, sionState.SionMap);
-                await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+                    _main.Camera.GlobalPosition = savedCamPos;
+                    _main.Camera.Quaternion = savedCamQuat;
+                    _main.Terrain.UpdateTileLod(savedCamPos);
+                    _main.Terrain.Sync(sionState.Terrain, sionState.SionMap);
+                    await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+                }
             }
         }
 
