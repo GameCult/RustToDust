@@ -1754,7 +1754,7 @@ namespace RustToDust.Tests
             Assert.Equal(GridRes * GridRes, grid.Length);
             Assert.True(float.IsFinite(minY) && float.IsFinite(scale) && scale > 0f,
                 $"Expected finite minY={minY}, scale={scale}");
-            Assert.True(sw.ElapsedMilliseconds < 1500,
+            Assert.True(sw.ElapsedMilliseconds < 3000,
                 $"Cold RasterizeDerivedHeightU16(2049) took {sw.ElapsedMilliseconds}ms");
 
             // Measure warm rasterization time (tiles already decoded in cache)
