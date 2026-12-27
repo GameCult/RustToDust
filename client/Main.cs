@@ -54,7 +54,24 @@ public partial class Main : Node3D
     private Camera3D _camera => _rig.Camera;
     private ThingUiLayer _thingUi = null!;
     private Hud _hud = null!;
+    private DebugConsoleOverlay _debugConsole = null!;
+    private IFireworksConsoleBridge? _fireworksConsoleBridge;
+    private WeatherState? _consoleWeatherOverride;
+    private bool _consoleWeatherOverrideActive;
+    private bool _freeCamActive;
+    private Vector3 _freeCamPos;
+    private float _freeCamYaw;
+    private float _freeCamPitch;
+    private float _freeCamSpeed = 28f;
+    private bool _freeCamRmbLook;
     private AtmosphereSystem _atmosphere => _rig.Atmosphere;
+
+    public DebugConsoleOverlay DebugConsole => _debugConsole;
+
+    public void RegisterFireworksConsoleBridge(IFireworksConsoleBridge bridge)
+    {
+        _fireworksConsoleBridge = bridge;
+    }
     private MainMenu _mainMenu = null!;
     private CosmeticPreviewRig _cosmeticPreview = null!;
     private SettingsOverlay _settingsOverlay = null!;
@@ -718,6 +735,11 @@ public partial class Main : Node3D
         _mainMenu.BindInputBindings(_inputBindings, persistChanges: !IsAutomatedRun);
         AddChild(_mainMenu);
         _mainMenu.BindThingUi(_thingUi);
+
+        _debugConsole = new DebugConsoleOverlay { Name = "DebugConsoleOverlay" };
+        _debugConsole.OpenChanged += _ => SyncMouseMode();
+        AddChild(_debugConsole);
+        RegisterDebugConsoleCommands();
         _mainMenu.SetCosmetics(_gameSettings.Cosmetics);
         if (_cosmeticEntitlementService is not null)
         {
@@ -2347,6 +2369,11 @@ public partial class Main : Node3D
 
     private void UpdateLobbyOrMenuOrbitCamera(ArenaMapKind mapKind, TerrainField terrain)
     {
+        if (_freeCamActive)
+        {
+            UpdateFreeCam((float)GetProcessDeltaTime(), terrain);
+            return;
+        }
         float orbitRadius = mapKind == ArenaMapKind.Sion ? 460f : 210f;
         float speed = mapKind == ArenaMapKind.Sion ? 0.055f : 0.08f;
         float angle = _elapsedSeconds * speed + 0.65f;
@@ -3964,6 +3991,11 @@ public partial class Main : Node3D
             Input.MouseMode = Input.MouseModeEnum.Visible;
             return;
         }
+        if (_debugConsole is { IsOpen: true })
+        {
+            Input.MouseMode = Input.MouseModeEnum.Visible;
+            return;
+        }
         if (_screenMode != ClientScreenMode.InMatch)
         {
             Input.MouseMode = Input.MouseModeEnum.Visible;
@@ -4343,6 +4375,35 @@ public partial class Main : Node3D
         {
             return;
         }
+
+        if (_debugConsole is { IsOpen: true })
+        {
+            if (_debugConsole.TryHandleOverlayInput(@event))
+            {
+                GetViewport().SetInputAsHandled();
+            }
+            return;
+        }
+
+        if (@event is InputEventKey toggleKey
+            && toggleKey.Pressed
+            && !toggleKey.Echo
+            && (toggleKey.Keycode == Key.Quoteleft || toggleKey.PhysicalKeycode == Key.Quoteleft))
+        {
+            bool otherTextFocused = _thingUi.IsTextInputFocused
+                || _hud.IsUiTextInputFocused
+                || _settingsOverlay.IsTextInputFocused
+                || _mainMenu.IsTextInputFocused
+                || _serverBrowser.IsTextInputFocused
+                || _lobbyScreen.IsTextInputFocused;
+            if (!otherTextFocused)
+            {
+                _debugConsole?.Open();
+                GetViewport().SetInputAsHandled();
+                return;
+            }
+        }
+
         if (_gamepadDriver is not null && !_gamepadDriver.IsSyntheticOrWarpEvent(@event))
         {
             bool realKbmActivity = @event is InputEventKey { Pressed: true, Echo: false }
@@ -4395,6 +4456,37 @@ public partial class Main : Node3D
         if (_rendererDaemonMode || _bootStage < BootStage.Ready)
         {
             return;
+        }
+        if (_debugConsole is { IsOpen: true })
+        {
+            return;
+        }
+        if (_freeCamActive)
+        {
+            if (@event is InputEventMouseButton fmb)
+            {
+                if (fmb.ButtonIndex == MouseButton.Right)
+                {
+                    _freeCamRmbLook = fmb.Pressed;
+                }
+                else if (fmb.Pressed && fmb.ButtonIndex == MouseButton.WheelUp)
+                {
+                    _freeCamSpeed = Math.Clamp(_freeCamSpeed * 1.2f, 4f, 240f);
+                }
+                else if (fmb.Pressed && fmb.ButtonIndex == MouseButton.WheelDown)
+                {
+                    _freeCamSpeed = Math.Clamp(_freeCamSpeed / 1.2f, 4f, 240f);
+                }
+            }
+            else if (@event is InputEventMouseMotion fmm &&
+                     (Input.MouseMode == Input.MouseModeEnum.Captured || _freeCamRmbLook))
+            {
+                const float sensitivity = 0.0028f;
+                _freeCamYaw -= fmm.Relative.X * sensitivity;
+                _freeCamPitch = Math.Clamp(_freeCamPitch - fmm.Relative.Y * sensitivity, -1.48f, 1.48f);
+                GetViewport()?.SetInputAsHandled();
+                return;
+            }
         }
         bool isKeyPress = @event is InputEventKey key && key.Pressed && !key.Echo;
         bool isMousePress = @event is InputEventMouseButton mbPress && mbPress.Pressed;
@@ -5028,7 +5120,7 @@ public partial class Main : Node3D
 
         if (!soloPaused)
         {
-            if (sessionReadyForPhaseRouting && _session.ViewState.Weather is { } sessionWeather && !_showcaseConfigured)
+            if (sessionReadyForPhaseRouting && _session.ViewState.Weather is { } sessionWeather && !_showcaseConfigured && !_consoleWeatherOverrideActive)
             {
                 _atmosphere.SetTargetWeather(sessionWeather);
             }
@@ -5265,6 +5357,11 @@ public partial class Main : Node3D
         string summary = _liveWeatherProvider.CurrentSummaryText;
         _settingsOverlay.SetWeatherTelemetrySummary(summary);
         _lobbyScreen.SetWeatherTelemetrySummary(summary);
+
+        if (_consoleWeatherOverrideActive)
+        {
+            return;
+        }
 
         // When hosting a ListenHost session, ServerMatchHost.StepOnce exclusively consumes
         // TryTakeUpdatedWeather so it broadcasts WeatherUpdatedEvent to remote clients cleanly.
@@ -5676,7 +5773,7 @@ public partial class Main : Node3D
             ? (local.X + MathF.Sin(_cameraYaw) * 120f, local.Y - 40f, local.Z + MathF.Cos(_cameraYaw) * 120f)
             : ComputeCenterScreenAim();
 
-        if (_thingUi.IsTextInputFocused || _hud.IsUiTextInputFocused || _settingsOverlay.IsTextInputFocused || local.WaitingForRespawn)
+        if (_debugConsole is { IsOpen: true } || _freeCamActive || _thingUi.IsTextInputFocused || _hud.IsUiTextInputFocused || _settingsOverlay.IsTextInputFocused || local.WaitingForRespawn)
         {
             return new PlayerInput(
                 Throttle: 0f,
@@ -6222,6 +6319,11 @@ public partial class Main : Node3D
 
     private void UpdateCamera(float dt, float alpha)
     {
+        if (_freeCamActive)
+        {
+            UpdateFreeCam(dt, GetActiveTerrainField());
+            return;
+        }
         var p = Session.LocalContender;
         var spec = p.Grid.Spec;
         var (posInterp, _, _) = Session.GetInterpolatedContenderPose(p.Id, alpha);
@@ -6633,5 +6735,359 @@ public partial class Main : Node3D
             sp = _cleanFeed.MapWorldViewportToMainCanvas(sp, GetViewport().GetVisibleRect().Size);
         }
         return (true, true, sp, camLocal);
+    }
+
+    private void RegisterDebugConsoleCommands()
+    {
+        DebugConsoleEngine engine = _debugConsole.Engine;
+
+        engine.Register(new DebugConsoleCommandSpec(
+            "time",
+            "time <0-24|night|day|dawn|dusk|golden|live>",
+            "Override Sion solar time of day, or 'live' to resume clock sync.",
+            HandleConsoleTimeCommand,
+            ["day", "dawn", "golden", "dusk", "night", "live"]));
+
+        engine.Register(new DebugConsoleCommandSpec(
+            "weather",
+            "weather <clear|fog|rain|snow|storm|live>",
+            "Override weather immediately, or 'live' to resume telemetry.",
+            HandleConsoleWeatherCommand,
+            ["clear", "fog", "rain", "snow", "storm", "live"]));
+
+        engine.Register(new DebugConsoleCommandSpec(
+            "hud",
+            "hud <on|off>",
+            "Show or hide the match HUD overlay (synced with F10).",
+            HandleConsoleHudCommand,
+            ["on", "off"]));
+
+        engine.Register(new DebugConsoleCommandSpec(
+            "freecam",
+            "freecam [on|off]",
+            "Toggle free-flying camera (WASD + Space/E + Ctrl/Q, Shift 3x, wheel speed).",
+            HandleConsoleFreeCamCommand,
+            ["on", "off"]));
+
+        engine.Register(new DebugConsoleCommandSpec(
+            "cam",
+            "cam <valere|planta|grandpont|overview|reset>",
+            "Jump freecam to a curated Sion landmark or 'reset' to follow camera.",
+            HandleConsoleCamPresetCommand,
+            ["valere", "planta", "grandpont", "overview", "reset"]));
+
+        engine.Register(new DebugConsoleCommandSpec(
+            "fireworks",
+            "fireworks <play <path>|demo|stop|status>",
+            "Control the fireworks/audio bridge if registered.",
+            (console, args) => DebugConsoleEngine.DispatchFireworksCommand(console, args, _fireworksConsoleBridge),
+            ["play", "demo", "stop", "status"]));
+    }
+
+    private TerrainField? GetActiveTerrainField() =>
+        _session?.ViewState.Terrain ?? _menuSionTerrain;
+
+    private ArenaMapKind GetActiveMapKind() =>
+        _session?.ViewState.MapKind ?? ArenaMapKind.Sion;
+
+    private WeatherState GetBaseWeatherForConsoleOverride()
+    {
+        if (_consoleWeatherOverride is not null)
+        {
+            return _consoleWeatherOverride.Clone();
+        }
+        return _atmosphere.CurrentVisualWeather.Clone();
+    }
+
+    private void ApplyConsoleWeatherOverride(WeatherState next, string description)
+    {
+        next.Sanitize();
+        _consoleWeatherOverride = next.Clone();
+        _consoleWeatherOverrideActive = true;
+        _atmosphere.SnapWeather(next);
+        _debugConsole.Engine.Info(description);
+    }
+
+    private void ClearConsoleWeatherOverride()
+    {
+        _consoleWeatherOverride = null;
+        _consoleWeatherOverrideActive = false;
+        ArenaMapKind mapKind = GetActiveMapKind();
+        WeatherState live = ResolveEffectiveWeather(
+            _gameSettings.DefaultWeatherMode,
+            _gameSettings.DefaultTimeOfDayMode,
+            mapKind);
+        _atmosphere.SnapWeather(live);
+        _debugConsole.Engine.Info("Cleared console weather/time override; resumed live authority.");
+    }
+
+    private void HandleConsoleTimeCommand(DebugConsoleEngine console, IReadOnlyList<string> args)
+    {
+        if (args.Count < 1)
+        {
+            console.Error("Usage: time <0-24|night|day|dawn|dusk|golden|live>");
+            return;
+        }
+
+        string token = args[0].Trim().ToLowerInvariant();
+        if (token == "live")
+        {
+            ClearConsoleWeatherOverride();
+            return;
+        }
+
+        WeatherState next = GetBaseWeatherForConsoleOverride();
+        ArenaMapKind mapKind = GetActiveMapKind();
+
+        if (float.TryParse(token, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float hour))
+        {
+            if (!float.IsFinite(hour) || hour < 0f || hour > 24f)
+            {
+                console.Error("Hour must be between 0 and 24.");
+                return;
+            }
+            float normalizedHour = hour % 24f;
+            int wholeHour = (int)MathF.Floor(normalizedHour);
+            int minute = (int)MathF.Round((normalizedHour - wholeHour) * 60f);
+            if (minute >= 60)
+            {
+                minute = 0;
+                wholeHour = (wholeHour + 1) % 24;
+            }
+            var now = DateTimeOffset.UtcNow;
+            var syntheticUtc = new DateTimeOffset(now.Year, now.Month, now.Day, wholeHour, minute, 0, TimeSpan.Zero);
+            WeatherState.ComputeSionSolarAnglesUtc(syntheticUtc, out float elevDeg, out float azDeg);
+            next.SolarElevationDeg = elevDeg;
+            next.SolarAzimuthDeg = azDeg;
+            next.ObservedAtUtc = syntheticUtc;
+            next.TimeOfDay = elevDeg < -6f
+                ? TimeOfDayMode.Night
+                : elevDeg < 8f
+                    ? (normalizedHour < 12f ? TimeOfDayMode.Dawn : TimeOfDayMode.Dusk)
+                    : TimeOfDayMode.Day;
+            ApplyConsoleWeatherOverride(next, $"Time set to {wholeHour:00}:{minute:00} UTC (solar elev {elevDeg:0.0}°, az {azDeg:0.0}°).");
+            return;
+        }
+
+        TimeOfDayMode tod = token switch
+        {
+            "day" or "noon" => TimeOfDayMode.Day,
+            "dawn" or "morning" => TimeOfDayMode.Dawn,
+            "golden" or "goldenhour" => TimeOfDayMode.GoldenHour,
+            "dusk" or "evening" => TimeOfDayMode.Dusk,
+            "night" or "midnight" => TimeOfDayMode.Night,
+            _ => (TimeOfDayMode)255
+        };
+        if ((byte)tod == 255)
+        {
+            console.Error($"Unknown time '{token}'. Use 0-24, day, dawn, golden, dusk, night, or live.");
+            return;
+        }
+
+        WeatherPresets.GetSolarAnglesForTimeOfDay(tod, mapKind, DateTimeOffset.UtcNow, out float presetElev, out float presetAz);
+        next.TimeOfDay = tod;
+        next.SolarElevationDeg = presetElev;
+        next.SolarAzimuthDeg = presetAz;
+        ApplyConsoleWeatherOverride(next, $"Time set to {tod} (solar elev {presetElev:0.0}°, az {presetAz:0.0}°).");
+    }
+
+    private void HandleConsoleWeatherCommand(DebugConsoleEngine console, IReadOnlyList<string> args)
+    {
+        if (args.Count < 1)
+        {
+            console.Error("Usage: weather <clear|fog|rain|snow|storm|live>");
+            return;
+        }
+
+        string token = args[0].Trim().ToLowerInvariant();
+        if (token == "live")
+        {
+            ClearConsoleWeatherOverride();
+            return;
+        }
+
+        WeatherMode mode = token switch
+        {
+            "clear" => WeatherMode.Clear,
+            "fog" or "overcast" => WeatherMode.OvercastFog,
+            "rain" => WeatherMode.RainStorm,
+            "snow" => WeatherMode.SnowSquall,
+            "storm" or "stormbreak" => WeatherMode.StormBreak,
+            _ => (WeatherMode)255
+        };
+        if ((byte)mode == 255)
+        {
+            console.Error($"Unknown weather '{token}'. Use clear, fog, rain, snow, storm, or live.");
+            return;
+        }
+
+        WeatherState current = GetBaseWeatherForConsoleOverride();
+        WeatherState resolved = WeatherPresets.Resolve(
+            mode,
+            current.TimeOfDay,
+            GetActiveMapKind(),
+            _liveWeatherProvider?.LatestWeather,
+            DateTimeOffset.UtcNow);
+        resolved.SolarElevationDeg = current.SolarElevationDeg;
+        resolved.SolarAzimuthDeg = current.SolarAzimuthDeg;
+        resolved.TimeOfDay = current.TimeOfDay;
+        ApplyConsoleWeatherOverride(resolved, $"Weather set to {mode} (override active; 'weather live' to resume).");
+    }
+
+    private void HandleConsoleHudCommand(DebugConsoleEngine console, IReadOnlyList<string> args)
+    {
+        if (args.Count < 1)
+        {
+            console.Info($"HUD is currently {(_hudHiddenForCapture ? "off" : "on")}.");
+            return;
+        }
+
+        string token = args[0].Trim().ToLowerInvariant();
+        bool show = token switch
+        {
+            "on" or "show" or "true" or "1" => true,
+            "off" or "hide" or "false" or "0" => false,
+            _ => !bool.TryParse(token, out bool parsed) ? throw new ArgumentException("Usage: hud <on|off>") : parsed
+        };
+
+        _hudHiddenForCapture = !show;
+        _hud.SetMatchHudActive(show);
+        SyncMouseMode();
+        console.Info($"HUD {(show ? "shown" : "hidden")}.");
+    }
+
+    private void HandleConsoleFreeCamCommand(DebugConsoleEngine console, IReadOnlyList<string> args)
+    {
+        bool targetState;
+        if (args.Count == 0)
+        {
+            targetState = !_freeCamActive;
+        }
+        else
+        {
+            string token = args[0].Trim().ToLowerInvariant();
+            targetState = token switch
+            {
+                "on" or "1" or "true" => true,
+                "off" or "0" or "false" => false,
+                _ => throw new ArgumentException("Usage: freecam [on|off]")
+            };
+        }
+
+        if (targetState && !_freeCamActive)
+        {
+            _freeCamPos = _camera.GlobalPosition;
+            Vector3 fwd = -_camera.GlobalTransform.Basis.Z;
+            SetFreeCamLookAt(_freeCamPos, _freeCamPos + fwd);
+        }
+
+        _freeCamActive = targetState;
+        _freeCamRmbLook = false;
+        console.Info($"Freecam {(_freeCamActive ? "enabled (WASD + Space/E + Ctrl/Q, Shift 3x, mouse wheel speed)" : "disabled")}.");
+    }
+
+    private void HandleConsoleCamPresetCommand(DebugConsoleEngine console, IReadOnlyList<string> args)
+    {
+        if (args.Count < 1)
+        {
+            console.Error("Usage: cam <valere|planta|grandpont|overview|reset>");
+            return;
+        }
+
+        string preset = args[0].Trim().ToLowerInvariant();
+        if (preset == "reset")
+        {
+            _freeCamActive = false;
+            _freeCamRmbLook = false;
+            console.Info("Camera reset to normal follow/orbit mode.");
+            return;
+        }
+
+        TerrainField? terrain = GetActiveTerrainField();
+        float SampleY(float x, float z) => terrain is not null ? terrain.SampleHeight(x, z) : 0f;
+
+        Vector3 pos;
+        Vector3 lookAt;
+        switch (preset)
+        {
+            case "valere":
+                pos = new Vector3(65f, SampleY(65f, -145f) + 28f, -145f);
+                lookAt = new Vector3(185f, 130f, -290f);
+                break;
+            case "planta":
+                pos = new Vector3(-408f, SampleY(-408f, -76.2f) + 2.2f, -76.2f);
+                lookAt = new Vector3(180f, 145f, -310f);
+                break;
+            case "grandpont":
+                pos = new Vector3(-176.2f, SampleY(-176.2f, -331.5f) + 3.0f, -331.5f);
+                lookAt = new Vector3(-190f, SampleY(-190f, -375f) + 12f, -375f);
+                break;
+            case "overview":
+                pos = new Vector3(-440f, MathF.Max(SampleY(-440f, 120f) + 95f, 120f), 120f);
+                lookAt = new Vector3(170f, 135f, -310f);
+                break;
+            default:
+                console.Error($"Unknown cam preset '{preset}'. Use valere, planta, grandpont, overview, or reset.");
+                return;
+        }
+
+        _freeCamActive = true;
+        _freeCamRmbLook = false;
+        SetFreeCamLookAt(pos, lookAt);
+        _camera.GlobalPosition = _freeCamPos;
+        _camera.GlobalRotation = new Vector3(_freeCamPitch, _freeCamYaw, 0f);
+        console.Info($"Camera moved to preset '{preset}' ({_freeCamPos.X:0.0}, {_freeCamPos.Y:0.0}, {_freeCamPos.Z:0.0}).");
+    }
+
+    private void SetFreeCamLookAt(Vector3 from, Vector3 target)
+    {
+        _freeCamPos = from;
+        Vector3 delta = target - from;
+        if (delta.LengthSquared() < 1e-6f)
+        {
+            return;
+        }
+        Vector3 dir = delta.Normalized();
+        _freeCamPitch = Math.Clamp(MathF.Asin(Math.Clamp(dir.Y, -0.999f, 0.999f)), -1.48f, 1.48f);
+        _freeCamYaw = MathF.Atan2(-dir.X, -dir.Z);
+    }
+
+    private void UpdateFreeCam(float dt, TerrainField? terrain)
+    {
+        float clampedDt = float.IsFinite(dt) ? Math.Clamp(dt, 0f, 0.1f) : 0f;
+        Basis basis = Basis.FromEuler(new Vector3(_freeCamPitch, _freeCamYaw, 0f), EulerOrder.Yxz);
+        Vector3 forward = -basis.Z;
+        Vector3 right = basis.X;
+
+        if (!_debugConsole.IsOpen && clampedDt > 0f)
+        {
+            Vector3 move = Vector3.Zero;
+            if (Input.IsPhysicalKeyPressed(Key.W)) move += forward;
+            if (Input.IsPhysicalKeyPressed(Key.S)) move -= forward;
+            if (Input.IsPhysicalKeyPressed(Key.D)) move += right;
+            if (Input.IsPhysicalKeyPressed(Key.A)) move -= right;
+            if (Input.IsPhysicalKeyPressed(Key.Space) || Input.IsPhysicalKeyPressed(Key.E)) move += Vector3.Up;
+            if (Input.IsPhysicalKeyPressed(Key.Ctrl) || Input.IsPhysicalKeyPressed(Key.Q)) move -= Vector3.Up;
+
+            if (move.LengthSquared() > 1e-5f)
+            {
+                float speed = _freeCamSpeed * (Input.IsPhysicalKeyPressed(Key.Shift) ? 3f : 1f);
+                _freeCamPos += move.Normalized() * speed * clampedDt;
+            }
+        }
+
+        if (terrain is not null)
+        {
+            float minHeight = terrain.SampleHeight(_freeCamPos.X, _freeCamPos.Z) + 1.2f;
+            if (_freeCamPos.Y < minHeight)
+            {
+                _freeCamPos.Y = minHeight;
+            }
+        }
+
+        _dropReticleMesh.Visible = false;
+        _camera.Fov = 58f;
+        _camera.GlobalPosition = _freeCamPos;
+        _camera.GlobalBasis = basis;
     }
 }
