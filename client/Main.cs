@@ -9,6 +9,7 @@ using Godot;
 using GameCult.Hamr;
 using GameCult.Networking.Quic;
 using RustToDust.Core;
+using RustToDust.Core.Fireworks;
 using RustToDust.Net;
 using RustToDust.Net.Renderer;
 using RustToDust.Ymir;
@@ -54,6 +55,11 @@ public partial class Main : Node3D
     private Camera3D _camera => _rig.Camera;
     private ThingUiLayer _thingUi = null!;
     private Hud _hud = null!;
+    private FireworksShowRenderer _fireworks = null!;
+    private double _lastNyeClockCheckRealSec = -10.0;
+    private bool _userStoppedNyeShow;
+    private bool _showcaseFireworksActive;
+    private string? _showcaseFireworksCaptureDir;
     private DebugConsoleOverlay _debugConsole = null!;
     private IFireworksConsoleBridge? _fireworksConsoleBridge;
     private WeatherState? _consoleWeatherOverride;
@@ -482,7 +488,20 @@ public partial class Main : Node3D
 
         if (!string.IsNullOrEmpty(_showcaseShot) && _perfTargetFrames == 0)
         {
-            _showcaseTargetFrames = 20;
+            if (_showcaseShot is "nye_fireworks" or "fireworks_night")
+            {
+                _showcaseTargetFrames = 140;
+                _showcaseFireworksCaptureDir = GetCliArg("--fireworks-capture-dir");
+                RenderingServer.ViewportSetMeasureRenderTime(PerfViewportRid, true);
+                if (int.TryParse(GetCliArg("--fireworks-frames"), out int fwFrames) && fwFrames > 0)
+                {
+                    _showcaseTargetFrames = fwFrames;
+                }
+            }
+            else
+            {
+                _showcaseTargetFrames = 20;
+            }
         }
 
         string? gfxPath = ResolveGraphicsSettingsPath();
@@ -664,6 +683,12 @@ public partial class Main : Node3D
         }
         worldParent.AddChild(_audio);
         _rig.Arena.BindAudioSystem(_audio);
+
+        _fireworks = new FireworksShowRenderer { Name = "FireworksShow" };
+        _fireworks.BindDependencies(_audio, _rig.Arena.Volumetrics, onManualStop: () => _userStoppedNyeShow = true);
+        _rig.Arena.Particles.BindSupplementaryFlashLightProvider(_fireworks.FillVolumetricFlashLights);
+        worldParent.AddChild(_fireworks);
+        RegisterFireworksConsoleBridge(_fireworks);
         _rig.Arena.BindCameraJuice(_camJuice, () =>
         {
             if (_session is not null)
@@ -737,7 +762,11 @@ public partial class Main : Node3D
         _mainMenu.BindThingUi(_thingUi);
 
         _debugConsole = new DebugConsoleOverlay { Name = "DebugConsoleOverlay" };
-        _debugConsole.OpenChanged += _ => SyncMouseMode();
+        _debugConsole.OpenChanged += _ =>
+        {
+            _freeCamRmbLook = false;
+            SyncMouseMode();
+        };
         AddChild(_debugConsole);
         RegisterDebugConsoleCommands();
         _mainMenu.SetCosmetics(_gameSettings.Cosmetics);
@@ -1631,6 +1660,32 @@ public partial class Main : Node3D
             _arena.SetAtmosphereLighting(_atmosphere.NightFactor, _atmosphere.CurrentVisualWeather);
             GD.Print($"SHOWCASE_NIGHT_SION: open={foundOpen} player=({px:F1},{pz:F1}) cam={_showcaseCamPos} look={_showcaseLookPt} insideCam={state.IsSolidBuildingAtXz(camX, camZ, 0f)}");
         }
+        else if (shotName is "nye_fireworks" or "fireworks_night")
+        {
+            // Place de la Planta vantage looking NE across Sion Old Town rooftops toward Valere & Tourbillon castles
+            const float camX = -408f;
+            const float camZ = -76.2f;
+            float camY = terrain.SampleHeight(camX, camZ) + 2.4f;
+            _showcaseCamPos = new Vector3(camX, camY, camZ);
+            _showcaseLookPt = new Vector3(185f, 188f, -310f);
+            _camera.Fov = 62f;
+
+            local.ApplyAuthoritativeWeather(WeatherPresets.NightClear);
+            _atmosphere.SnapWeather(WeatherPresets.NightClear);
+            _arena.SetAtmosphereLighting(_atmosphere.NightFactor, _atmosphere.CurrentVisualWeather);
+
+            float? overrideStartSec = null;
+            if (float.TryParse(GetCliArg("--fireworks-time"), NumberStyles.Float, CultureInfo.InvariantCulture, out float parsedT) &&
+                float.IsFinite(parsedT) && parsedT >= 0f)
+            {
+                overrideStartSec = parsedT;
+            }
+            Vector4 liveWind = _atmosphere.LiveWeatherWind;
+            _fireworks.SetValleyWind(new Vector3(liveWind.X, 0f, liveWind.Z));
+            float actualStartSec = _fireworks.StartDemoForShowcaseCapture(overrideStartSec);
+            _showcaseFireworksActive = true;
+            GD.Print($"SHOWCASE_NYE_FIREWORKS: cam={_showcaseCamPos} look={_showcaseLookPt} startSec={actualStartSec:F2} targetFrames={_showcaseTargetFrames}");
+        }
         else if (TryResolveReferenceManifestPose(shotName, terrain, out Vector3 refCamPos, out Vector3 refLookPt, out float refFovDeg))
         {
             _showcaseCamPos = refCamPos;
@@ -2119,11 +2174,22 @@ public partial class Main : Node3D
                 GD.Print($"SHOWCASE PREVIEW SAVED: {previewOut} ({img.GetWidth()}x{img.GetHeight()}, shot={_showcaseShot}, err={err})");
             }
         }
+        if (_showcaseFireworksActive && _fireworks is not null)
+        {
+            double vpGpuMs = RenderingServer.ViewportGetMeasuredRenderTimeGpu(PerfViewportRid);
+            double vpCpuMs = RenderingServer.ViewportGetMeasuredRenderTimeCpu(PerfViewportRid);
+            GD.Print(
+                $"SHOWCASE_NYE_FIREWORKS_STATS: showTime={_fireworks.CurrentShowTimeSec:F2}s " +
+                $"gpuMs={vpGpuMs:F2} cpuMs={vpCpuMs:F2} shells={_fireworks.TotalShellsBursted} " +
+                $"lasers={_fireworks.ActiveLaserCount} flashes={_fireworks.ActiveFlashCount} " +
+                $"particles={_fireworks.TotalEmittedParticles}");
+        }
         GetTree().Quit(0);
     }
 
     public override void _ExitTree()
     {
+        _fireworks?.ShutdownAndDispose();
         _killShotCam.Reset();
         Engine.TimeScale = 1.0;
         _hamrHost?.Dispose();
@@ -4981,6 +5047,8 @@ public partial class Main : Node3D
             PollLiveWeatherTelemetry(realDt);
         }
 
+        StepFireworksAndNyeAutoTrigger(realDt);
+
         if (_session is null)
         {
             if (Engine.TimeScale != 1.0)
@@ -5331,6 +5399,10 @@ public partial class Main : Node3D
             if (_showcaseTargetFrames > 0)
             {
                 _showcaseFrameCount++;
+                if (_showcaseFireworksActive && !string.IsNullOrWhiteSpace(_showcaseFireworksCaptureDir))
+                {
+                    CaptureNyeFireworksMilestoneIfMatched(_showcaseFrameCount);
+                }
                 if (_showcaseFrameCount >= _showcaseTargetFrames)
                 {
                     SaveShowcasePreviewAndQuit();
@@ -5345,6 +5417,92 @@ public partial class Main : Node3D
                 _hamrSession.StepProcessFrame(realDt);
             }
         }
+    }
+
+    private void StepFireworksAndNyeAutoTrigger(float realDt)
+    {
+        if (_fireworks is null)
+        {
+            return;
+        }
+
+        Vector3 listenerPos = _camera is not null && _camera.IsInsideTree()
+            ? _camera.GlobalPosition
+            : Vector3.Zero;
+
+        Vector4 liveWind = _atmosphere.LiveWeatherWind;
+        _fireworks.SetValleyWind(new Vector3(liveWind.X, 0f, liveWind.Z));
+
+        float stepDt = _showcaseFireworksActive ? (1f / 60f) : realDt;
+        _fireworks.Update(stepDt, listenerPos);
+
+        // Poll Live Sion New Year's Eve window (Dec 31 23:55 - Jan 1 00:30 local time) once per second
+        if (!IsAutomatedRun && _realElapsedSeconds - _lastNyeClockCheckRealSec >= 1.0)
+        {
+            _lastNyeClockCheckRealSec = _realElapsedSeconds;
+            bool inNyeWindow = NyeScheduleClock.IsNewYearsEveWindow(DateTime.Now);
+            if (!inNyeWindow)
+            {
+                _userStoppedNyeShow = false;
+            }
+            else if (!_userStoppedNyeShow &&
+                     GetActiveMapKind() == ArenaMapKind.Sion &&
+                     IsLiveSionClockActive() &&
+                     !_fireworks.IsActive)
+            {
+                _fireworks.StartNyeAutoShow();
+            }
+        }
+    }
+
+    private bool IsLiveSionClockActive()
+    {
+        if (_consoleWeatherOverrideActive)
+        {
+            return false;
+        }
+
+        if (_session is null)
+        {
+            return _gameSettings.DefaultWeatherMode == WeatherMode.LiveSion ||
+                   _gameSettings.DefaultTimeOfDayMode == TimeOfDayMode.Live;
+        }
+
+        WeatherState weather = _session.ViewState.Weather;
+        return weather.Mode == WeatherMode.LiveSion || weather.TimeOfDay == TimeOfDayMode.Live;
+    }
+
+    private void CaptureNyeFireworksMilestoneIfMatched(int frameCount)
+    {
+        string? fileName = frameCount switch
+        {
+            28 => "01_buildup_comets_lasers.png",
+            78 => "02_drop_ignition_flash.png",
+            106 => "03_peak_blossom_skyline.png",
+            135 => "04_willow_cascade_finale.png",
+            _ => null
+        };
+        if (fileName is null || DisplayServer.GetName() == "headless" || string.IsNullOrWhiteSpace(_showcaseFireworksCaptureDir))
+        {
+            return;
+        }
+
+        System.IO.Directory.CreateDirectory(_showcaseFireworksCaptureDir);
+        string fullPath = System.IO.Path.Combine(_showcaseFireworksCaptureDir, fileName);
+        Image? img = GetViewport().GetTexture()?.GetImage();
+        if (img is null)
+        {
+            return;
+        }
+
+        Error err = img.SavePng(fullPath);
+        double vpGpuMs = RenderingServer.ViewportGetMeasuredRenderTimeGpu(PerfViewportRid);
+        double vpCpuMs = RenderingServer.ViewportGetMeasuredRenderTimeCpu(PerfViewportRid);
+        GD.Print(
+            $"NYE_SHOWCASE_CAPTURE[{frameCount}]: {fullPath} ({img.GetWidth()}x{img.GetHeight()}, err={err}) " +
+            $"t={_fireworks.CurrentShowTimeSec:F2}s gpuMs={vpGpuMs:F2} cpuMs={vpCpuMs:F2} " +
+            $"shells={_fireworks.TotalShellsBursted} lasers={_fireworks.ActiveLaserCount} " +
+            $"flashes={_fireworks.ActiveFlashCount} particles={_fireworks.TotalEmittedParticles}");
     }
 
     private void PollLiveWeatherTelemetry(float realDt)
