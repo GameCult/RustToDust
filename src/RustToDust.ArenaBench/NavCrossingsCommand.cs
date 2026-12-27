@@ -461,7 +461,7 @@ namespace RustToDust.ArenaBench
                             bool underElevatedDeck = false;
                             foreach (var (qx, qz) in new[] { (ax, az), (midX, midZ), (bx, bz) })
                             {
-                                float syQ = state.SionMap?.Streets.SampleStreetMaxY(qx, qz) ?? float.NegativeInfinity;
+                                float syQ = state.SionMap?.Ground.SampleGroundMaxY(qx, qz) ?? float.NegativeInfinity;
                                 float thQ = state.Terrain.SampleHeightWithAdditionalRamp(qx, qz, in rampBrush);
                                 if (float.IsFinite(syQ) && syQ > thQ + 1.5f)
                                 {
@@ -744,7 +744,7 @@ namespace RustToDust.ArenaBench
                     // Avoid crossing under an elevated viaduct/bridge deck where streetY sits > 1.5m above terrain
                     float midX = 0.5f * (ax + bx);
                     float midZ = 0.5f * (az + bz);
-                    float syMid = state.SionMap?.Streets.SampleStreetMaxY(midX, midZ) ?? float.NegativeInfinity;
+                    float syMid = state.SionMap?.Ground.SampleGroundMaxY(midX, midZ) ?? float.NegativeInfinity;
                     float thMid = state.Terrain.SampleHeightWithAdditionalRamp(midX, midZ, in brush);
                     if (float.IsFinite(syMid) && syMid > thMid + 1.5f) continue;
                     int bypassNetSteep = EvaluateRampPavedRoadSteepDelta(state, pavedRoad1m, steepRoadMask1m: null, in brush, out int bypassNewlySteep, out _);
@@ -1826,7 +1826,7 @@ namespace RustToDust.ArenaBench
             in TerrainBrush extra)
         {
             var terrain = state.Terrain;
-            var streets = state.SionMap?.Streets;
+            var ground = state.SionMap?.Ground;
             float cosR = MathF.Cos(target.RotationRad);
             float sinR = MathF.Sin(target.RotationRad);
             float len = 2f * target.RadiusX;
@@ -1844,9 +1844,9 @@ namespace RustToDust.ArenaBench
                     : terrain.SampleHeightWithAdditionalRamp(cx, cz, in target);
 
                 // Reject ramps grading underneath elevated bridge/viaduct decks (e.g. road-grade under bridge collision mesh)
-                if (!hasExtra && streets is not null)
+                if (!hasExtra && ground is not null)
                 {
-                    float sy = streets.SampleStreetMaxY(cx, cz);
+                    float sy = ground.SampleGroundMaxY(cx, cz);
                     if (float.IsFinite(sy) && sy > hc + 1.2f && sy < hc + 8.0f)
                     {
                         return false;

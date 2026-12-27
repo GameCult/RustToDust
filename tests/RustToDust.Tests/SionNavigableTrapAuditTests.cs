@@ -657,7 +657,7 @@ namespace RustToDust.Tests
         {
             using var session = new ArenaSession(seed: 42, ArenaMapKind.Sion, slot0Human: true, skipInitialDrop: true);
             var terrain = session.State.Terrain;
-            var streets = session.State.SionMap!.Streets;
+            var streets = session.State.SionMap!.Ground;
             var city = session.State.SionCity!;
             var cityCatalog = city.Catalog;
 
@@ -686,20 +686,20 @@ namespace RustToDust.Tests
             // Stream tile-by-tile through REAL Box3DSoaWorld (Heightfield + Street decks + StaticBuilding blockers, ignoring trees/floodlights)
             using var world = new Box3DSoaWorld(capacity: 512, gravityX: 0f, gravityY: -20f, gravityZ: 0f);
             var tileSync = new Box3DPhysicsTileSync();
-            const float tileSize = SionStreetCatalog.TileSizeMeters;
-            const float mapHalf = SionStreetCatalog.ArenaHalfExtent;
+            const float tileSize = SionGroundCatalog.TileSizeMeters;
+            const float mapHalf = SionGroundCatalog.ArenaHalfExtent;
 
             int sampledUrbanCells = 0;
             int buildingCells = 0;
             int streetCells = 0;
 
-            for (int tz = 0; tz < SionStreetCatalog.TileGrid; tz++)
+            for (int tz = 0; tz < SionGroundCatalog.TileGrid; tz++)
             {
                 float tileZ0 = -mapHalf + tz * tileSize;
                 float tileZ1 = tileZ0 + tileSize;
                 if (tileZ1 < -half || tileZ0 > half) continue;
 
-                for (int tx = 0; tx < SionStreetCatalog.TileGrid; tx++)
+                for (int tx = 0; tx < SionGroundCatalog.TileGrid; tx++)
                 {
                     float tileX0 = -mapHalf + tx * tileSize;
                     float tileX1 = tileX0 + tileSize;
@@ -810,8 +810,8 @@ namespace RustToDust.Tests
             {
                 float h = terrain.SampleHeight(wx, wz);
                 if (!checkStreets) return h;
-                int mtx = Math.Clamp((int)MathF.Floor((wx + mapHalf) / tileSize), 0, SionStreetCatalog.TileGrid - 1);
-                int mtz = Math.Clamp((int)MathF.Floor((wz + mapHalf) / tileSize), 0, SionStreetCatalog.TileGrid - 1);
+                int mtx = Math.Clamp((int)MathF.Floor((wx + mapHalf) / tileSize), 0, SionGroundCatalog.TileGrid - 1);
+                int mtz = Math.Clamp((int)MathF.Floor((wz + mapHalf) / tileSize), 0, SionGroundCatalog.TileGrid - 1);
                 if (mtx != lastMidTx || mtz != lastMidTz)
                 {
                     float mcx = -mapHalf + (mtx + 0.5f) * tileSize;
@@ -1470,7 +1470,7 @@ namespace RustToDust.Tests
             // Scan a real deterministic Sion 1.2..2.1m vertical retaining ledge (flat ground -> flat street/roof top)
             // around Sion's urban hills so BOTH ServerMatchHost and RemoteArenaSession share identical static geometry!
             var terrain = host.Session.State.Terrain;
-            var streets = host.Session.State.SionMap!.Streets;
+            var streets = host.Session.State.SionMap!.Ground;
             var city = host.Session.State.SionCity!;
             float bestStartX = 0f, bestStartZ = 0f, bestYaw = 0f, bestStepH = -1f;
             float[] searchCentersX = { 94f, 460f, -150f, 250f, -346f };

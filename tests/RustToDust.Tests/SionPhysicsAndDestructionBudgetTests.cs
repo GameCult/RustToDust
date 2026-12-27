@@ -43,7 +43,7 @@ namespace RustToDust.Tests
             await warmSession.TileSync.WarmIntactCollisionAsync(
                 warmSession.State.Terrain,
                 warmSession.State.SionCity!.Catalog,
-                warmSession.State.SionMap!.Streets,
+                warmSession.State.SionMap!.Ground,
                 new (float X, float Z)[] { (p0.X, p0.Z) },
                 maxWorkers: 2);
 
@@ -73,7 +73,7 @@ namespace RustToDust.Tests
 
             // Also explicitly activate an untouched far building & street tile on both worlds to verify cache-hit parity
             var cityCat = syncSession.State.SionCity!.Catalog;
-            var streets = syncSession.State.SionMap!.Streets;
+            var streets = syncSession.State.SionMap!.Ground;
             int probeBldgTx = -1, probeBldgTz = -1;
             int probeStreetTx = -1, probeStreetTz = -1;
             for (int tz = 1; tz < SionCityCatalog.TileGrid - 1; tz++)
@@ -105,8 +105,8 @@ namespace RustToDust.Tests
             bool warmBuiltB = warmSession.TileSync.EnsureBuildingTileResident(warmSession.World, warmSession.State.SionCity, probeBldgTx, probeBldgTz);
             Assert.Equal(syncBuiltB, warmBuiltB);
 
-            bool syncBuiltS = syncSession.TileSync.EnsureStreetTileResident(syncSession.World, syncSession.State.SionMap!.Streets, probeStreetTx, probeStreetTz, syncSession.State.Terrain);
-            bool warmBuiltS = warmSession.TileSync.EnsureStreetTileResident(warmSession.World, warmSession.State.SionMap!.Streets, probeStreetTx, probeStreetTz, warmSession.State.Terrain);
+            bool syncBuiltS = syncSession.TileSync.EnsureStreetTileResident(syncSession.World, syncSession.State.SionMap!.Ground, probeStreetTx, probeStreetTz, syncSession.State.Terrain);
+            bool warmBuiltS = warmSession.TileSync.EnsureStreetTileResident(warmSession.World, warmSession.State.SionMap!.Ground, probeStreetTx, probeStreetTz, warmSession.State.Terrain);
             Assert.Equal(syncBuiltS, warmBuiltS);
 
             Assert.Equal(0, syncSession.TileSync.PredecodedBuildingCacheHits);
@@ -434,7 +434,7 @@ namespace RustToDust.Tests
         {
             SionMapData sion = SionMapLoader.Load();
             SionCityCatalog catalog = Assert.IsType<SionCityCatalog>(sion.CityCatalog);
-            SionStreetCatalog streets = sion.Streets;
+            SionGroundCatalog streets = sion.Ground;
 
             int unobservedCount = 0;
             EventHandler<UnobservedTaskExceptionEventArgs> handler = (_, e) =>
@@ -545,11 +545,11 @@ namespace RustToDust.Tests
         {
             var sion = SionMapLoader.Load();
             var meta = sion.Metadata;
-            var terrain = TerrainField.LoadSharedHeightmap(
-                meta.SizeMeters, meta.GridRes, meta.TileGrid,
-                sion.BaseDem, sion.BaseDemMinY, sion.BaseDemScale,
-                meta.MinY, meta.MaxY);
-            terrain.InitializeStaticBrushes(sion.Tracks.Brushes);
+            var terrain = TerrainField.LoadGroundCatalog(
+                sion.Ground,
+                meta.SizeMeters,
+                meta.MinY,
+                meta.MaxY);
             var catalog = sion.CityCatalog!;
 
             // 1. Direct WallCellShockSolver.SolveImpact on bid=18, zone=2, seg=0 with terrain != null
@@ -660,11 +660,11 @@ namespace RustToDust.Tests
             var sion = SionMapLoader.Load();
             var catalog = sion.CityCatalog!;
             var recipe = WallAssemblyRecipe.LoadValereOrThrow();
-            var terrain = TerrainField.LoadSharedHeightmap(
-                sion.Metadata.SizeMeters, sion.Metadata.GridRes, sion.Metadata.TileGrid,
-                sion.BaseDem, sion.BaseDemMinY, sion.BaseDemScale,
-                sion.Metadata.MinY, sion.Metadata.MaxY);
-            terrain.InitializeStaticBrushes(sion.Tracks.Brushes);
+            var terrain = TerrainField.LoadGroundCatalog(
+                sion.Ground,
+                sion.Metadata.SizeMeters,
+                sion.Metadata.MinY,
+                sion.Metadata.MaxY);
 
             // 1. Exact stone-detachment baselines on bid=37 z=4 s=1 and bid=451 z=11 s=10 (splash=2.2m, rawDamage=120)
             (ushort Bid, byte ZoneIdx, int SegIdx, bool UseTerrain, bool UseZoneMat, bool UseY15, int ExpectedDetached)[] cases =

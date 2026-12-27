@@ -821,21 +821,6 @@ namespace RustToDust.Core
                 return true;
             }
 
-            float terrainY = terrain.SampleHeight(x, z);
-            float legacyFootY = y - MatchRules.GetRideHeight(spec);
-            if (legacyFootY - terrainY > MatchRules.WaterWadingMaxAglMeters)
-            {
-                return false;
-            }
-
-            float streetY = sionMap.Streets.SampleStreetMaxY(x, z);
-            if (float.IsFinite(streetY) &&
-                streetY > terrainY + 0.25f &&
-                legacyFootY >= streetY - MatchRules.WaterBridgeDeckClearanceMeters)
-            {
-                return false;
-            }
-
             return true;
         }
 
@@ -884,23 +869,12 @@ namespace RustToDust.Core
                 {
                     SionTrees = new SionTreeDestructionState(SionMap.Trees);
                 }
-                Terrain = SionMap.Ground.PopulatedTileCount > 0
-                    ? TerrainField.LoadGroundCatalog(
-                        SionMap.Ground,
-                        SionMap.Metadata.SizeMeters,
-                        SionMap.Metadata.MinY,
-                        SionMap.Metadata.MaxY,
-                        (ulong)seed)
-                    : TerrainField.LoadSharedHeightmap(
-                        SionMap.Metadata.SizeMeters,
-                        SionMap.Metadata.GridRes,
-                        SionMap.Metadata.TileGrid,
-                        SionMap.BaseDem,
-                        SionMap.BaseDemMinY,
-                        SionMap.BaseDemScale,
-                        SionMap.Metadata.MinY,
-                        SionMap.Metadata.MaxY,
-                        (ulong)seed);
+                Terrain = TerrainField.LoadGroundCatalog(
+                    SionMap.Ground,
+                    SionMap.Metadata.SizeMeters,
+                    SionMap.Metadata.MinY,
+                    SionMap.Metadata.MaxY,
+                    (ulong)seed);
                 if (SionMap.CityCatalog is not null)
                 {
                     SionCity = new SionCityDestructionState(SionMap.CityCatalog, Terrain);
@@ -913,7 +887,7 @@ namespace RustToDust.Core
                     Terrain.InitializeStaticBrushes(staticBrushes);
                 }
                 SionFloodlights = new SionFloodlightDestructionState(
-                    SionFloodlightCatalog.CreateSionDefault(Terrain, SionMap.Streets));
+                    SionFloodlightCatalog.CreateSionDefault(Terrain));
                 SionCuratedProps = new SionCuratedPropDestructionState(
                     SionCuratedPropCatalog.LoadOrCreateForSion(SionMap),
                     SionMap.Props);
@@ -3529,22 +3503,12 @@ namespace RustToDust.Core
                 }
                 if (SionMap is not null && SionMap.IsWaterAt(cx, cz, padMeters: pad))
                 {
-                    if (SionMap.Ground.PopulatedTileCount > 0)
+                    if (!(SionMap.Ground.PopulatedTileCount > 0 &&
+                          SionMap.Ground.TrySampleGroundLowest(cx, cz, out float bedY, out _, minNormalY: 0.25f) &&
+                          SionMap.Ground.TrySampleGroundHighest(cx, cz, out float topY, out _, minNormalY: 0.25f) &&
+                          topY > bedY + 0.25f))
                     {
-                        if (!(SionMap.Ground.TrySampleGroundLowest(cx, cz, out float bedY, out _, minNormalY: 0.25f) &&
-                              SionMap.Ground.TrySampleGroundHighest(cx, cz, out float topY, out _, minNormalY: 0.25f) &&
-                              topY > bedY + 0.25f))
-                        {
-                            return false;
-                        }
-                    }
-                    else
-                    {
-                        float streetY = SionMap.Streets.SampleStreetMaxY(cx, cz);
-                        if (!(float.IsFinite(streetY) && streetY > Terrain.SampleHeight(cx, cz) + 0.25f))
-                        {
-                            return false;
-                        }
+                        return false;
                     }
                 }
                 if (minNy > 0f && Terrain.SampleNormal(cx, cz).Ny < minNy)

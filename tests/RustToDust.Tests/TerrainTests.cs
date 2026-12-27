@@ -1030,9 +1030,11 @@ namespace RustToDust.Tests
         {
             var sion = SionMapLoader.Load();
             var meta = sion.Metadata;
+            const int synRes = 1025;
+            var synDem = new ushort[synRes * synRes];
             var terrain = TerrainField.LoadSharedHeightmap(
-                meta.SizeMeters, meta.GridRes, meta.TileGrid,
-                sion.BaseDem, sion.BaseDemMinY, sion.BaseDemScale,
+                meta.SizeMeters, synRes, meta.TileGrid,
+                synDem, 0f, 0.01f,
                 meta.MinY, meta.MaxY);
             terrain.InitializeStaticBrushes(sion.Tracks.Brushes);
 

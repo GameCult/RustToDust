@@ -713,74 +713,6 @@ namespace RustToDust.Tests
             Assert.Equal(5f, gyInside, precision: 4);
             Assert.True(groundCat.TrySampleGroundHighest(-1344.0f, -1440f, out float gySeam, out _));
             Assert.Equal(5f, gySeam, precision: 4);
-
-            // Same 192m seam verification on SionStreetCatalog (RSTR v1)
-            byte[] rstrBytes = BuildSingleTileRstrV1(tx: 0, tz: 0, y: 7.5f);
-            var streetCat = SionStreetCatalog.ParseBytes(rstrBytes);
-            Assert.False(streetCat.HasTileCollision(1, 0));
-            Assert.Equal(7.5f, streetCat.SampleStreetMaxY(-1344.0001f, -1440f), precision: 4);
-            Assert.Equal(7.5f, streetCat.SampleStreetMaxY(-1344.0f, -1440f), precision: 4);
-        }
-
-        private static byte[] BuildSingleTileRstrV1(int tx, int tz, float y)
-        {
-            const int headerBytes = 40;
-            const int dirBytes = 256 * 28;
-            Vector3 origin = new(-1536f + tx * 192f, y, -1536f + tz * 192f);
-            Vector3 scale = new(192f / 1000f, 1f, 192f / 1000f);
-
-            // 4 col verts spanning [0, 192] x [0, 192] at local y=0 (world y)
-            byte[] rawPayload = new byte[24 + 4 * 6 + 6 * 2];
-            Span<byte> p = rawPayload;
-            BinaryPrimitives.WriteSingleLittleEndian(p.Slice(0, 4), origin.X);
-            BinaryPrimitives.WriteSingleLittleEndian(p.Slice(4, 4), origin.Y);
-            BinaryPrimitives.WriteSingleLittleEndian(p.Slice(8, 4), origin.Z);
-            BinaryPrimitives.WriteSingleLittleEndian(p.Slice(12, 4), scale.X);
-            BinaryPrimitives.WriteSingleLittleEndian(p.Slice(16, 4), scale.Y);
-            BinaryPrimitives.WriteSingleLittleEndian(p.Slice(20, 4), scale.Z);
-
-            int off = 24;
-            (short qx, short qy, short qz)[] verts = { (0, 0, 0), (0, 0, 1000), (1000, 0, 1000), (1000, 0, 0) };
-            foreach (var v in verts)
-            {
-                BinaryPrimitives.WriteInt16LittleEndian(p.Slice(off, 2), v.qx);
-                BinaryPrimitives.WriteInt16LittleEndian(p.Slice(off + 2, 2), v.qy);
-                BinaryPrimitives.WriteInt16LittleEndian(p.Slice(off + 4, 2), v.qz);
-                off += 6;
-            }
-            ushort[] idx = { 0, 1, 2, 0, 2, 3 };
-            foreach (ushort id in idx)
-            {
-                BinaryPrimitives.WriteUInt16LittleEndian(p.Slice(off, 2), id);
-                off += 2;
-            }
-
-            byte[] comp;
-            using (var ms = new MemoryStream())
-            {
-                using (var zs = new ZLibStream(ms, CompressionLevel.Fastest, leaveOpen: true))
-                {
-                    zs.Write(rawPayload, 0, rawPayload.Length);
-                }
-                comp = ms.ToArray();
-            }
-
-            uint dataOff = (uint)(headerBytes + dirBytes);
-            byte[] file = new byte[dataOff + comp.Length];
-            file[0] = (byte)'R'; file[1] = (byte)'S'; file[2] = (byte)'T'; file[3] = (byte)'R';
-            BinaryPrimitives.WriteUInt32LittleEndian(file.AsSpan(4, 4), 1u);
-            BinaryPrimitives.WriteUInt32LittleEndian(file.AsSpan(8, 4), 16u);
-            BinaryPrimitives.WriteUInt32LittleEndian(file.AsSpan(12, 4), 1u);
-            BinaryPrimitives.WriteUInt32LittleEndian(file.AsSpan(24, 4), 2u);
-
-            int dOff = headerBytes + (tz * 16 + tx) * 28;
-            BinaryPrimitives.WriteUInt32LittleEndian(file.AsSpan(dOff, 4), dataOff);
-            BinaryPrimitives.WriteUInt32LittleEndian(file.AsSpan(dOff + 4, 4), (uint)comp.Length);
-            BinaryPrimitives.WriteUInt32LittleEndian(file.AsSpan(dOff + 8, 4), (uint)rawPayload.Length);
-            BinaryPrimitives.WriteUInt32LittleEndian(file.AsSpan(dOff + 20, 4), 4u);
-            BinaryPrimitives.WriteUInt32LittleEndian(file.AsSpan(dOff + 24, 4), 6u);
-            Buffer.BlockCopy(comp, 0, file, (int)dataOff, comp.Length);
-            return file;
         }
 
         [Fact]
@@ -856,8 +788,9 @@ namespace RustToDust.Tests
                         byte surfByte = (byte)MathF.Round(c.X * 255f);
                         Assert.InRange(surfByte, (byte)0, (byte)SionGroundSurfaceClass.SetbackGravel);
                         var surf = (SionGroundSurfaceClass)surfByte;
-                        var feat = (SionStreetFeatureMask)(byte)MathF.Round(c.Y * 255f);
-                        if ((feat & SionStreetFeatureMask.OuterSkirt) != 0 ||
+                        byte feat = (byte)MathF.Round(c.Y * 255f);
+                        const byte outerSkirtBit = 1 << 6;
+                        if ((feat & outerSkirtBit) != 0 ||
                             surf == SionGroundSurfaceClass.GraniteCurb)
                         {
                             continue;
@@ -882,7 +815,7 @@ namespace RustToDust.Tests
                         if (isHorizDeck)
                         {
                             Assert.True(ny > 0.015f,
-                                $"Tile ({tx},{tz}) horizontal deck tri {i / 3} (surf={surf}, feat={feat}) has low/inverted Ny={ny:F3}");
+                                $"Tile ({tx},{tz}) horizontal deck tri {i / 3} (surf={surf}) has low/inverted Ny={ny:F3}");
                             if (surf == SionGroundSurfaceClass.Asphalt && (byte)MathF.Round(c.W * 255f) > 0)
                             {
                                 asphaltWithHwDm++;
@@ -1705,10 +1638,6 @@ namespace RustToDust.Tests
             Assert.True(Box3DPhysicsTileSync.IsTerrainGroundStableId(terrain, Box3DPhysicsTileSync.StreetTileStableIdBase + 7));
             Assert.True(Box3DPhysicsTileSync.IsTerrainGroundStableId(terrain, Box3DPhysicsTileSync.HeightfieldTileStableIdBase + 3));
             Assert.False(Box3DPhysicsTileSync.IsTerrainGroundStableId(terrain, Box3DPhysicsTileSync.BuildingTileStableIdBase + 1));
-
-            // Legacy SionStreetCatalog mount overloads refuse to mount in IsTinMode
-            Assert.False(session.TileSync.EnsureStreetTileResident(session.World, sion.Streets, 0, 0, terrain));
-            Assert.False(session.TileSync.EnsureStreetTileResidentForWorldPos(session.World, sion.Streets, -178f, -260f, terrain));
 
             // Ensure an RSGD tile is mounted on open Sion ground and verify Box3D hits StreetTileStableIdBase
             const float wx = -178f;

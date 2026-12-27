@@ -14,7 +14,7 @@ namespace RustToDust.Client;
 /// Client-side batched <see cref="MultiMeshInstance3D"/> renderer for curated photo-matched
 /// Sion street furniture, district prop packs (<c>props/*/placements.json</c>), and hero
 /// landmarks (<c>landmarks/*/placements.json</c>). Supports both semantic PBR packs and
-/// embedded glTF 2.0 PBR textures, with <c>streets_sion.rstr</c> deck, terrain, and absolute grounding.
+/// embedded glTF 2.0 PBR textures, with <c>ground_sion.rsgd</c> TIN, terrain, and absolute grounding.
 /// </summary>
 public sealed partial class SionCuratedPropsRenderer : Node3D
 {
@@ -126,7 +126,7 @@ public sealed partial class SionCuratedPropsRenderer : Node3D
 
     public void Sync(SionMapData sionMap, Godot.Vector3 camPos, SionCuratedPropDestructionState? destruction = null)
     {
-        if (sionMap.Ground.PopulatedTileCount == 0 && sionMap.Streets.PopulatedTileCount == 0)
+        if (sionMap.Ground.PopulatedTileCount == 0)
         {
             HideProps();
             return;
@@ -742,7 +742,6 @@ public sealed partial class SionCuratedPropsRenderer : Node3D
         _pbrPack ??= BuildPropPbrPack();
 
         // Group catalog entries by relative GLB path and load each unique GLB exactly once.
-        var deckCache = new Dictionary<(int, int), UnpackedStreetTile?>();
         var batchIndexByKey = new Dictionary<string, int>(StringComparer.Ordinal);
         int placed = 0;
         ReadOnlySpan<SionCuratedPropPlacement> props = catalog.AsSpan();
@@ -825,7 +824,7 @@ public sealed partial class SionCuratedPropsRenderer : Node3D
                     }
                     else
                     {
-                        groundY = p.RawY ?? sionMap.SampleBaseDemBilinear(p.X, p.Z);
+                        groundY = p.RawY ?? 0f;
                         groundNormal = Godot.Vector3.Up;
                     }
                 }
@@ -858,42 +857,15 @@ public sealed partial class SionCuratedPropsRenderer : Node3D
                     }
                     else
                     {
-                        groundY = p.RawY ?? sionMap.SampleBaseDemBilinear(p.X, p.Z);
+                        groundY = p.RawY ?? 0f;
                         groundNormal = Godot.Vector3.Up;
                     }
                 }
             }
-            else if (string.Equals(p.Grounding, "terrain", StringComparison.OrdinalIgnoreCase))
+            else
             {
-                groundY = sionMap.SampleBaseDemBilinear(p.X, p.Z);
+                groundY = p.RawY ?? 0f;
                 groundNormal = Godot.Vector3.Up;
-            }
-            else if (!TrySampleDeckExact(sionMap.Streets, deckCache, p.X, p.Z, out groundY, out groundNormal))
-            {
-                // Wall-mounted props sit ~3cm outside a facade edge where RSTR may stop slightly short:
-                // probe outward along the prop's facing normal before falling back.
-                float fx = p.SinYaw;
-                float fz = p.CosYaw;
-                bool found = false;
-                for (int step = 1; step <= 2 && !found; step++)
-                {
-                    float dist = step * 0.6f;
-                    found = TrySampleDeckExact(sionMap.Streets, deckCache, p.X + fx * dist, p.Z + fz * dist, out groundY, out groundNormal);
-                }
-                if (!found)
-                {
-                    float fallback = sionMap.Streets.SampleStreetMaxY(p.X, p.Z);
-                    if (float.IsFinite(fallback))
-                    {
-                        groundY = fallback;
-                        groundNormal = Godot.Vector3.Up;
-                    }
-                    else
-                    {
-                        groundY = sionMap.SampleBaseDemBilinear(p.X, p.Z);
-                        groundNormal = Godot.Vector3.Up;
-                    }
-                }
             }
 
             Basis basis;
@@ -1009,100 +981,6 @@ public sealed partial class SionCuratedPropsRenderer : Node3D
             batch.Instance.Visible = true;
         }
         VisiblePropCount = totalVis;
-    }
-
-    // -----------------------------------------------------------------------
-    // Exact barycentric RSTR deck grounding (curbs, retaining walls & skirts excluded)
-    // -----------------------------------------------------------------------
-    private static bool TrySampleDeckExact(
-        SionStreetCatalog streets,
-        Dictionary<(int, int), UnpackedStreetTile?> tileCache,
-        float x,
-        float z,
-        out float deckY,
-        out Godot.Vector3 deckNormal)
-    {
-        deckY = float.NegativeInfinity;
-        deckNormal = Godot.Vector3.Up;
-
-        int tx = Math.Clamp((int)MathF.Floor((x + SionStreetCatalog.ArenaHalfExtent) / SionStreetCatalog.TileSizeMeters), 0, SionStreetCatalog.TileGrid - 1);
-        int tz = Math.Clamp((int)MathF.Floor((z + SionStreetCatalog.ArenaHalfExtent) / SionStreetCatalog.TileSizeMeters), 0, SionStreetCatalog.TileGrid - 1);
-        var key = (tx, tz);
-        if (!tileCache.TryGetValue(key, out var tile))
-        {
-            streets.TryGetTile(tx, tz, out tile);
-            tileCache[key] = tile;
-        }
-        if (tile is null || tile.CwRenderIndices.Length < 3)
-        {
-            return false;
-        }
-
-        const float curbSurfNorm = (float)SionStreetSurfaceClass.GraniteCurb / 255f;
-        const float curbEps = 0.5f / 255f;
-        var pos = tile.Positions;
-        var norm = tile.Normals;
-        var cols = tile.ColorsRgba;
-        var idx = tile.CwRenderIndices;
-
-        bool hit = false;
-        for (int i = 0; i + 2 < idx.Length; i += 3)
-        {
-            int i0 = idx[i];
-            if (MathF.Abs(cols[i0].X - curbSurfNorm) < curbEps)
-            {
-                continue;
-            }
-            int feat = (int)MathF.Round(cols[i0].Y * 255f);
-            if ((feat & (int)SionStreetFeatureMask.OuterSkirt) != 0)
-            {
-                continue;
-            }
-            if (norm[i0].Y < 0.45f)
-            {
-                continue;
-            }
-
-            int i1 = idx[i + 1];
-            int i2 = idx[i + 2];
-            var p0 = pos[i0];
-            var p1 = pos[i1];
-            var p2 = pos[i2];
-
-            float minX = MathF.Min(p0.X, MathF.Min(p1.X, p2.X)) - 0.02f;
-            float maxX = MathF.Max(p0.X, MathF.Max(p1.X, p2.X)) + 0.02f;
-            if (x < minX || x > maxX) continue;
-            float minZ = MathF.Min(p0.Z, MathF.Min(p1.Z, p2.Z)) - 0.02f;
-            float maxZ = MathF.Max(p0.Z, MathF.Max(p1.Z, p2.Z)) + 0.02f;
-            if (z < minZ || z > maxZ) continue;
-
-            float v0x = p1.X - p0.X, v0z = p1.Z - p0.Z;
-            float v1x = p2.X - p0.X, v1z = p2.Z - p0.Z;
-            float denom = v0x * v1z - v0z * v1x;
-            if (MathF.Abs(denom) < 1e-6f) continue;
-
-            float dx = x - p0.X, dz = z - p0.Z;
-            float invD = 1f / denom;
-            float u = (dx * v1z - dz * v1x) * invD;
-            float v = (v0x * dz - v0z * dx) * invD;
-            if (u < -0.01f || v < -0.01f || u + v > 1.01f) continue;
-
-            float y = p0.Y + u * (p1.Y - p0.Y) + v * (p2.Y - p0.Y);
-            if (y > deckY)
-            {
-                deckY = y;
-                float w = 1f - u - v;
-                var n = norm[i0] * w + norm[i1] * u + norm[i2] * v;
-                deckNormal = new Godot.Vector3(n.X, n.Y, n.Z).Normalized();
-                hit = true;
-            }
-        }
-
-        if (hit)
-        {
-            return true;
-        }
-        return false;
     }
 
     // -----------------------------------------------------------------------

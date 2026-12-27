@@ -230,14 +230,8 @@ public partial class TerrainRenderer : Node3D
     private Rid _leadrDummyMaskRid;
     private readonly byte[] _leadrPushBytes = new byte[LeadrPushConstantBytes];
 
-    private Texture2Drd? _sionLeadrM1TexRd;
-    private Texture2Drd? _sionLeadrM2TexRd;
-    private Rid _sionLeadrM1Rid;
-    private Rid _sionLeadrM2Rid;
     private bool _hasSionInnerLeadr;
     private bool _loadedSionHasInnerLeadr;
-    private RdldLeadrData? _pendingSionInnerRdld;
-    private bool _pendingSionInnerBakeFromDem;
 
     private Texture2Drd? _outerLeadrM1TexRd;
     private Texture2Drd? _outerLeadrM2TexRd;
@@ -1789,9 +1783,9 @@ public partial class TerrainRenderer : Node3D
             mat.SetShaderParameter("outer_height_min", _outerMinY);
             mat.SetShaderParameter("outer_height_max", _outerMaxY);
 
-            mat.SetShaderParameter("leadr_m1_tex", _hasSionInnerLeadr && _sionLeadrM1TexRd is not null ? _sionLeadrM1TexRd : _neutralLeadrM1Tex);
-            mat.SetShaderParameter("leadr_m2_tex", _hasSionInnerLeadr && _sionLeadrM2TexRd is not null ? _sionLeadrM2TexRd : _neutralLeadrM2Tex);
-            mat.SetShaderParameter("has_leadr", _hasSionInnerLeadr ? 1f : 0f);
+            mat.SetShaderParameter("leadr_m1_tex", _neutralLeadrM1Tex);
+            mat.SetShaderParameter("leadr_m2_tex", _neutralLeadrM2Tex);
+            mat.SetShaderParameter("has_leadr", 0f);
             mat.SetShaderParameter("outer_leadr_m1_tex", _hasSionOuterLeadr && _outerLeadrM1TexRd is not null ? _outerLeadrM1TexRd : _neutralLeadrM1Tex);
             mat.SetShaderParameter("outer_leadr_m2_tex", _hasSionOuterLeadr && _outerLeadrM2TexRd is not null ? _outerLeadrM2TexRd : _neutralLeadrM2Tex);
             mat.SetShaderParameter("has_outer_leadr", _hasSionOuterLeadr ? 1f : 0f);
@@ -1894,21 +1888,10 @@ public partial class TerrainRenderer : Node3D
         }
         _loadedSionDir = sionMap.DirectoryPath;
         SionAssetLoadCount++;
-        bool useTinDerivedDem = sionMap.Ground.PopulatedTileCount > 0;
-        ushort[]? derivedTinDem = null;
-        if (useTinDerivedDem)
-        {
-            const int DerivedDemRes = 2049;
-            derivedTinDem = sionMap.Ground.RasterizeDerivedHeightU16(DerivedDemRes, out _sionDemMinY, out float derivedScale);
-            _sionDemScaleSpan = 65535.0f * derivedScale;
-            _sionDemGridRes = DerivedDemRes;
-        }
-        else
-        {
-            _sionDemMinY = sionMap.BaseDemMinY;
-            _sionDemScaleSpan = 65535.0f * sionMap.BaseDemScale;
-            _sionDemGridRes = sionMap.Metadata.GridRes;
-        }
+        const int DerivedDemRes = 2049;
+        ushort[] derivedTinDem = sionMap.Ground.RasterizeDerivedHeightU16(DerivedDemRes, out _sionDemMinY, out float derivedScale);
+        _sionDemScaleSpan = 65535.0f * derivedScale;
+        _sionDemGridRes = DerivedDemRes;
 
         string surfPath = Path.Combine(sionMap.DirectoryPath, sionMap.Metadata.SurfaceTexture);
         if (!File.Exists(surfPath))
@@ -2018,47 +2001,14 @@ public partial class TerrainRenderer : Node3D
         if (RenderingServer.GetRenderingDevice() is not null)
         {
             _sionDemTexRd ??= new Texture2Drd();
-            ushort[] visualDem = derivedTinDem ?? sionMap.BaseDem;
-            byte[] demBytes = new byte[visualDem.Length * 2];
-            Buffer.BlockCopy(visualDem, 0, demBytes, 0, demBytes.Length);
+            byte[] demBytes = new byte[derivedTinDem.Length * 2];
+            Buffer.BlockCopy(derivedTinDem, 0, demBytes, 0, demBytes.Length);
             _pendingSionDemUpload = demBytes;
             _pendingSionDemRes = (int)_sionDemGridRes;
 
-            if (useTinDerivedDem)
-            {
-                // Sion TIN mode skips inner playable leaves and terrain_leadr_inner.u16z completely.
-                _pendingSionInnerRdld = null;
-                _pendingSionInnerBakeFromDem = false;
-                _loadedSionHasInnerLeadr = false;
-                _hasSionInnerLeadr = false;
-            }
-            else
-            {
-                // Load Track C RDLD v1 LiDAR LEADR if present; otherwise fallback to GPU DEM bake
-                _sionLeadrM1TexRd ??= new Texture2Drd();
-                _sionLeadrM2TexRd ??= new Texture2Drd();
-                string rdldPath = Path.Combine(sionMap.DirectoryPath, "terrain_leadr_inner.u16z");
-                string? rdldErr = null;
-                if (File.Exists(rdldPath) && TerrainPbrLibrary.TryLoadRdldV1(rdldPath, out RdldLeadrData? rdld, out rdldErr) && rdld is not null)
-                {
-                    _pendingSionInnerRdld = rdld;
-                    _pendingSionInnerBakeFromDem = false;
-                    _loadedSionHasInnerLeadr = true;
-                    _hasSionInnerLeadr = true;
-                    GD.Print($"TerrainRenderer: loaded Track C RDLD v1 LiDAR LEADR ({rdld.Resolution}x{rdld.Resolution}, flags={rdld.Flags}) from {rdldPath}");
-                }
-                else
-                {
-                    if (File.Exists(rdldPath))
-                    {
-                        GD.PrintErr($"TerrainRenderer: failed to decode {rdldPath} ({rdldErr}); falling back to GPU DEM LEADR bake.");
-                    }
-                    _pendingSionInnerRdld = null;
-                    _pendingSionInnerBakeFromDem = true;
-                    _loadedSionHasInnerLeadr = true;
-                    _hasSionInnerLeadr = true;
-                }
-            }
+            // Sion TIN mode skips inner playable leaves and retired terrain_leadr_inner.u16z completely.
+            _loadedSionHasInnerLeadr = false;
+            _hasSionInnerLeadr = false;
             RenderingServer.CallOnRenderThread(Callable.From(UploadSionDemOnRenderThread));
 
             if (sionMap.HasOuterTerrain && sionMap.OuterDem is { } od)
@@ -2353,39 +2303,6 @@ public partial class TerrainRenderer : Node3D
                     slot.UniformSetRid = BuildSlotUniformSet(rd, slot);
                 }
             }
-        }
-
-        RdldLeadrData? rdld = _pendingSionInnerRdld;
-        bool bakeFromDem = _pendingSionInnerBakeFromDem;
-        _pendingSionInnerRdld = null;
-        _pendingSionInnerBakeFromDem = false;
-        if (rdld is not null)
-        {
-            UploadAndDownsampleRdldOnRenderThread(
-                rd,
-                rdld,
-                ref _sionLeadrM1Rid,
-                ref _sionLeadrM2Rid,
-                _sionLeadrM1TexRd,
-                _sionLeadrM2TexRd);
-        }
-        else if (bakeFromDem && _sionDemRid.IsValid)
-        {
-            BakeDemLeadrPyramidOnRenderThread(
-                rd,
-                _sionDemRid,
-                _leadrDummyMaskRid,
-                SionFallbackLeadrRes,
-                _sionDemMinY,
-                _sionDemScaleSpan,
-                _mapSize,
-                _sionDemGridRes,
-                subSamples: 6,
-                isOuterAlps: false,
-                ref _sionLeadrM1Rid,
-                ref _sionLeadrM2Rid,
-                _sionLeadrM1TexRd,
-                _sionLeadrM2TexRd);
         }
     }
 
@@ -3217,11 +3134,6 @@ public partial class TerrainRenderer : Node3D
             rd.FreeRid(_bakeShaderRid);
             _bakeShaderRid = new Rid();
         }
-
-        if (_sionLeadrM1TexRd is not null) _sionLeadrM1TexRd.TextureRdRid = new Rid();
-        if (_sionLeadrM2TexRd is not null) _sionLeadrM2TexRd.TextureRdRid = new Rid();
-        if (_sionLeadrM1Rid.IsValid) { rd.FreeRid(_sionLeadrM1Rid); _sionLeadrM1Rid = new Rid(); }
-        if (_sionLeadrM2Rid.IsValid) { rd.FreeRid(_sionLeadrM2Rid); _sionLeadrM2Rid = new Rid(); }
 
         if (_outerLeadrM1TexRd is not null) _outerLeadrM1TexRd.TextureRdRid = new Rid();
         if (_outerLeadrM2TexRd is not null) _outerLeadrM2TexRd.TextureRdRid = new Rid();

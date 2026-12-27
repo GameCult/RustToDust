@@ -6,7 +6,7 @@ namespace RustToDust.Core
 {
     /// <summary>
     /// Immutable iterative static triangle-BVH (binned SAH split) over <see cref="Vector3"/> positions
-    /// and CCW triangle indices. Zero Godot dependencies; shared by <see cref="SionStreetCatalog"/>
+    /// and CCW triangle indices. Zero Godot dependencies; used by <see cref="SionGroundCatalog"/>
     /// and <see cref="SionGroundCatalog"/> for exact vertical and arbitrary ray queries.
     /// </summary>
     public sealed class SionTriangleBvh

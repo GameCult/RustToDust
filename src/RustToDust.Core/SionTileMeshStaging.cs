@@ -958,29 +958,6 @@ namespace RustToDust.Core
             }
         }
 
-        public static StagedStreetTile BuildStreetTile(SionStreetCatalog streets, int tx, int tz)
-        {
-            ArgumentNullException.ThrowIfNull(streets);
-            if (!streets.TryGetTile(tx, tz, out var unpacked) || unpacked is null)
-            {
-                return StagedStreetTile.Empty;
-            }
-            if (unpacked.Positions.Length == 0 || unpacked.CwRenderIndices.Length == 0)
-            {
-                return StagedStreetTile.Empty;
-            }
-
-            return new StagedStreetTile(
-                tx, tz,
-                unpacked.BoundsMin,
-                unpacked.BoundsMax,
-                unpacked.Positions,
-                unpacked.Normals,
-                unpacked.Uvs,
-                unpacked.ColorsRgba,
-                unpacked.CwRenderIndices);
-        }
-
         public static StagedStreetTile BuildGroundTile(SionGroundCatalog ground, int tx, int tz)
         {
             ArgumentNullException.ThrowIfNull(ground);

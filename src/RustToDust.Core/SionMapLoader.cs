@@ -42,7 +42,7 @@ namespace RustToDust.Core
         string SurfaceTexture,
         IReadOnlyList<SionTileMeta> Tiles,
         string DemAssetHash = "",
-        string HeightmapFile = "heightmap_05m.u16z",
+        string GroundFile = "ground_sion.rsgd",
         float HeightmapMinY = 0f,
         float HeightmapScale = 1f,
         string SurfaceMaskTexture = "terrain_surface_mask.png",
@@ -85,7 +85,6 @@ namespace RustToDust.Core
     {
         private const int SpatialGridRes = 64;
 
-        private readonly ushort[] _baseDem;
         private readonly ushort[]? _outerDem;
         private readonly byte[]? _waterAlphaMask;
         private readonly SionBuildingAabb[] _buildings;
@@ -98,13 +97,9 @@ namespace RustToDust.Core
         internal SionMapData(
             string directoryPath,
             SionMetadata metadata,
-            ushort[] baseDem,
-            float baseDemMinY,
-            float baseDemScale,
             SionBuildingAabb[] buildings,
             SionCityCatalog? cityCatalog = null,
             SionTreeCatalog? trees = null,
-            SionStreetCatalog? streets = null,
             SionTrackCatalog? tracks = null,
             SionPropCatalog? props = null,
             ushort[]? outerDem = null,
@@ -118,9 +113,6 @@ namespace RustToDust.Core
         {
             DirectoryPath = directoryPath;
             Metadata = metadata;
-            _baseDem = baseDem;
-            BaseDemMinY = baseDemMinY;
-            BaseDemScale = baseDemScale;
             _outerDem = outerDem;
             OuterDemMinY = outerDemMinY;
             OuterDemScale = outerDemScale;
@@ -131,9 +123,7 @@ namespace RustToDust.Core
             CityCatalog = cityCatalog;
             Ground = ground ?? SionGroundCatalog.Empty;
             cityCatalog?.AttachGroundCatalog(Ground);
-            cityCatalog?.AttachSharedBaseDem(baseDem, metadata.GridRes, metadata.SizeMeters, baseDemMinY, baseDemScale);
             Trees = trees ?? SionTreeCatalog.Empty;
-            Streets = streets ?? SionStreetCatalog.Empty;
             Tracks = tracks ?? SionTrackCatalog.Empty;
             Props = props ?? SionPropCatalog.Empty;
             Crossings = crossings ?? SionCrossingCatalog.Empty;
@@ -151,10 +141,6 @@ namespace RustToDust.Core
             if (!string.IsNullOrEmpty(Trees.AssetHash))
             {
                 fp = $"{fp}:trees:{Trees.AssetHash}";
-            }
-            if (!string.IsNullOrEmpty(Streets.AssetHash))
-            {
-                fp = $"{fp}:streets:{Streets.AssetHash}";
             }
             if (!string.IsNullOrEmpty(Tracks.AssetHash))
             {
@@ -204,39 +190,12 @@ namespace RustToDust.Core
 
         public string DirectoryPath { get; }
         public SionMetadata Metadata { get; }
-        public ushort[] BaseDem => _baseDem;
-        public float BaseDemMinY { get; }
-        public float BaseDemScale { get; }
         public ushort[]? OuterDem => _outerDem;
         public float OuterDemMinY { get; }
         public float OuterDemScale { get; }
         public string? OuterMaskPath { get; }
         public bool HasOuterTerrain => _outerDem is not null && Metadata.OuterGridRes > 1 && Metadata.OuterSizeMeters > Metadata.SizeMeters;
         public string AssetFingerprint { get; }
-        public float SampleBaseDemAtIndex(int index) => BaseDemMinY + _baseDem[index] * BaseDemScale;
-
-        public float SampleBaseDemBilinear(float wx, float wz)
-        {
-            int res = Metadata.GridRes;
-            if (_baseDem.Length == 0 || res <= 1 || Metadata.SizeMeters <= 1f)
-            {
-                return BaseDemMinY;
-            }
-            float step = Metadata.SizeMeters / (res - 1);
-            float fx = Math.Clamp((wx + _halfExtent) / step, 0f, res - 1.0001f);
-            float fz = Math.Clamp((wz + _halfExtent) / step, 0f, res - 1.0001f);
-            int x0 = (int)MathF.Floor(fx);
-            int z0 = (int)MathF.Floor(fz);
-            int x1 = Math.Min(x0 + 1, res - 1);
-            int z1 = Math.Min(z0 + 1, res - 1);
-            float tx = fx - x0;
-            float tz = fz - z0;
-            float h00 = BaseDemMinY + _baseDem[z0 * res + x0] * BaseDemScale;
-            float h10 = BaseDemMinY + _baseDem[z0 * res + x1] * BaseDemScale;
-            float h01 = BaseDemMinY + _baseDem[z1 * res + x0] * BaseDemScale;
-            float h11 = BaseDemMinY + _baseDem[z1 * res + x1] * BaseDemScale;
-            return (h00 * (1f - tx) + h10 * tx) * (1f - tz) + (h01 * (1f - tx) + h11 * tx) * tz;
-        }
 
         public float SampleOuterHeight(float wx, float wz)
         {
@@ -265,7 +224,6 @@ namespace RustToDust.Core
         public SionCityCatalog? CityCatalog { get; }
         public SionGroundCatalog Ground { get; }
         public SionTreeCatalog Trees { get; }
-        public SionStreetCatalog Streets { get; }
         public SionTrackCatalog Tracks { get; }
         public SionPropCatalog Props { get; }
         public SionCrossingCatalog Crossings { get; }
@@ -318,14 +276,14 @@ namespace RustToDust.Core
         }
 
         public SionMapData WithCrossings(SionCrossingCatalog? crossings) =>
-            new(DirectoryPath, Metadata, _baseDem, BaseDemMinY, BaseDemScale, _buildings,
-                CityCatalog, Trees, Streets, Tracks, Props,
+            new(DirectoryPath, Metadata, _buildings,
+                CityCatalog, Trees, Tracks, Props,
                 _outerDem, OuterDemMinY, OuterDemScale, OuterMaskPath, crossings,
                 _waterAlphaMask, SurfaceMaskRes, Ground);
 
         public SionMapData WithWaterAlphaMask(byte[]? waterAlphaMask, int surfaceMaskRes) =>
-            new(DirectoryPath, Metadata, _baseDem, BaseDemMinY, BaseDemScale, _buildings,
-                CityCatalog, Trees, Streets, Tracks, Props,
+            new(DirectoryPath, Metadata, _buildings,
+                CityCatalog, Trees, Tracks, Props,
                 _outerDem, OuterDemMinY, OuterDemScale, OuterMaskPath, Crossings,
                 waterAlphaMask, surfaceMaskRes, Ground);
 
@@ -519,12 +477,12 @@ namespace RustToDust.Core
             AssetPathResolver.LocateSubdirectory(
                 Path.Combine("maps", "sion"),
                 IsValidSionDirectory,
-                "containing metadata.json and heightmap_05m.u16z");
+                "containing metadata.json and ground_sion.rsgd");
 
         private static bool IsValidSionDirectory(string dir) =>
             Directory.Exists(dir) &&
             File.Exists(Path.Combine(dir, "metadata.json")) &&
-            File.Exists(Path.Combine(dir, "heightmap_05m.u16z")) &&
+            File.Exists(Path.Combine(dir, "ground_sion.rsgd")) &&
             File.Exists(Path.Combine(dir, "buildings_manifest.json")) &&
             File.Exists(Path.Combine(dir, "buildings_cga.bin"));
 
@@ -550,13 +508,11 @@ namespace RustToDust.Core
                 }
 
                 var meta = LoadMetadata(Path.Combine(root, "metadata.json"));
-                string hmFile = string.IsNullOrWhiteSpace(meta.HeightmapFile) ? "heightmap_05m.u16z" : meta.HeightmapFile;
-                string hmPath = Path.Combine(root, hmFile);
                 string buildingsManifestPath = Path.Combine(root, "buildings_manifest.json");
                 string cgaPath = Path.Combine(root, "buildings_cga.bin");
                 string treesPath = Path.Combine(root, "trees_sion.bin");
-                string streetsPath = Path.Combine(root, "streets_sion.rstr");
-                string groundPath = Path.Combine(root, "ground_sion.rsgd");
+                string groundFile = string.IsNullOrWhiteSpace(meta.GroundFile) ? "ground_sion.rsgd" : meta.GroundFile;
+                string groundPath = Path.Combine(root, groundFile);
                 string tracksPath = Path.Combine(root, "tracks_sion.rdtk");
                 string propsPath = Path.Combine(root, "props_sion.rdpr");
                 string crossingsPath = Path.Combine(root, "crossings_sion.json");
@@ -568,14 +524,10 @@ namespace RustToDust.Core
                     : meta.SurfaceMaskTexture;
                 string surfaceMaskPath = Path.Combine(root, surfaceMaskName);
 
-                ushort[] baseDem = Array.Empty<ushort>();
-                float demMinY = 0f;
-                float demScale = 1f;
                 SionBuildingAabb[] buildings = Array.Empty<SionBuildingAabb>();
                 SionCityCatalog? cityCatalog = null;
                 SionGroundCatalog ground = SionGroundCatalog.Empty;
                 SionTreeCatalog trees = SionTreeCatalog.Empty;
-                SionStreetCatalog streets = SionStreetCatalog.Empty;
                 SionTrackCatalog tracks = SionTrackCatalog.Empty;
                 SionPropCatalog props = SionPropCatalog.Empty;
                 SionCrossingCatalog crossings = SionCrossingCatalog.Empty;
@@ -586,7 +538,6 @@ namespace RustToDust.Core
                 int surfaceMaskRes = 0;
 
                 Parallel.Invoke(
-                    () => baseDem = LoadHeightmapU16z(hmPath, meta.GridRes, out demMinY, out demScale),
                     () => buildings = LoadBuildingsManifest(buildingsManifestPath),
                     () =>
                     {
@@ -607,13 +558,6 @@ namespace RustToDust.Core
                         if (File.Exists(treesPath))
                         {
                             trees = SionTreeCatalog.LoadBinary(treesPath);
-                        }
-                    },
-                    () =>
-                    {
-                        if (File.Exists(streetsPath))
-                        {
-                            streets = SionStreetCatalog.LoadBinary(streetsPath);
                         }
                     },
                     () =>
@@ -659,8 +603,8 @@ namespace RustToDust.Core
                 string? outerMaskPath = File.Exists(candidateOuterMask) ? candidateOuterMask : null;
 
                 var data = new SionMapData(
-                    root, meta, baseDem, demMinY, demScale, buildings,
-                    cityCatalog, trees, streets, tracks, props,
+                    root, meta, buildings,
+                    cityCatalog, trees, tracks, props,
                     outerDem, outerDemMinY, outerDemScale, outerMaskPath, crossings,
                     waterAlphaMask, surfaceMaskRes, ground);
                 lock (CacheLock)
@@ -726,7 +670,7 @@ namespace RustToDust.Core
                 SurfaceTexture: r.GetProperty("surfaceTexture").GetString() ?? "terrain_surface.png",
                 Tiles: tiles,
                 DemAssetHash: r.TryGetProperty("demAssetHash", out var dh) ? (dh.GetString() ?? "") : "",
-                HeightmapFile: r.TryGetProperty("heightmapFile", out var hf) ? (hf.GetString() ?? "heightmap_05m.u16z") : "heightmap_05m.u16z",
+                GroundFile: r.TryGetProperty("groundFile", out var gf) ? (gf.GetString() ?? "ground_sion.rsgd") : "ground_sion.rsgd",
                 HeightmapMinY: r.TryGetProperty("heightmapMinY", out var hmin) ? hmin.GetSingle() : 0f,
                 HeightmapScale: r.TryGetProperty("heightmapScale", out var hsc) ? hsc.GetSingle() : 1f,
                 SurfaceMaskTexture: r.TryGetProperty("surfaceMaskTexture", out var sm) ? (sm.GetString() ?? "terrain_surface_mask.png") : "terrain_surface_mask.png",

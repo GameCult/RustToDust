@@ -555,13 +555,9 @@ namespace RustToDust.Tests
             Assert.NotNull(sion.CityCatalog);
             var catalog = sion.CityCatalog!;
 
-            var terrain = TerrainField.LoadSharedHeightmap(
+            var terrain = TerrainField.LoadGroundCatalog(
+                sion.Ground,
                 sion.Metadata.SizeMeters,
-                sion.Metadata.GridRes,
-                sion.Metadata.TileGrid,
-                sion.BaseDem,
-                sion.BaseDemMinY,
-                sion.BaseDemScale,
                 sion.Metadata.MinY,
                 sion.Metadata.MaxY,
                 seed: 42UL);

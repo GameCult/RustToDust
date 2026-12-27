@@ -252,69 +252,6 @@ class TestSionPlanarStreetsCut43c(unittest.TestCase):
         self.assertIn(bsp.SURF_ASPHALT, surfs)
         self.assertIn(bsp.SURF_PLAZA_PAVES, surfs)
 
-    def test_setback_cdt_voronoi_no_overlap_and_surface_inheritance(self) -> None:
-        import tempfile
-        import bake_sion_retaining_walls as bsrw
-
-        # Synthetic domain strictly OUTSIDE legacy OLD_TOWN box (e.g. X in [200..260], Z in [200..260])
-        hm = np.full((bsp.C2_GRID_RES, bsp.C2_GRID_RES), 10.0, dtype=np.float32)
-        h_urban = hm.copy()
-        deck_cov = np.zeros((bsp.C2_GRID_RES, bsp.C2_GRID_RES), dtype=bool)
-        deck_y = np.full((bsp.C2_GRID_RES, bsp.C2_GRID_RES), np.nan, dtype=np.float32)
-        deck_surf = np.full((bsp.C2_GRID_RES, bsp.C2_GRID_RES), 255, dtype=np.uint8)
-        bldg_mask = np.zeros((bsp.C2_GRID_RES, bsp.C2_GRID_RES), dtype=bool)
-
-        def _wx_to_ix(x: float) -> int:
-            return int((x + bsp.HALF_EXTENT_M) / bsp.C2_CELL_M)
-
-        # Diagonal Old Town cobble road on west [204..210], Plaza on east [226..234], Sidewalk on north [242..248]
-        for x0, x1, surf in ((204.0, 210.0, bsp.SURF_OLD_TOWN_PAVES), (226.0, 234.0, bsp.SURF_PLAZA_PAVES), (242.0, 248.0, bsp.SURF_SIDEWALK_GRANITE)):
-            ix0, ix1 = _wx_to_ix(x0), _wx_to_ix(x1)
-            iz0, iz1 = _wx_to_ix(204.0), _wx_to_ix(236.0)
-            deck_cov[iz0:iz1, ix0:ix1] = True
-            deck_y[iz0:iz1, ix0:ix1] = 10.0
-            deck_surf[iz0:iz1, ix0:ix1] = surf
-
-        # Small building on the south edge to close morphological envelope
-        bldg_mask[_wx_to_ix(230.0):_wx_to_ix(236.0), _wx_to_ix(212.0):_wx_to_ix(224.0)] = True
-        paved_excl = (
-            Polygon([(204.0, 204.0), (210.0, 204.0), (210.0, 236.0), (204.0, 236.0)])
-            .union(Polygon([(226.0, 204.0), (234.0, 204.0), (234.0, 236.0), (226.0, 236.0)]))
-            .union(Polygon([(242.0, 204.0), (248.0, 204.0), (248.0, 236.0), (242.0, 236.0)]))
-        )
-        with tempfile.TemporaryDirectory() as tmp:
-            per_tile, apron_mask, _stats = bsrw._build_urban_setback_aprons(
-                Path(tmp), hm, h_urban, deck_cov, deck_y, deck_surf, bldg_mask,
-                paved_excl_poly=paved_excl,
-            )
-        self.assertGreater(len(per_tile), 0)
-        self.assertTrue(np.any(apron_mask))
-        # Verify emitted setback tris inherit OLD_TOWN_PAVES, PLAZA_PAVES, and SIDEWALK_GRANITE via Voronoi
-        # and have 0 self-overlap
-        from shapely.strtree import STRtree
-
-        emitted_surfs = set()
-        polys = []
-        for b in per_tile.values():
-            for tri, s, feat, hw in zip(b["r_tris"], b["r_surf"], b["r_c1"], b["r_hw"]):
-                if hw != bsrw.SETBACK_APRON_HW_DM or (int(feat) & bsp.FEAT_OUTER_SKIRT) != 0:
-                    continue
-                emitted_surfs.add(int(s))
-                p = Polygon([(tri[0][0], tri[0][2]), (tri[1][0], tri[1][2]), (tri[2][0], tri[2][2])])
-                if p.is_valid and p.area > 1e-4:
-                    polys.append(p)
-        self.assertIn(bsp.SURF_OLD_TOWN_PAVES, emitted_surfs)
-        self.assertIn(bsp.SURF_PLAZA_PAVES, emitted_surfs)
-        self.assertIn(bsp.SURF_SIDEWALK_GRANITE, emitted_surfs)
-        tree = STRtree(polys)
-        ov_a = 0.0
-        for i, pi in enumerate(polys):
-            for j in tree.query(pi):
-                j = int(j)
-                if j > i and pi.intersects(polys[j]):
-                    ov_a += float(pi.intersection(polys[j]).area)
-        self.assertLess(ov_a, 0.01, f"Expected 0 self-overlap among setback CDT tris, got {ov_a:.4f} m^2")
-
     def test_water_crossing_road_bridge_continuous_deck_and_piers(self) -> None:
         # 60 m road bridge crossing a 44 m river channel where riverbed drops 7 m below banks
         g = np.full((bsp.C2_GRID_RES, bsp.C2_GRID_RES), 9.0, dtype=np.float32)

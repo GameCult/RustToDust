@@ -330,9 +330,7 @@ public partial class VisualProbe : Node3D
                     if (sionMap.IsWaterAt(x, z))
                     {
                         float by = terr.SampleHeight(x, z);
-                        float sy = sionMap.Ground.PopulatedTileCount > 0
-                            ? sionMap.Ground.SampleGroundMaxY(x, z)
-                            : sionMap.Streets.SampleStreetMaxY(x, z);
+                        float sy = sionMap.Ground.SampleGroundMaxY(x, z);
                         if (!float.IsFinite(sy) || sy <= by + 0.25f)
                         {
                             wakeSpots.Add((x, z, Mathf.DegToRad(-145f)));

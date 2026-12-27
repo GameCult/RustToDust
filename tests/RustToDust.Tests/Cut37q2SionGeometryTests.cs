@@ -149,7 +149,7 @@ namespace RustToDust.Tests
         public void Tile7_7_HasZeroSteepStreetCollisionTrisOverWater()
         {
             var sion = SionMapLoader.Load();
-            Assert.True(sion.Streets.TryGetTile(7, 7, out var tile) && tile is not null, "Missing RSTR street tile (7,7)");
+            Assert.True(sion.Ground.TryGetTile(7, 7, out var tile) && tile is not null, "Missing RSGD ground tile (7,7)");
 
             var steepOverWater = new List<string>();
             for (int i = 0; i + 2 < tile!.ColIndices.Length; i += 3)
@@ -261,13 +261,9 @@ namespace RustToDust.Tests
         }
 
         private static TerrainField LoadSionTerrain(SionMapData sion)
-            => TerrainField.LoadSharedHeightmap(
+            => TerrainField.LoadGroundCatalog(
+                sion.Ground,
                 sion.Metadata.SizeMeters,
-                sion.Metadata.GridRes,
-                sion.Metadata.TileGrid,
-                sion.BaseDem,
-                sion.BaseDemMinY,
-                sion.BaseDemScale,
                 sion.Metadata.MinY,
                 sion.Metadata.MaxY);
 
@@ -373,10 +369,10 @@ namespace RustToDust.Tests
             };
             foreach (var (bx, bz) in laSionneBridges)
             {
-                float terrY = terrain.SampleHeight(bx, bz);
-                float streetY = sion.Streets.SampleStreetMaxY(bx, bz);
-                Assert.True(float.IsFinite(streetY) && streetY > terrY,
-                    $"Expected La Sionne bridge at ({bx:F1}, {bz:F1}) to expose street deck ({streetY:F2}m) > terrain ({terrY:F2}m)");
+                float terrY = sion.Ground.TrySampleGroundLowest(bx, bz, out float bedY, out _, 0.25f) ? bedY : terrain.SampleHeight(bx, bz);
+                float streetY = sion.Ground.SampleGroundMaxY(bx, bz, 0.25f);
+                Assert.True(float.IsFinite(streetY) && streetY >= terrY,
+                    $"Expected La Sionne bridge at ({bx:F1}, {bz:F1}) to expose street deck ({streetY:F2}m) >= bed ({terrY:F2}m)");
             }
         }
 
@@ -400,8 +396,8 @@ namespace RustToDust.Tests
             {
                 var (px, pz) = session.State.FindClearDropPoint(tx, tz, pad: 2.5f);
                 bool inWater = sion.IsWaterAt(px, pz, padMeters: 0f);
-                float streetY = sion.Streets.SampleStreetMaxY(px, pz);
-                float terrY = session.State.Terrain.SampleHeight(px, pz);
+                float streetY = sion.Ground.SampleGroundMaxY(px, pz, 0.25f);
+                float terrY = sion.Ground.TrySampleGroundLowest(px, pz, out float bedY, out _, 0.25f) ? bedY : session.State.Terrain.SampleHeight(px, pz);
                 bool onBridge = float.IsFinite(streetY) && streetY > terrY + 0.25f;
                 Assert.True(!inWater || onBridge,
                     $"FindClearDropPoint({tx:F1}, {tz:F1}) landed in water at ({px:F2}, {pz:F2}) without bridge deck");

@@ -8,7 +8,7 @@ namespace RustToDust.Client;
 
 /// <summary>
 /// Streams 16x16 unified Sion ground TIN tiles from <c>ground_sion.rsgd</c> (all 16 surface
-/// classes across the +-1536m basin, falling back to <c>streets_sion.rstr</c> only if Ground
+/// classes across the +-1536m basin from <c>ground_sion.rsgd</c>.
 /// is empty in synthetic tests; 1 MeshInstance3D per visible tile, <c>cull_back</c>).
 /// </summary>
 public partial class StreetRenderer : Node3D
@@ -72,7 +72,7 @@ public partial class StreetRenderer : Node3D
     }
 
     private static bool HasRenderableGroundOrStreets(SionMapData sionMap) =>
-        sionMap.Ground.PopulatedTileCount > 0 || sionMap.Streets.PopulatedTileCount > 0;
+        sionMap.Ground.PopulatedTileCount > 0;
 
     public void Sync(MatchState state, TerrainRenderer terrainRenderer, Vector3 camPos)
     {
@@ -189,14 +189,7 @@ public partial class StreetRenderer : Node3D
             float d2 = DistanceSqXzToTile(camPos.X, camPos.Z, t.Tx, t.Tz);
             if (!SynchronousStreaming && d2 <= preloadSq && t.Mesh is null)
             {
-                if (_useGroundCatalog)
-                {
-                    _stageQueue.EnqueueGround(sionMap.Ground, t.Tx, t.Tz, t.TileIdx, d2);
-                }
-                else
-                {
-                    _stageQueue.EnqueueStreet(sionMap.Streets, t.Tx, t.Tz, t.TileIdx, d2);
-                }
+                _stageQueue.EnqueueGround(sionMap.Ground, t.Tx, t.Tz, t.TileIdx, d2);
             }
 
             // Never rear-cone cull street tiles inside RenderDistanceM: 192m tiles have a 136m half-diagonal
@@ -215,9 +208,7 @@ public partial class StreetRenderer : Node3D
             {
                 if (SynchronousStreaming)
                 {
-                    var staged = _useGroundCatalog
-                        ? SionTileMeshStaging.BuildGroundTile(sionMap.Ground, t.Tx, t.Tz)
-                        : SionTileMeshStaging.BuildStreetTile(sionMap.Streets, t.Tx, t.Tz);
+                    var staged = SionTileMeshStaging.BuildGroundTile(sionMap.Ground, t.Tx, t.Tz);
                     if (staged.IsEmpty)
                     {
                         t.Instance.Visible = false;
@@ -227,14 +218,7 @@ public partial class StreetRenderer : Node3D
                 }
                 else
                 {
-                    if (_useGroundCatalog)
-                    {
-                        _stageQueue.EnqueueGround(sionMap.Ground, t.Tx, t.Tz, t.TileIdx, d2 * 0.25f);
-                    }
-                    else
-                    {
-                        _stageQueue.EnqueueStreet(sionMap.Streets, t.Tx, t.Tz, t.TileIdx, d2 * 0.25f);
-                    }
+                    _stageQueue.EnqueueGround(sionMap.Ground, t.Tx, t.Tz, t.TileIdx, d2 * 0.25f);
                     if (t.Instance.Visible)
                     {
                         t.Instance.Visible = false;
@@ -302,14 +286,12 @@ public partial class StreetRenderer : Node3D
         _tileByIdx.Clear();
 
         _useGroundCatalog = useGroundCatalog;
-        int tileGrid = useGroundCatalog ? SionGroundCatalog.TileGrid : SionStreetCatalog.TileGrid;
+        int tileGrid = SionGroundCatalog.TileGrid;
         for (int tz = 0; tz < tileGrid; tz++)
         {
             for (int tx = 0; tx < tileGrid; tx++)
             {
-                bool hasTile = useGroundCatalog
-                    ? sionMap.Ground.HasTile(tx, tz)
-                    : sionMap.Streets.HasTile(tx, tz);
+                bool hasTile = sionMap.Ground.HasTile(tx, tz);
                 if (!hasTile)
                 {
                     continue;
@@ -346,8 +328,7 @@ public partial class StreetRenderer : Node3D
 
     private void CommitStagedStreet(SionTileStageResult res)
     {
-        if (res.Generation != _stagingGeneration ||
-            (res.Kind != SionTileStageKind.GroundRsgd && res.Kind != SionTileStageKind.StreetRstr))
+        if (res.Generation != _stagingGeneration || res.Kind != SionTileStageKind.GroundRsgd)
         {
             return;
         }

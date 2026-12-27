@@ -108,7 +108,7 @@ namespace RustToDust.Tests
                     state.IsSolidBuildingAtXz(t.X, t.Z, padding: 1.5f),
                     $"Floodlight #{t.TowerId} ({t.Name}) at ({t.X:F2}, {t.Z:F2}) overlaps a building footprint.");
 
-                float expectedY = SionFloodlightCatalog.ResolvePadGroundY(t.X, t.Z, state.Terrain, state.SionMap?.Streets);
+                float expectedY = SionFloodlightCatalog.ResolvePadGroundY(t.X, t.Z, state.Terrain);
                 Assert.InRange(t.GroundY, expectedY - 0.05f, expectedY + 0.05f);
                 Assert.Equal(FloodlightState.Intact, state.SionFloodlights.GetState(t.TowerId));
 

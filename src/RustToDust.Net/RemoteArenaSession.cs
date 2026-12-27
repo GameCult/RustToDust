@@ -1886,14 +1886,6 @@ namespace RustToDust.Net
                         ground,
                         focusPoints);
                 }
-                else
-                {
-                    _predTileSync.StartBackgroundCollisionWarm(
-                        _viewState.Terrain,
-                        _viewState.SionCity?.Catalog,
-                        _viewState.SionMap?.Streets,
-                        focusPoints);
-                }
             }
         }
 
@@ -2172,7 +2164,6 @@ namespace RustToDust.Net
                 _predWalker,
                 ArenaSession.FixedDt,
                 injectEngineHeat: false,
-                _viewState.SionMap?.Streets,
                 _viewState.SionCity,
                 _viewState.SionMap);
             SyncPredictionTileWindows(local.X, local.Z, rebuildDirtyResident: false);
@@ -4302,10 +4293,6 @@ namespace RustToDust.Net
             if (_viewState.SionMap is { Ground.PopulatedTileCount: > 0 })
             {
                 _predTileSync.SyncStreetWindow(_predWorld, _viewState.SionMap.Ground, centerX, centerZ, halfTileRadius: 1);
-            }
-            else if (_viewState.SionMap is { Streets.PopulatedTileCount: > 0 })
-            {
-                _predTileSync.SyncStreetWindow(_predWorld, _viewState.SionMap.Streets, centerX, centerZ, halfTileRadius: 1);
             }
             if (deferredDirty)
             {

@@ -86,7 +86,7 @@ namespace RustToDust.Tests
                 p.Asset.Contains("hvac", StringComparison.OrdinalIgnoreCase));
             Assert.Equal(CuratedPropMaterial.Industrial, hvac.Material);
 
-            float streetDemY = sionMap.SampleBaseDemBilinear(hvac.X, hvac.Z);
+            float streetDemY = sionMap.Ground.SampleGroundMaxY(hvac.X, hvac.Z, minNormalY: 0.25f);
             Assert.True(hvac.GroundY > streetDemY + 5.0f,
                 $"Expected rooftop HVAC ({hvac.GroundY:F1}m) well above street DEM ({streetDemY:F1}m).");
 

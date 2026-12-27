@@ -149,7 +149,7 @@ namespace RustToDust.Core.Navigation
         public ulong[]?[] DetachedInterior = Array.Empty<ulong[]>();
         public ulong[]?[] DetachedCityWalls = Array.Empty<ulong[]>();
         public SionCityCatalog? CityCatalog;
-        public SionStreetCatalog? Streets;
+        public SionGroundCatalog? Ground;
         public ArenaBoxSpec[]? CoverBoxes;
         public TerrainTileHeightSnapshot TerrainSnapshot = null!;
     }
@@ -456,23 +456,12 @@ namespace RustToDust.Core.Navigation
 
             SionCityCatalog.PrewarmSionSimulationJit();
 
-            var terrain = sionMap.Ground.PopulatedTileCount > 0
-                ? TerrainField.LoadGroundCatalog(
-                    sionMap.Ground,
-                    sionMap.Metadata.SizeMeters,
-                    sionMap.Metadata.MinY,
-                    sionMap.Metadata.MaxY,
-                    42UL)
-                : TerrainField.LoadSharedHeightmap(
-                    sionMap.Metadata.SizeMeters,
-                    sionMap.Metadata.GridRes,
-                    sionMap.Metadata.TileGrid,
-                    sionMap.BaseDem,
-                    sionMap.BaseDemMinY,
-                    sionMap.BaseDemScale,
-                    sionMap.Metadata.MinY,
-                    sionMap.Metadata.MaxY,
-                    42UL);
+            var terrain = TerrainField.LoadGroundCatalog(
+                sionMap.Ground,
+                sionMap.Metadata.SizeMeters,
+                sionMap.Metadata.MinY,
+                sionMap.Metadata.MaxY,
+                42UL);
             if (!terrain.IsTinMode && (sionMap.Tracks.Count > 0 || sionMap.Crossings.Count > 0))
             {
                 var staticBrushes = new List<TerrainBrush>(sionMap.Tracks.Count + sionMap.Crossings.Count);
@@ -484,7 +473,7 @@ namespace RustToDust.Core.Navigation
             var catalog = sionMap.CityCatalog!;
             var trees = sionMap.Trees.Count > 0 ? new SionTreeDestructionState(sionMap.Trees) : null;
             var floodlights = new SionFloodlightDestructionState(
-                SionFloodlightCatalog.CreateSionDefault(terrain, sionMap.Streets));
+                SionFloodlightCatalog.CreateSionDefault(terrain));
 
             float half = terrain.MapHalfExtent;
             int gridRes = (int)MathF.Ceiling(half * 2f);
@@ -497,7 +486,7 @@ namespace RustToDust.Core.Navigation
                     fp,
                     terrain,
                     catalog,
-                    sionMap.Streets,
+                    sionMap.Ground,
                     trees,
                     floodlights,
                     coverBoxes: null,
@@ -988,7 +977,7 @@ namespace RustToDust.Core.Navigation
                 DetachedInterior = detachedInterior,
                 DetachedCityWalls = detachedCityWalls,
                 CityCatalog = city?.Catalog,
-                Streets = state.SionMap?.Streets,
+                Ground = state.SionMap?.Ground,
                 CoverBoxes = coverCopy,
                 TerrainSnapshot = terrainSnapshot,
             };
@@ -1208,7 +1197,7 @@ namespace RustToDust.Core.Navigation
             var terrainSnap = payload.TerrainSnapshot;
             var terrain = terrainSnap.BaseTerrain;
             var catalog = payload.CityCatalog;
-            var streets = payload.Streets;
+            var ground = payload.Ground;
             var citySnap = snap.CitySnapshot;
 
             int blockBaseBx = clipMinGx >> 2;
@@ -1369,7 +1358,7 @@ namespace RustToDust.Core.Navigation
                 }
             }
 
-            if (streets is not null)
+            if (ground is not null)
             {
                 int qMinTx = Math.Clamp((int)MathF.Floor((queryMinX - 4f + HalfExtent) / SionCityCatalog.TileSizeMeters), 0, SionTileGrid - 1);
                 int qMaxTx = Math.Clamp((int)MathF.Floor((queryMaxX + 4f + HalfExtent) / SionCityCatalog.TileSizeMeters), 0, SionTileGrid - 1);
@@ -1379,7 +1368,7 @@ namespace RustToDust.Core.Navigation
                 {
                     for (int ntx = qMinTx; ntx <= qMaxTx; ntx++)
                     {
-                        if (streets.BuildTileCollisionMesh(ntx, ntz, verts, colIndices))
+                        if (ground.BuildTileCollisionMesh(ntx, ntz, verts, colIndices))
                         {
                             RasteriseStreetGroundBandTrianglesTiled(
                                 verts, colIndices, terrain, terrainCache,
@@ -1463,7 +1452,7 @@ namespace RustToDust.Core.Navigation
                 fingerprint,
                 state.Terrain,
                 state.SionCity?.Catalog,
-                state.SionMap?.Streets,
+                state.SionMap?.Ground,
                 state.SionTrees,
                 state.SionFloodlights,
                 state.ArenaCoverBoxes,
@@ -1500,7 +1489,7 @@ namespace RustToDust.Core.Navigation
             string fingerprint,
             TerrainField terrain,
             SionCityCatalog? catalog,
-            SionStreetCatalog? streets,
+            SionGroundCatalog? ground,
             SionTreeDestructionState? trees,
             SionFloodlightDestructionState? floodlights,
             IReadOnlyList<ArenaBoxSpec>? coverBoxes,
@@ -1597,7 +1586,7 @@ namespace RustToDust.Core.Navigation
                 long ts3 = Stopwatch.GetTimestamp();
                 iTicks += ts3 - ts2;
 
-                if (streets is not null && streets.BuildTileCollisionMesh(tx, tz, colVerts, colIndices))
+                if (ground is not null && ground.BuildTileCollisionMesh(tx, tz, colVerts, colIndices))
                 {
                     RasteriseStreetGroundBandTrianglesTiled(
                         colVerts, colIndices, terrain, terrainCache, 0, 0, gridRes, half,
@@ -2077,7 +2066,7 @@ namespace RustToDust.Core.Navigation
             var terrain = state.Terrain;
             var city = state.SionCity;
             var catalog = city?.Catalog;
-            var streets = state.SionMap?.Streets;
+            var ground = state.SionMap?.Ground;
             var trees = state.SionTrees;
             var floodlights = state.SionFloodlights;
 
@@ -2233,7 +2222,7 @@ namespace RustToDust.Core.Navigation
             {
                 for (int ntx = qMinTx; ntx <= qMaxTx; ntx++)
                 {
-                    if (streets is not null && streets.BuildTileCollisionMesh(ntx, ntz, _scratchVerts, _scratchColIndices))
+                    if (ground is not null && ground.BuildTileCollisionMesh(ntx, ntz, _scratchVerts, _scratchColIndices))
                     {
                         RasteriseStreetGroundBandTrianglesTiled(
                             _scratchVerts, _scratchColIndices, terrain, _localTerrainCache,

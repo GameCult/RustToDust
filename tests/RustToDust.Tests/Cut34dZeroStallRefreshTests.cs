@@ -1036,19 +1036,19 @@ namespace RustToDust.Tests
         [Fact]
         public async Task HeightfieldWarm_DynamicCraterStampedAfterWarm_NeverDropsCrater()
         {
-            var sion = SionMapLoader.Load();
-            var meta = sion.Metadata;
+            const int synRes = 513;
+            var synDem = new ushort[synRes * synRes];
             var terrainSync = TerrainField.LoadSharedHeightmap(
-                meta.SizeMeters, meta.GridRes, meta.TileGrid,
-                sion.BaseDem, sion.BaseDemMinY, sion.BaseDemScale,
-                meta.MinY, meta.MaxY);
+                3072f, synRes, 16,
+                synDem, 0f, 0.01f,
+                0f, 100f);
             var terrainWarm = TerrainField.LoadSharedHeightmap(
-                meta.SizeMeters, meta.GridRes, meta.TileGrid,
-                sion.BaseDem, sion.BaseDemMinY, sion.BaseDemScale,
-                meta.MinY, meta.MaxY);
+                3072f, synRes, 16,
+                synDem, 0f, 0.01f,
+                0f, 100f);
 
-            int tx = meta.TileGrid / 2;
-            int tz = meta.TileGrid / 2;
+            int tx = 8;
+            int tz = 8;
             float cx = -terrainWarm.MapHalfExtent + (tx + 0.5f) * terrainWarm.MapTileSize;
             float cz = -terrainWarm.MapHalfExtent + (tz + 0.5f) * terrainWarm.MapTileSize;
 
@@ -1059,7 +1059,7 @@ namespace RustToDust.Tests
 
             // Precompile intact heightfields, then stamp a 4.0 m crater before EnsureTileResident attaches the tile.
             await warmTileSync.WarmIntactCollisionAsync(
-                terrainWarm, city: null, streets: null, new (float X, float Z)[] { (cx, cz) }, maxWorkers: 2);
+                terrainWarm, city: null, ground: null, new (float X, float Z)[] { (cx, cz) }, maxWorkers: 2);
             Assert.True(warmTileSync.PrecompiledHeightfieldCacheCount > 0);
 
             float preCraterY = terrainWarm.SampleHeight(cx, cz);

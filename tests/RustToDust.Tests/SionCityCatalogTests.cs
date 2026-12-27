@@ -529,10 +529,11 @@ namespace RustToDust.Tests
                 return hit;
             }
 
-            var terrainForFlags = TerrainField.LoadSharedHeightmap(
-                sion.Metadata.SizeMeters, sion.Metadata.GridRes, sion.Metadata.TileGrid,
-                sion.BaseDem, sion.BaseDemMinY, sion.BaseDemScale,
-                sion.Metadata.MinY, sion.Metadata.MaxY);
+            var terrainForFlags = TerrainField.LoadGroundCatalog(
+                sion.Ground,
+                sion.Metadata.SizeMeters,
+                sion.Metadata.MinY,
+                sion.Metadata.MaxY);
 
             int buildingFlagsChecked = 0;
             bool foundTourbillonKeepFlag = false;
@@ -644,10 +645,11 @@ namespace RustToDust.Tests
             Assert.NotNull(catalog);
             Assert.True(catalog.Buildings.Count >= 3000, $"Expected >= 3000 buildings, got {catalog.Buildings.Count}");
 
-            var terrain = TerrainField.LoadSharedHeightmap(
-                sion.Metadata.SizeMeters, sion.Metadata.GridRes, sion.Metadata.TileGrid,
-                sion.BaseDem, sion.BaseDemMinY, sion.BaseDemScale,
-                sion.Metadata.MinY, sion.Metadata.MaxY);
+            var terrain = TerrainField.LoadGroundCatalog(
+                sion.Ground,
+                sion.Metadata.SizeMeters,
+                sion.Metadata.MinY,
+                sion.Metadata.MaxY);
 
             // 1. Verify hillside tile (6,2) buildings decode cleanly with bounded plinths & valid WallBays
             Assert.True(catalog.TryGetTileGeometry(6, 2, out var tile62));
@@ -707,18 +709,18 @@ namespace RustToDust.Tests
         }
 
         [Fact]
-        public void SionMapLoader_SharesBaseDemIntoCityCatalog_ZeroDuplicateEnsureRead()
+        public void SionMapLoader_SharesGroundIntoCityCatalog_ZeroDuplicateEnsureRead()
         {
             var sion = SionMapLoader.Load();
             var catalog = sion.CityCatalog!;
             Assert.NotNull(catalog);
-            Assert.True(catalog.HasLoadedBaseDem);
-            Assert.True(catalog.SharesBaseDemWith(sion.BaseDem));
+            Assert.True(catalog.HasLoadedGround);
+            Assert.True(catalog.SharesGroundWith(sion.Ground));
 
             var freshCatalog = SionCityCatalog.Load(sion.DirectoryPath);
-            Assert.False(freshCatalog.HasLoadedBaseDem);
+            Assert.False(freshCatalog.HasLoadedGround);
 
-            // Pick a sloped WallBay segment and verify shared DEM matches standalone DEM bit-for-bit.
+            // Pick a sloped WallBay segment and verify shared Ground matches standalone Ground bit-for-bit.
             WallBaySegment targetSeg = default;
             bool found = false;
             for (int bi = 0; bi < catalog.Buildings.Count && !found; bi++)
@@ -748,11 +750,11 @@ namespace RustToDust.Tests
             sw.Stop();
             float standaloneVis = freshCatalog.GetSegmentVisYBot(in targetSeg);
 
-            Assert.True(freshCatalog.HasLoadedBaseDem);
-            Assert.False(freshCatalog.SharesBaseDemWith(sion.BaseDem));
+            Assert.True(freshCatalog.HasLoadedGround);
+            Assert.False(freshCatalog.SharesGroundWith(sion.Ground));
             Assert.Equal(standaloneVis, sharedVis);
             Assert.True(sw.Elapsed.TotalMilliseconds < 1.0,
-                $"Shared BaseDem GetSegmentVisYBot should be <1ms (0 file I/O), got {sw.Elapsed.TotalMilliseconds:F3}ms");
+                $"Shared Ground GetSegmentVisYBot should be <1ms (0 file I/O), got {sw.Elapsed.TotalMilliseconds:F3}ms");
         }
 
         [Fact]

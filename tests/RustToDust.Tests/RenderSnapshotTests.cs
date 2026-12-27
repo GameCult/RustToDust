@@ -335,13 +335,9 @@ namespace RustToDust.Tests
             var sionMap = SionMapLoader.Load();
             Assert.NotNull(sionMap.CityCatalog);
             var catalog = sionMap.CityCatalog!;
-            var terrain = TerrainField.LoadSharedHeightmap(
+            var terrain = TerrainField.LoadGroundCatalog(
+                sionMap.Ground,
                 sionMap.Metadata.SizeMeters,
-                sionMap.Metadata.GridRes,
-                sionMap.Metadata.TileGrid,
-                sionMap.BaseDem,
-                sionMap.BaseDemMinY,
-                sionMap.BaseDemScale,
                 sionMap.Metadata.MinY,
                 sionMap.Metadata.MaxY,
                 seed: 1);

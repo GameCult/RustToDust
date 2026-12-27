@@ -506,12 +506,13 @@ namespace RustToDust.Tests
         [Fact]
         public void EnsureTileResident_StarvationWithoutStep_DoesNotCannibalizeAndReclaimsAfterStep()
         {
-            var sion = SionMapLoader.Load();
-            var meta = sion.Metadata;
+            const int synRes = 513;
+            var synDem = new ushort[synRes * synRes];
+            var meta = new { TileGrid = 16 };
             var terrain = TerrainField.LoadSharedHeightmap(
-                meta.SizeMeters, meta.GridRes, meta.TileGrid,
-                sion.BaseDem, sion.BaseDemMinY, sion.BaseDemScale,
-                meta.MinY, meta.MaxY);
+                3072f, synRes, meta.TileGrid,
+                synDem, 0f, 0.01f,
+                0f, 100f);
 
             using var world = new Box3DSoaWorld(capacity: 30, gravityX: 0f, gravityY: -20f, gravityZ: 0f);
             var sync = new Box3DPhysicsTileSync();

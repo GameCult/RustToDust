@@ -576,11 +576,11 @@ namespace RustToDust.Core
                             ? gy
                             : (sionMap.Ground.TrySampleGroundHighest(x, z, out float hy, out _, minNormalY: 0.25f)
                                 ? hy
-                                : sionMap.SampleBaseDemBilinear(x, z));
+                                : (yVal ?? 0f));
                     }
                     else
                     {
-                        groundY = sionMap is not null ? sionMap.SampleBaseDemBilinear(x, z) : (yVal ?? 0f);
+                        groundY = yVal ?? 0f;
                     }
                 }
                 else
@@ -589,12 +589,7 @@ namespace RustToDust.Core
                     {
                         groundY = sionMap!.Ground.TrySampleGroundHighest(x, z, out float gy, out _, minNormalY: 0.25f)
                             ? gy
-                            : sionMap.SampleBaseDemBilinear(x, z);
-                    }
-                    else if (sionMap is not null)
-                    {
-                        float streetY = sionMap.Streets.SampleStreetMaxY(x, z);
-                        groundY = float.IsFinite(streetY) ? streetY : sionMap.SampleBaseDemBilinear(x, z);
+                            : (yVal ?? 0f);
                     }
                     else
                     {

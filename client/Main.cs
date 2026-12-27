@@ -1851,7 +1851,7 @@ public partial class Main : Node3D
     private void ApplyTourPose(LocalArenaSession local, SionCameraPoseSpec pose)
     {
         var state = local.Inner.State;
-        float groundY = SionFloodlightCatalog.ResolvePadGroundY(pose.ArenaX, pose.ArenaZ, state.Terrain, state.SionMap?.Streets);
+        float groundY = SionFloodlightCatalog.ResolvePadGroundY(pose.ArenaX, pose.ArenaZ, state.Terrain);
         float camY = groundY + pose.HeightM;
         _showcaseCamPos = new Vector3(pose.ArenaX, camY, pose.ArenaZ);
         var dir = SionLv95Transform.CompassHeadingPitchToDirection(pose.YawDeg, pose.PitchDeg);
@@ -2269,37 +2269,13 @@ public partial class Main : Node3D
         _wasNetConnected = false;
     }
 
-    private static TerrainField BuildMenuSionTerrain(SionMapData sionData)
-    {
-        if (sionData.Ground.PopulatedTileCount > 0)
-        {
-            return TerrainField.LoadGroundCatalog(
-                sionData.Ground,
-                sionData.Metadata.SizeMeters,
-                sionData.Metadata.MinY,
-                sionData.Metadata.MaxY,
-                42UL);
-        }
-
-        var terrain = TerrainField.LoadSharedHeightmap(
+    private static TerrainField BuildMenuSionTerrain(SionMapData sionData) =>
+        TerrainField.LoadGroundCatalog(
+            sionData.Ground,
             sionData.Metadata.SizeMeters,
-            sionData.Metadata.GridRes,
-            sionData.Metadata.TileGrid,
-            sionData.BaseDem,
-            sionData.BaseDemMinY,
-            sionData.BaseDemScale,
             sionData.Metadata.MinY,
             sionData.Metadata.MaxY,
             42UL);
-        if (sionData.Tracks.Count > 0 || sionData.Crossings.Count > 0)
-        {
-            var menuStaticBrushes = new List<TerrainBrush>(sionData.Tracks.Count + sionData.Crossings.Count);
-            menuStaticBrushes.AddRange(sionData.Tracks.Brushes);
-            menuStaticBrushes.AddRange(sionData.Crossings.Brushes);
-            terrain.InitializeStaticBrushes(menuStaticBrushes);
-        }
-        return terrain;
-    }
 
     private void EnsureMenuSionBackdropTerrainAndAtmo()
     {

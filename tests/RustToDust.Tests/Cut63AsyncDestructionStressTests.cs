@@ -307,7 +307,6 @@ namespace RustToDust.Tests
                 state.SionCity,
                 state.SionTrees,
                 state.SionFloodlights,
-                state.SionMap?.Streets,
                 state.Terrain);
         }
     }

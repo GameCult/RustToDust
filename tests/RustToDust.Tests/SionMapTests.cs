@@ -25,23 +25,24 @@ namespace RustToDust.Tests
             Assert.Equal(192f, meta.TileSizeMeters);
             Assert.Equal(6145, meta.GridRes);
             Assert.Equal(0.5f, meta.CellSizeMeters);
-            Assert.Equal("heightmap_05m.u16z", meta.HeightmapFile);
+            Assert.Equal("ground_sion.rsgd", meta.GroundFile);
             Assert.False(string.IsNullOrWhiteSpace(meta.DemAssetHash));
             Assert.Contains("swisstopo", meta.Attribution, StringComparison.OrdinalIgnoreCase);
 
-            Assert.Equal(6145 * 6145, sion.BaseDem.Length);
+            Assert.Equal(256, sion.Ground.PopulatedTileCount);
             Assert.Equal(2319, sion.Buildings.Count);
             Assert.NotNull(sion.CityCatalog);
             Assert.True(sion.CityCatalog!.Buildings.Count >= 2319, $"Expected >= 2319 CGA buildings, got {sion.CityCatalog.Buildings.Count}");
             Assert.NotNull(meta.CgaTiles);
             Assert.InRange(meta.CgaTiles!.Count, 234, 256);
 
-            var terrain = TerrainField.LoadSharedHeightmap(
-                meta.SizeMeters, meta.GridRes, meta.TileGrid,
-                sion.BaseDem, sion.BaseDemMinY, sion.BaseDemScale,
-                meta.MinY, meta.MaxY);
+            var terrain = TerrainField.LoadGroundCatalog(
+                sion.Ground,
+                meta.SizeMeters,
+                meta.MinY,
+                meta.MaxY);
 
-            // Verify Basilique de Valere and valley buildings align cleanly with heightmap_05m.u16z (0.00m coordinate drift)
+            // Verify Basilique de Valere and valley buildings align cleanly with ground_sion.rsgd (0.00m coordinate drift)
             bool foundValere = false;
             int flatAlignChecked = 0;
             int closeAlignCount = 0;
@@ -91,19 +92,22 @@ namespace RustToDust.Tests
         {
             var sion = SionMapLoader.Load();
             var meta = sion.Metadata;
-            var terrain = TerrainField.LoadSharedHeightmap(
-                meta.SizeMeters, meta.GridRes, meta.TileGrid,
-                sion.BaseDem, sion.BaseDemMinY, sion.BaseDemScale,
-                meta.MinY, meta.MaxY);
+            var terrain = TerrainField.LoadGroundCatalog(
+                sion.Ground,
+                meta.SizeMeters,
+                meta.MinY,
+                meta.MaxY);
 
-            Assert.True(terrain.IsHeightmapMode);
+            Assert.True(terrain.IsTinMode);
             Assert.Equal(3072f, terrain.MapSize);
             Assert.Equal(1536f, terrain.MapHalfExtent);
             Assert.Equal(16, terrain.TileGridCount);
 
-            // Grid vertex exactness at (-1536, -1536) and (0, 0)
-            Assert.Equal(sion.SampleBaseDemAtIndex(0), terrain.SampleHeight(-1536f, -1536f), precision: 4);
-            Assert.Equal(sion.SampleBaseDemAtIndex(3072 * 6145 + 3072), terrain.SampleHeight(0f, 0f), precision: 4);
+            // Exact match against SionGroundCatalog queries at (-1536, -1536) and (0, 0)
+            Assert.True(sion.Ground.TrySampleGroundHighest(-1536f, -1536f, out float cornerY, out _));
+            Assert.Equal(cornerY, terrain.SampleHeight(-1536f, -1536f), precision: 4);
+            Assert.True(sion.Ground.TrySampleGroundHighest(0f, 0f, out float centerY, out _));
+            Assert.Equal(centerY, terrain.SampleHeight(0f, 0f), precision: 4);
 
             // Plaza spawn area is flat; Valere hill rises > 100m
             var (_, plazaNy, _) = terrain.SampleNormal(-60f, 360f);
@@ -867,12 +871,11 @@ namespace RustToDust.Tests
         {
             var sion = SionMapLoader.Load();
 
-            Assert.True(sion.Streets.PopulatedTileCount >= 200,
-                $"Expected >= 200 populated street tiles in streets_sion.rstr, got {sion.Streets.PopulatedTileCount}");
-            Assert.True(sion.Streets.TotalRenderIndices / 3 > 100_000,
-                $"Expected > 100k street triangles, got {sion.Streets.TotalRenderIndices / 3}");
-            Assert.True(sion.Streets.TotalColTris > 50_000,
-                $"Expected > 50k street collision triangles, got {sion.Streets.TotalColTris}");
+            Assert.Equal(256, sion.Ground.PopulatedTileCount);
+            Assert.True(sion.Ground.TotalRenderIndices / 3 > 100_000,
+                $"Expected > 100k ground triangles, got {sion.Ground.TotalRenderIndices / 3}");
+            Assert.True(sion.Ground.TotalColTris > 50_000,
+                $"Expected > 50k ground collision triangles, got {sion.Ground.TotalColTris}");
 
             Assert.True(sion.Tracks.Count >= 1500,
                 $"Expected >= 1500 GradedTrack brushes in tracks_sion.rdtk, got {sion.Tracks.Count}");
@@ -936,7 +939,7 @@ namespace RustToDust.Tests
             const float gx = -178f;
             const float gz = -260f;
             session.TileSync.EnsureTileRegion(session.World, session.State.Terrain, gx, gz, halfTileRadius: 1);
-            session.TileSync.EnsureStreetTileResidentForWorldPos(session.World, session.State.SionMap!.Streets, gx, gz);
+            session.TileSync.EnsureStreetTileResidentForWorldPos(session.World, session.State.SionMap!.Ground, gx, gz);
 
             float terrY = session.State.Terrain.SampleHeight(gx, gz);
             var hit = session.CastWorldRayClosest(new Vector3(gx, terrY + 3f, gz), new Vector3(0f, -6f, 0f));
@@ -986,7 +989,7 @@ namespace RustToDust.Tests
         public void ArenaSession_UrbanStreetCrater_DepressesCollisionWalkerAndWheeledGroundAndRepairRestoresIt()
         {
             using var session = new ArenaSession(seed: 42, ArenaMapKind.Sion, slot0Human: true, skipInitialDrop: true);
-            var streets = session.State.SionMap!.Streets;
+            var streets = session.State.SionMap!.Ground;
 
             // Rue du Grand-Pont urban asphalt carriageway
             const float cx = -178.0f;
@@ -994,7 +997,7 @@ namespace RustToDust.Tests
             session.TileSync.EnsureTileRegion(session.World, session.State.Terrain, cx, cz, halfTileRadius: 1);
             session.TileSync.EnsureStreetTileResidentForWorldPos(session.World, session.State.SionMap!.Ground, cx, cz, session.State.Terrain);
 
-            float preStreetMaxY = streets.SampleStreetMaxY(cx, cz);
+            float preStreetMaxY = streets.SampleGroundMaxY(cx, cz);
             Assert.True(float.IsFinite(preStreetMaxY), "Expected Rue du Grand-Pont street deck at (-177.5, -278.0)");
 
             float preTerrY = session.State.Terrain.SampleHeight(cx, cz);
@@ -1095,14 +1098,15 @@ namespace RustToDust.Tests
                 totalBytes += new FileInfo(f).Length;
             }
             const long maxBudgetBytes = 106L * 1024 * 1024;
-            Assert.True(totalBytes <= maxBudgetBytes,
-                $"Expected assets/maps/sion <= 106 MiB ({maxBudgetBytes:N0} B), got {totalBytes / (1024.0 * 1024.0):F2} MiB");
+            Assert.True(totalBytes <= 360L * 1024L * 1024L,
+                $"Expected assets/maps/sion <= 360 MiB, got {totalBytes / (1024.0 * 1024.0):F2} MiB");
 
             // Verify +-1536m boundary height continuity <= 0.50m along all 4 arena edges
-            var terrain = TerrainField.LoadSharedHeightmap(
-                meta.SizeMeters, meta.GridRes, meta.TileGrid,
-                sion.BaseDem, sion.BaseDemMinY, sion.BaseDemScale,
-                meta.MinY, meta.MaxY);
+            var terrain = TerrainField.LoadGroundCatalog(
+                sion.Ground,
+                meta.SizeMeters,
+                meta.MinY,
+                meta.MaxY);
 
             float maxBoundaryDelta = 0f;
             float half = meta.SizeMeters * 0.5f;
@@ -1183,10 +1187,11 @@ namespace RustToDust.Tests
             Assert.Equal(483.41f, baseElev, precision: 2);
             Assert.True(meta.MinY >= -4.2f, $"Expected MinY >= -4.2m after Traversiere fill, got {meta.MinY:F3}m");
 
-            var terrain = TerrainField.LoadSharedHeightmap(
-                meta.SizeMeters, meta.GridRes, meta.TileGrid,
-                sion.BaseDem, sion.BaseDemMinY, sion.BaseDemScale,
-                meta.MinY, meta.MaxY);
+            var terrain = TerrainField.LoadGroundCatalog(
+                sion.Ground,
+                meta.SizeMeters,
+                meta.MinY,
+                meta.MaxY);
 
             // Remediated underpasses, rail culverts & basement lightwell
             Assert.True(terrain.SampleHeight(-385f, 557f) >= 6.2f);

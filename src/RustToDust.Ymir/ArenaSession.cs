@@ -286,14 +286,6 @@ namespace RustToDust.Ymir
                         ground,
                         focusPoints);
                 }
-                else
-                {
-                    _tileSync.StartBackgroundCollisionWarm(
-                        State.Terrain,
-                        State.SionCity.Catalog,
-                        State.SionMap?.Streets,
-                        focusPoints);
-                }
             }
         }
 
@@ -1819,10 +1811,6 @@ namespace RustToDust.Ymir
                     {
                         tileSync.SyncNeededStreetTiles(world, sion.Ground, streetNeeded, immediate, terrain: state.Terrain);
                     }
-                    else
-                    {
-                        tileSync.SyncNeededStreetTiles(world, sion.Streets, streetNeeded, immediate, terrain: state.Terrain);
-                    }
                 }
 
                 ulong boxId = StaticBoxStableIdBase;
@@ -1936,10 +1924,6 @@ namespace RustToDust.Ymir
                                 }
                             }
                         }
-                        else
-                        {
-                            _tileSync.EnsureStreetTileResidentForWorldPos(_world, State.SionMap?.Streets, c.X, c.Z, State.Terrain);
-                        }
                         _tileSync.EnsureTreeTileResident(_world, State.SionTrees,
                             Math.Clamp((int)MathF.Floor((c.X + SionTreeCatalog.ArenaHalfExtent) / SionTreeCatalog.TileSizeMeters), 0, SionTreeCatalog.TileGrid - 1),
                             Math.Clamp((int)MathF.Floor((c.Z + SionTreeCatalog.ArenaHalfExtent) / SionTreeCatalog.TileSizeMeters), 0, SionTreeCatalog.TileGrid - 1));
@@ -1954,10 +1938,6 @@ namespace RustToDust.Ymir
                         if (State.SionMap?.Ground is { PopulatedTileCount: > 0 } ground)
                         {
                             _tileSync.EnsureStreetTileResidentForWorldPos(_world, ground, c.X, c.Z, State.Terrain);
-                        }
-                        else
-                        {
-                            _tileSync.EnsureStreetTileResidentForWorldPos(_world, State.SionMap?.Streets, c.X, c.Z, State.Terrain);
                         }
                     }
                 }
@@ -2261,12 +2241,6 @@ namespace RustToDust.Ymir
                 Span<bool> streetNeeded = stackalloc bool[Box3DPhysicsTileSync.MaxTiles];
                 MarkStreetOccupancyTiles(State, streetNeeded);
                 _tileSync.SyncNeededStreetTiles(_world, State.SionMap.Ground, streetNeeded, immediate, maxNewPrefetchPerTick: 1, State.Terrain, maxImmediatePerTick: 2, focus, asyncPrefetchFallback: _enableBackgroundCollisionWarm);
-            }
-            else if (State.SionMap is { Streets.PopulatedTileCount: > 0 })
-            {
-                Span<bool> streetNeeded = stackalloc bool[Box3DPhysicsTileSync.MaxTiles];
-                MarkStreetOccupancyTiles(State, streetNeeded);
-                _tileSync.SyncNeededStreetTiles(_world, State.SionMap.Streets, streetNeeded, immediate, maxNewPrefetchPerTick: 1, State.Terrain, maxImmediatePerTick: 2, focus, asyncPrefetchFallback: _enableBackgroundCollisionWarm);
             }
             if (_world.FreeBodySlots < 128)
             {
@@ -2954,7 +2928,6 @@ namespace RustToDust.Ymir
             WalkerState? walker,
             float dt,
             bool injectEngineHeat,
-            SionStreetCatalog? streets = null,
             SionCityDestructionState? sionCity = null,
             SionMapData? sionMap = null)
         {
@@ -3026,7 +2999,6 @@ namespace RustToDust.Ymir
                 dt,
                 injectEngineHeat,
                 allowWalkerStaticSweep: true,
-                streets,
                 sionMap);
 
             c.IsScrambling = isScrambling;
@@ -3056,7 +3028,6 @@ namespace RustToDust.Ymir
             float dt,
             bool injectEngineHeat,
             bool allowWalkerStaticSweep,
-            SionStreetCatalog? streets = null,
             SionMapData? sionMap = null)
         {
             var view = world.View;
@@ -3152,7 +3123,6 @@ namespace RustToDust.Ymir
                 out Vector3 terrainNormal,
                 out int groundedCorners,
                 world,
-                streets,
                 scrambleCommanded: scramblePermitted,
                 selfLane: lane,
                 out bool bellyContact);
@@ -3984,7 +3954,7 @@ namespace RustToDust.Ymir
                     _contenderWalkers[c.Id] = ws;
                 }
 
-                StepContenderPhysicsDrive(c, _world, handle, State.Terrain, State.MapKind, ws, FixedDt, injectEngineHeat: true, State.SionMap?.Streets, State.SionCity, State.SionMap);
+                StepContenderPhysicsDrive(c, _world, handle, State.Terrain, State.MapKind, ws, FixedDt, injectEngineHeat: true, State.SionCity, State.SionMap);
             }
 
             // Spectators (unified Cut 25 StepChassisPhysicsDrive + zero-cost settled Neutral sleep)
@@ -4138,7 +4108,6 @@ namespace RustToDust.Ymir
                     FixedDt,
                     injectEngineHeat: injectHeat,
                     allowWalkerStaticSweep: allowSpecStaticSweep,
-                    State.SionMap?.Streets,
                     State.SionMap);
 
                 s.IsScrambling = isScrambling;
@@ -4781,13 +4750,12 @@ namespace RustToDust.Ymir
             out Vector3 supportTorque,
             out Vector3 terrainNormal,
             out int groundedCorners,
-            Box3DSoaWorld? world = null,
-            SionStreetCatalog? streets = null)
+            Box3DSoaWorld? world = null)
         {
             ComputeTerrainSupport(
                 pos, q, vel, angVel, mass, spec, terrain, mapKind, dt,
                 out supportForce, out supportTorque, out terrainNormal, out groundedCorners,
-                world, streets, scrambleCommanded: false, selfLane: -1, out _);
+                world, scrambleCommanded: false, selfLane: -1, out _);
         }
 
         private static void ComputeTerrainSupport(
@@ -4805,7 +4773,6 @@ namespace RustToDust.Ymir
             out Vector3 terrainNormal,
             out int groundedCorners,
             Box3DSoaWorld? world,
-            SionStreetCatalog? streets,
             bool scrambleCommanded,
             int selfLane,
             out bool bellyContact)
@@ -4825,7 +4792,6 @@ namespace RustToDust.Ymir
             bool checkRoofSupport = isSion && world is not null &&
                 (centerGap > 1.5f || (isTin && ghCenterRaw > pos.Y + 0.5f));
             bool centerUnderOverpass = isTin && ghCenterRaw > pos.Y + 0.5f;
-            float streetLift = 0f;
             if (checkRoofSupport)
             {
                 int ignoreLane = selfLane >= 0 ? selfLane : -1;
@@ -4860,40 +4826,6 @@ namespace RustToDust.Ymir
                     }
                 }
             }
-            if (!isTin && !checkRoofSupport && isSion && streets is not null && centerGap <= 1.5f)
-            {
-                float streetY = streets.SampleStreetMaxY(pos.X, pos.Z);
-                if (streetY > ghCenterRaw)
-                {
-                    streetLift = MathF.Min(0.45f, streetY - ghCenterRaw);
-                    ghCenterRaw += streetLift;
-                    centerGap = (pos.Y - spec.HalfHeight) - ghCenterRaw;
-                    if (world is not null)
-                    {
-                        var streetHit = world.CastCapsuleClosest(
-                            (pos.X, pos.Y - spec.HalfHeight + 0.75f, pos.Z),
-                            0.12f,
-                            0f,
-                            (0f, -1.50f, 0f),
-                            ignoreLane: selfLane,
-                            Box3DSoaQueryMask.Static);
-                        if (streetHit.Hit &&
-                            !streetHit.StartedSolid &&
-                            Box3DPhysicsTileSync.IsStreetTileStableId(streetHit.StableId))
-                        {
-                            Vector3 sn = new(streetHit.Normal.X, streetHit.Normal.Y, streetHit.Normal.Z);
-                            if (sn.LengthSquared() > 1e-4f)
-                            {
-                                sn = Vector3.Normalize(sn);
-                                if (sn.Y >= 0.50f)
-                                {
-                                    terrainNormal = sn;
-                                }
-                            }
-                        }
-                    }
-                }
-            }
 
             // Blend smoothly from pure vertical on flat ground to surface normal on steep mesa/dune slopes
             float slopeBlend = Math.Clamp((0.985f - terrainNormal.Y) / 0.18f, 0f, 1f);
@@ -4920,7 +4852,7 @@ namespace RustToDust.Ymir
             {
                 Vector3 r = Vector3.Transform(corners[k], q);
                 Vector3 wp = pos + r;
-                float gh = isTin ? terrain.SampleHeight(wp.X, wp.Z) : (terrain.SampleHeight(wp.X, wp.Z) + streetLift);
+                float gh = terrain.SampleHeight(wp.X, wp.Z);
                 bool cornerUnderOverpass = isTin && gh > pos.Y + 0.5f;
                 if (world is not null && (checkRoofSupport || cornerUnderOverpass))
                 {
@@ -4970,7 +4902,7 @@ namespace RustToDust.Ymir
             {
                 Vector3 r = Vector3.Transform(edgeMidpoints[k], q);
                 Vector3 wp = pos + r;
-                float gh = isTin ? terrain.SampleHeight(wp.X, wp.Z) : (terrain.SampleHeight(wp.X, wp.Z) + streetLift);
+                float gh = terrain.SampleHeight(wp.X, wp.Z);
                 bool midUnderOverpass = isTin && gh > pos.Y + 0.5f;
                 if (world is not null && (checkRoofSupport || midUnderOverpass))
                 {

@@ -193,9 +193,7 @@ namespace RustToDust.Tests
                               sion.Ground.TrySampleGroundLowest(bx, bz, out float lowY, out _, 0.25f)
                     ? lowY
                     : waterSession.State.Terrain.SampleHeight(bx, bz);
-                float bDeckY = waterSession.State.Terrain.IsTinMode
-                    ? waterSession.State.Terrain.SampleHeight(bx, bz)
-                    : sion.Streets.SampleStreetMaxY(bx, bz);
+                float bDeckY = waterSession.State.Terrain.SampleHeight(bx, bz);
                 if (sion.IsWaterAt(bx, bz) && float.IsFinite(bDeckY) && bDeckY > bBedY + 0.25f)
                 {
                     float deckCenterY = bDeckY + MatchRules.GetRideHeight(Catalog.Mule);

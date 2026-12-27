@@ -481,25 +481,23 @@ namespace RustToDust.ArenaBench
         internal static bool[] BuildPavedRoadMask1m(MatchState state, float half, int gridRes)
         {
             var mask = new bool[gridRes * gridRes];
-            var streets = state.SionMap?.Streets;
-            if (streets is null || streets.PopulatedTileCount == 0)
+            var ground = state.SionMap?.Ground;
+            if (ground is null || ground.PopulatedTileCount == 0)
             {
                 return mask;
             }
 
-            for (int tz = 0; tz < SionStreetCatalog.TileGrid; tz++)
+            for (int tz = 0; tz < SionGroundCatalog.TileGrid; tz++)
             {
-                for (int tx = 0; tx < SionStreetCatalog.TileGrid; tx++)
+                for (int tx = 0; tx < SionGroundCatalog.TileGrid; tx++)
                 {
-                    if (!streets.TryGetTile(tx, tz, out var tile) || tile is null) continue;
+                    if (!ground.TryGetTile(tx, tz, out var tile) || tile is null) continue;
                     for (int i = 0; i + 2 < tile.CwRenderIndices.Length; i += 3)
                     {
                         int i0 = tile.CwRenderIndices[i];
                         var col = tile.ColorsRgba[i0];
-                        var surf = (SionStreetSurfaceClass)(int)MathF.Round(col.X * 255f);
-                        var feat = (SionStreetFeatureMask)(int)MathF.Round(col.Y * 255f);
-                        if ((feat & SionStreetFeatureMask.OuterSkirt) != 0) continue;
-                        if (surf is not (SionStreetSurfaceClass.Asphalt or SionStreetSurfaceClass.OldTownPaves or SionStreetSurfaceClass.PlazaPaves))
+                        var surf = (SionGroundSurfaceClass)(int)MathF.Round(col.X * 255f);
+                        if (surf is not (SionGroundSurfaceClass.Asphalt or SionGroundSurfaceClass.OldTownPaves or SionGroundSurfaceClass.PlazaPaves))
                         {
                             continue;
                         }

@@ -22,7 +22,7 @@ namespace RustToDust.Tests
         {
             SionMapData sion = SionMapLoader.Load();
             SionCityCatalog catalog = Assert.IsType<SionCityCatalog>(sion.CityCatalog);
-            SionStreetCatalog streets = sion.Streets;
+            SionGroundCatalog ground = sion.Ground;
 
             var populatedCityTiles = new List<(int Tx, int Tz)>();
             for (int tz = 5; tz <= 10; tz++)
@@ -54,9 +54,9 @@ namespace RustToDust.Tests
                     StagedRcgaTile rcga = SionTileMeshStaging.BuildRcgaTile(catalog, tx, tz);
                     stagedRcgaMap[(tx, tz)] = rcga;
 
-                    if (streets.HasTile(tx, tz))
+                    if (ground.HasTile(tx, tz))
                     {
-                        StagedStreetTile st = SionTileMeshStaging.BuildStreetTile(streets, tx, tz);
+                        StagedStreetTile st = SionTileMeshStaging.BuildGroundTile(ground, tx, tz);
                         stagedStreetMap[(tx, tz)] = st;
                     }
 
@@ -90,10 +90,10 @@ namespace RustToDust.Tests
                 Assert.Equal(refCols, staged.ColorsRgba);
                 Assert.Equal(refIdx, staged.BaseIndices);
 
-                if (streets.HasTile(tx, tz))
+                if (ground.HasTile(tx, tz))
                 {
                     StagedStreetTile st = stagedStreetMap[(tx, tz)];
-                    Assert.True(streets.TryGetTile(tx, tz, out var refSt) && refSt is not null);
+                    Assert.True(ground.TryGetTile(tx, tz, out var refSt) && refSt is not null);
                     Assert.Equal(refSt!.Positions, st.Positions);
                     Assert.Equal(refSt.Normals, st.Normals);
                     Assert.Equal(refSt.Uvs, st.Uvs);

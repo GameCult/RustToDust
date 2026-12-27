@@ -177,18 +177,9 @@ namespace RustToDust.Core
             tz = (byte)Math.Clamp((int)MathF.Floor((z + ArenaHalfExtent) / TileSizeMeters), 0, TileGrid - 1);
         }
 
-        public static float ResolvePadGroundY(float x, float z, TerrainField? terrain, SionStreetCatalog? streets, float fallbackY = 0f)
+        public static float ResolvePadGroundY(float x, float z, TerrainField? terrain, float fallbackY = 0f)
         {
-            float groundY = terrain is not null ? terrain.SampleHeight(x, z) : fallbackY;
-            if ((terrain is null || !terrain.IsTinMode) && streets is not null && streets.PopulatedTileCount > 0)
-            {
-                float streetY = streets.SampleStreetMaxY(x, z);
-                if (float.IsFinite(streetY) && streetY > groundY)
-                {
-                    groundY = streetY;
-                }
-            }
-            return groundY;
+            return terrain is not null ? terrain.SampleHeight(x, z) : fallbackY;
         }
 
         public static string? TryLocatePlacementsJson()
@@ -207,12 +198,12 @@ namespace RustToDust.Core
             }
         }
 
-        public static SionFloodlightCatalog CreateSionDefault(TerrainField? terrain, SionStreetCatalog? streets = null)
+        public static SionFloodlightCatalog CreateSionDefault(TerrainField? terrain)
         {
             string? jsonPath = TryLocatePlacementsJson();
             if (jsonPath is not null && File.Exists(jsonPath))
             {
-                return LoadFromJson(jsonPath, terrain, streets);
+                return LoadFromJson(jsonPath, terrain);
             }
 
             var arr = new SionFloodlightPlacement[CanonicalSionSpecs.Length];
@@ -220,14 +211,14 @@ namespace RustToDust.Core
             {
                 var sp = CanonicalSionSpecs[i];
                 MapWorldToTile(sp.X, sp.Z, out byte tx, out byte tz);
-                float gy = ResolvePadGroundY(sp.X, sp.Z, terrain, streets, fallbackY: 0f);
+                float gy = ResolvePadGroundY(sp.X, sp.Z, terrain, fallbackY: 0f);
                 arr[i] = new SionFloodlightPlacement(
                     sp.Id, sp.Name, tx, tz, sp.X, gy, sp.Z, sp.AimYaw, DefaultTowerHeightM, DefaultHingeY);
             }
             return new SionFloodlightCatalog(arr);
         }
 
-        public static SionFloodlightCatalog LoadFromJson(string jsonPath, TerrainField? terrain = null, SionStreetCatalog? streets = null)
+        public static SionFloodlightCatalog LoadFromJson(string jsonPath, TerrainField? terrain = null)
         {
             using var stream = File.OpenRead(jsonPath);
             using var doc = JsonDocument.Parse(stream);
@@ -244,7 +235,7 @@ namespace RustToDust.Core
                 float heightM = item.TryGetProperty("heightM", out var hm) ? hm.GetSingle() : DefaultTowerHeightM;
                 float hingeY = item.TryGetProperty("hingeY", out var hy) ? hy.GetSingle() : DefaultHingeY;
                 float fallbackY = item.TryGetProperty("groundY", out var gyProp) ? gyProp.GetSingle() : 0f;
-                float groundY = ResolvePadGroundY(x, z, terrain, streets, fallbackY);
+                float groundY = ResolvePadGroundY(x, z, terrain, fallbackY);
                 MapWorldToTile(x, z, out byte tx, out byte tz);
                 arr[idx++] = new SionFloodlightPlacement(id, name, tx, tz, x, groundY, z, aimYaw, heightM, hingeY);
             }

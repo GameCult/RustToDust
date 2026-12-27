@@ -98,31 +98,60 @@ public sealed class TerrainPbrTests
     }
 
     [Fact]
-    public void TrackCRdldV1_SionInnerLeadrHeaderPayloadAndPsdCovarianceAreValid()
+    public void TrackCRdldV1_SyntheticBufferHeaderPayloadAndPsdCovarianceAreValid()
     {
-        string repoRoot = FindRepoRoot();
-        string rdldPath = Path.Combine(repoRoot, "assets", "maps", "sion", "terrain_leadr_inner.u16z");
-        Assert.True(File.Exists(rdldPath), $"Missing Track C RDLD asset: {rdldPath}");
+        // Build a synthetic 16x16 RDLD v1 payload in memory (replaces retired terrain_leadr_inner.u16z disk test)
+        const int res = 64;
+        const int pixels = res * res;
+        byte[] m1Raw = new byte[pixels * 4];
+        byte[] m2Raw = new byte[pixels * 8];
+        for (int i = 0; i < pixels; i++)
+        {
+            BitConverter.TryWriteBytes(m1Raw.AsSpan(i * 4, 2), (Half)0.0f);
+            BitConverter.TryWriteBytes(m1Raw.AsSpan(i * 4 + 2, 2), (Half)0.0f);
+            BitConverter.TryWriteBytes(m2Raw.AsSpan(i * 8, 2), (Half)0.04f);
+            BitConverter.TryWriteBytes(m2Raw.AsSpan(i * 8 + 2, 2), (Half)0.04f);
+            BitConverter.TryWriteBytes(m2Raw.AsSpan(i * 8 + 4, 2), (Half)0.0f);
+            BitConverter.TryWriteBytes(m2Raw.AsSpan(i * 8 + 6, 2), (Half)1.0f);
+        }
+        using var compMs = new MemoryStream();
+        using (var zlib = new System.IO.Compression.ZLibStream(compMs, System.IO.Compression.CompressionLevel.Fastest, leaveOpen: true))
+        {
+            zlib.Write(m1Raw);
+            zlib.Write(m2Raw);
+        }
+        byte[] compressed = compMs.ToArray();
+        byte[] rdldBytes = new byte[24 + compressed.Length];
+        rdldBytes[0] = (byte)'R';
+        rdldBytes[1] = (byte)'D';
+        rdldBytes[2] = (byte)'L';
+        rdldBytes[3] = (byte)'D';
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(rdldBytes.AsSpan(4, 4), 1u);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(rdldBytes.AsSpan(8, 4), res);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(rdldBytes.AsSpan(12, 4), 5u);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(rdldBytes.AsSpan(16, 4), (uint)m1Raw.Length);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(rdldBytes.AsSpan(20, 4), (uint)(m1Raw.Length + m2Raw.Length));
+        Buffer.BlockCopy(compressed, 0, rdldBytes, 24, compressed.Length);
 
-        Assert.True(TerrainPbrCodec.TryLoadRdldV1(rdldPath, out RdldLeadrData? data, out string? err), err);
+        Assert.True(TerrainPbrCodec.TryParseRdldV1(rdldBytes, out RdldLeadrData? data, out string? err), err);
         Assert.NotNull(data);
-        Assert.Equal(2048, data!.Resolution);
+        Assert.Equal(res, data!.Resolution);
         Assert.Equal(5u, data.Flags);
-        Assert.Equal(16_777_216, data.M1Bytes.Length);
-        Assert.Equal(33_554_432, data.M2Bytes.Length);
+        Assert.Equal(m1Raw.Length, data.M1Bytes.Length);
+        Assert.Equal(m2Raw.Length, data.M2Bytes.Length);
 
-        int res = data.Resolution;
+        int resOut = data.Resolution;
         byte[] m1Bytes = data.M1Bytes;
         byte[] m2Bytes = data.M2Bytes;
 
-        // Verify sampled pixels across the 2048x2048 grid have finite float16 moments and PSD covariance
+        // Verify sampled pixels across the synthetic grid have finite float16 moments and PSD covariance
         int checkedCount = 0;
         int validCount = 0;
-        for (int y = 0; y < res; y += 32)
+        for (int y = 0; y < resOut; y++)
         {
-            for (int x = 0; x < res; x += 32)
+            for (int x = 0; x < resOut; x++)
             {
-                int idx = y * res + x;
+                int idx = y * resOut + x;
                 float m1x = (float)BitConverter.ToHalf(m1Bytes, idx * 4);
                 float m1y = (float)BitConverter.ToHalf(m1Bytes, idx * 4 + 2);
                 float m2xx = (float)BitConverter.ToHalf(m2Bytes, idx * 8);
@@ -146,8 +175,8 @@ public sealed class TerrainPbrTests
                 if (valid > 0.5f) validCount++;
             }
         }
-        Assert.True(checkedCount > 1000);
-        Assert.True(validCount > checkedCount / 2, $"Expected >50% valid_ground LiDAR coverage, got {validCount}/{checkedCount}");
+        Assert.Equal(pixels, checkedCount);
+        Assert.Equal(pixels, validCount);
     }
 
     [Fact]

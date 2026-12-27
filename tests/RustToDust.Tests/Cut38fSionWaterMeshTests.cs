@@ -72,13 +72,10 @@ namespace RustToDust.Tests
                         coveredLaSionne = true;
                     }
 
-                    bool hasGround = sion.Ground.PopulatedTileCount > 0;
-                    float bedY = hasGround && sion.Ground.TrySampleGroundLowest(p.X, p.Z, out float lowY, out _, 0.25f)
+                    float bedY = sion.Ground.TrySampleGroundLowest(p.X, p.Z, out float lowY, out _, 0.25f)
                         ? lowY
-                        : sion.SampleBaseDemBilinear(p.X, p.Z);
-                    float streetY = hasGround
-                        ? sion.Ground.SampleGroundMaxY(p.X, p.Z, 0.25f)
-                        : sion.Streets.SampleStreetMaxY(p.X, p.Z);
+                        : sion.Ground.SampleGroundMaxY(p.X, p.Z, 0.25f);
+                    float streetY = sion.Ground.SampleGroundMaxY(p.X, p.Z, 0.25f);
                     bool underBridge = float.IsFinite(streetY) && streetY > bedY + 0.25f;
                     if (underBridge)
                     {

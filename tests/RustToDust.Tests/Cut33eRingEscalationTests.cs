@@ -753,7 +753,7 @@ namespace RustToDust.Tests
             var ring = session.State.Spectators;
             await session.TileSync.WarmIntactCollisionAsync(
                 session.State.SionCity!.Catalog,
-                session.State.SionMap!.Streets,
+                session.State.SionMap!.Ground,
                 ring.SafeCenterX,
                 ring.SafeCenterZ,
                 maxWorkers: 2);
@@ -790,7 +790,7 @@ namespace RustToDust.Tests
             session.SetContenderPose(0, px, pz, MathF.Atan2(ring.SafeCenterX - px, ring.SafeCenterZ - pz));
             await session.TileSync.WarmIntactCollisionAsync(
                 session.State.SionCity!.Catalog,
-                session.State.SionMap!.Streets,
+                session.State.SionMap!.Ground,
                 px,
                 pz,
                 maxWorkers: 2);
