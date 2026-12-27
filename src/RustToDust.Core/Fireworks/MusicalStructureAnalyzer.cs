@@ -59,8 +59,10 @@ namespace RustToDust.Core.Fireworks
             var rightArr = new float[sampleCount];
             for (int i = 0; i < sampleCount; i++)
             {
-                float l = left[i];
-                float r = right[i];
+                float rawL = left[i];
+                float rawR = right[i];
+                float l = float.IsFinite(rawL) ? Math.Clamp(rawL, -16f, 16f) : 0f;
+                float r = float.IsFinite(rawR) ? Math.Clamp(rawR, -16f, 16f) : 0f;
                 leftArr[i] = l;
                 rightArr[i] = r;
                 mono[i] = 0.5f * (l + r);
