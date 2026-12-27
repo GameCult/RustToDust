@@ -41,7 +41,11 @@ namespace RustToDust.Core.Audio
         BuildingCollapseGroan,
         BuildingCollapseImpact,
         VuvuzelaBlast,
-        StadiumGoalHorn
+        StadiumGoalHorn,
+        FireworkMortarThump,
+        FireworkBurstBoom,
+        FireworkCrackleBurst,
+        FireworkAscentWhistle
     }
 
     public sealed record PcmClipData(
@@ -188,7 +192,11 @@ namespace RustToDust.Core.Audio
             (ProceduralCueId.BuildingCollapseGroan, "building_collapse_groan"),
             (ProceduralCueId.BuildingCollapseImpact, "building_collapse_impact"),
             (ProceduralCueId.VuvuzelaBlast, "vuvuzela_blast"),
-            (ProceduralCueId.StadiumGoalHorn, "stadium_goal_horn")
+            (ProceduralCueId.StadiumGoalHorn, "stadium_goal_horn"),
+            (ProceduralCueId.FireworkMortarThump, "firework_mortar"),
+            (ProceduralCueId.FireworkBurstBoom, "firework_boom"),
+            (ProceduralCueId.FireworkCrackleBurst, "firework_crackle"),
+            (ProceduralCueId.FireworkAscentWhistle, "firework_whistle")
         };
 
         public static IReadOnlyList<(ProceduralCueId Cue, string Key)> CueRegistry => AllCues;
@@ -523,6 +531,26 @@ namespace RustToDust.Core.Audio
                     key = "stadium_goal_horn";
                     isLoop = false;
                     buf = GenStadiumGoalHorn();
+                    break;
+                case ProceduralCueId.FireworkMortarThump:
+                    key = "firework_mortar";
+                    isLoop = false;
+                    buf = GenFireworkMortarThump();
+                    break;
+                case ProceduralCueId.FireworkBurstBoom:
+                    key = "firework_boom";
+                    isLoop = false;
+                    buf = GenFireworkBurstBoom();
+                    break;
+                case ProceduralCueId.FireworkCrackleBurst:
+                    key = "firework_crackle";
+                    isLoop = false;
+                    buf = GenFireworkCrackleBurst();
+                    break;
+                case ProceduralCueId.FireworkAscentWhistle:
+                    key = "firework_whistle";
+                    isLoop = false;
+                    buf = GenFireworkAscentWhistle();
                     break;
                 default:
                     throw new ArgumentOutOfRangeException(nameof(cue), cue, null);
@@ -1467,6 +1495,174 @@ namespace RustToDust.Core.Audio
             }
 
             NormalizePeak(s, 0.88f);
+            return s;
+        }
+
+        private static float[] GenFireworkMortarThump()
+        {
+            const float durSec = 0.34f;
+            int n = (int)(durSec * SampleRate);
+            var s = new float[n];
+            uint rng = 0xF1AE0001u;
+            float phase = 0f;
+            float tubePhase = 0f;
+            float lp = 0f;
+
+            for (int i = 0; i < n; i++)
+            {
+                float t = i / (float)SampleRate;
+                float u = i / (float)(n - 1);
+
+                // Hollow mortar tube resonance sweeping 98 Hz -> 38 Hz
+                float freq = 38f + 60f * MathF.Exp(-t * 17f);
+                phase += MathF.Tau * freq / SampleRate;
+                float bodyEnv = MathF.Min(1f, t / 0.005f) * MathF.Exp(-t * 13.5f);
+                float body = MathF.Sin(phase) * bodyEnv;
+
+                // Steel/cardboard launch tube overtone
+                float tubeFreq = 188f + 42f * MathF.Exp(-t * 24f);
+                tubePhase += MathF.Tau * tubeFreq / SampleRate;
+                float tube = MathF.Sin(tubePhase) * MathF.Exp(-t * 26f) * 0.24f;
+
+                // Pressurized lift-charge pop
+                float white = NextSignedNoise(ref rng);
+                lp = lp * 0.72f + white * 0.28f;
+                float pop = lp * MathF.Exp(-t * 36f) * 0.65f;
+
+                float tailFade = u > 0.78f ? (1f - (u - 0.78f) / 0.22f) : 1f;
+                s[i] = MathF.Tanh((body * 0.95f + tube + pop) * 1.25f) * tailFade;
+            }
+
+            NormalizePeak(s, 0.88f);
+            return s;
+        }
+
+        private static float[] GenFireworkBurstBoom()
+        {
+            const float durSec = 0.92f;
+            int n = (int)(durSec * SampleRate);
+            var s = new float[n];
+            uint rng = 0xF1AE0002u;
+            float subPhase = 0f;
+            float lp1 = 0f;
+            float lp2 = 0f;
+            float hpPrev = 0f;
+
+            for (int i = 0; i < n; i++)
+            {
+                float t = i / (float)SampleRate;
+                float u = i / (float)(n - 1);
+
+                // Sharp initial shell break crack (first ~25 ms)
+                float white = NextSignedNoise(ref rng);
+                float hp = white - hpPrev;
+                hpPrev = white;
+                float crack = (white * 0.70f + hp * 0.30f) * MathF.Exp(-t * 58f) * 1.15f;
+
+                // Punchy concussive chest-thump sweeping 115 Hz -> 32 Hz
+                float subFreq = 32f + 83f * MathF.Exp(-t * 15f);
+                subPhase += MathF.Tau * subFreq / SampleRate;
+                float sub = MathF.Sin(subPhase) * MathF.Min(1f, t / 0.004f) * MathF.Exp(-t * 6.8f) * 0.92f;
+
+                // Low-passed rolling alpine canyon rumble
+                lp1 = lp1 * 0.91f + white * 0.09f;
+                lp2 = lp2 * 0.965f + lp1 * 0.035f;
+                float rumbleEnv = MathF.Min(1f, t / 0.025f) * MathF.Exp(-t * 4.2f);
+                float rumble = (lp1 * 0.55f + lp2 * 1.35f) * rumbleEnv * 1.10f;
+
+                float tailFade = u > 0.76f ? (1f - (u - 0.76f) / 0.24f) : 1f;
+                s[i] = MathF.Tanh((crack + sub + rumble) * 1.18f) * tailFade;
+            }
+
+            NormalizePeak(s, 0.90f);
+            return s;
+        }
+
+        private static float[] GenFireworkCrackleBurst()
+        {
+            const float durSec = 0.78f;
+            int n = (int)(durSec * SampleRate);
+            var s = new float[n];
+            uint rng = 0xF1AE0003u;
+
+            // 46 dense staggered titanium dragon-egg micro-snaps concentrated in [0.02, 0.62] s
+            const int popCount = 46;
+            for (int p = 0; p < popCount; p++)
+            {
+                float rTime = NextSignedNoise(ref rng) * 0.5f + 0.5f;
+                float startSec = 0.015f + MathF.Pow(rTime, 0.85f) * 0.58f;
+                int startIdx = Math.Clamp((int)(startSec * SampleRate), 0, n - 1);
+                int popLen = Math.Min((int)(0.022f * SampleRate), n - startIdx);
+
+                float amp = 0.45f + 0.55f * (NextSignedNoise(ref rng) * 0.5f + 0.5f);
+                float pingFreq = 1100f + 1800f * (NextSignedNoise(ref rng) * 0.5f + 0.5f);
+                float prev = 0f;
+
+                for (int k = 0; k < popLen; k++)
+                {
+                    float lt = k / (float)SampleRate;
+                    float env = MathF.Exp(-lt * 230f);
+                    float w = NextSignedNoise(ref rng);
+                    float crisp = w - 0.55f * prev;
+                    prev = w;
+                    float ping = MathF.Sin(MathF.Tau * pingFreq * lt) * MathF.Exp(-lt * 320f) * 0.35f;
+                    s[startIdx + k] += (crisp * 0.85f + ping) * amp * env;
+                }
+            }
+
+            // Soft air-sizzle bed underneath the pops
+            float prevBed = 0f;
+            for (int i = 0; i < n; i++)
+            {
+                float t = i / (float)SampleRate;
+                float u = i / (float)(n - 1);
+                float w = NextSignedNoise(ref rng);
+                float hp = w - 0.7f * prevBed;
+                prevBed = w;
+                float bedEnv = MathF.Min(1f, t / 0.02f) * MathF.Exp(-t * 6.5f);
+                float tailFade = u > 0.80f ? (1f - (u - 0.80f) / 0.20f) : 1f;
+                s[i] = MathF.Tanh((s[i] + hp * 0.12f * bedEnv) * 1.15f) * tailFade;
+            }
+
+            NormalizePeak(s, 0.88f);
+            return s;
+        }
+
+        private static float[] GenFireworkAscentWhistle()
+        {
+            const float durSec = 0.62f;
+            int n = (int)(durSec * SampleRate);
+            var s = new float[n];
+            uint rng = 0xF1AE0004u;
+            float phase = 0f;
+            float lp = 0f;
+
+            for (int i = 0; i < n; i++)
+            {
+                float t = i / (float)SampleRate;
+                float u = i / (float)(n - 1);
+
+                // Rising screaming pyrotechnic whistle 1120 Hz -> 2680 Hz with mild flutter
+                float flutter = 1f + 0.018f * MathF.Sin(MathF.Tau * 29f * t);
+                float freq = (1120f + 1560f * MathF.Pow(u, 0.88f)) * flutter;
+                phase += MathF.Tau * freq / SampleRate;
+
+                float attack = MathF.Min(1f, t / 0.035f);
+                float decay = u > 0.70f ? MathF.Max(0f, 1f - (u - 0.70f) / 0.30f) : 1f;
+                float env = attack * decay;
+
+                float tone = MathF.Sin(phase) * 0.72f
+                           + MathF.Sin(phase * 2f) * 0.22f
+                           + MathF.Sin(phase * 3f) * 0.08f;
+
+                float white = NextSignedNoise(ref rng);
+                lp = lp * 0.65f + white * 0.35f;
+                float hiss = (white - lp) * 0.24f;
+
+                s[i] = MathF.Tanh((tone + hiss) * 1.05f) * env;
+            }
+
+            NormalizePeak(s, 0.84f);
             return s;
         }
 

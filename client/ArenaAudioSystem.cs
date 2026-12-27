@@ -21,6 +21,9 @@ public partial class ArenaAudioSystem : Node3D
 
     public const float MaxAudioDistance = 260f;
     public const float BuildingImpactMaxAudioDistance = 360f;
+    public const float DefaultOneShotUnitSize = 24f;
+    public const float FireworkMaxAudioDistance = 1800f;
+    public const float FireworkUnitSize = 140f;
     public const float MaxLoopDistance = 160f;
     public const float LoopHysteresisMeters = 12f;
     public const float ShotDedupeWindowSec = 0.035f;
@@ -1579,6 +1582,29 @@ public partial class ArenaAudioSystem : Node3D
         }
     }
 
+    public bool PlayFireworkSfx3D(
+        string clipKey,
+        Vector3 worldPos,
+        float volumeDb = -2.0f,
+        float pitchScale = 1.0f,
+        Vector3? listenerPosOverride = null)
+    {
+        EnsureInitialized();
+        // Immediate beat-locked dispatch (zero speed-of-sound delay) for millisecond-accurate visual+audio sync.
+        Vector3 listenerPos = listenerPosOverride ?? (_hasLastListenerPos ? _lastListenerPos : worldPos);
+        return PlayOneShot3D(
+            clipKey,
+            worldPos,
+            listenerPos,
+            PriorityNearCombat,
+            volumeDb,
+            Math.Clamp(pitchScale, 0.5f, 1.8f),
+            isLocalSource: false,
+            sourceEntityId: -1,
+            maxDistanceOverride: FireworkMaxAudioDistance,
+            unitSizeOverride: FireworkUnitSize);
+    }
+
     public bool PlayOneShot3D(
         string clipKey,
         Vector3 worldPos,
@@ -1588,7 +1614,8 @@ public partial class ArenaAudioSystem : Node3D
         float pitchScale,
         bool isLocalSource,
         int sourceEntityId,
-        float maxDistanceOverride = -1f)
+        float maxDistanceOverride = -1f,
+        float unitSizeOverride = -1f)
     {
         EnsureInitialized();
         Total3DPlaysRequested++;
@@ -1663,6 +1690,7 @@ public partial class ArenaAudioSystem : Node3D
 
         slot.Player.Stream = stream;
         slot.Player.GlobalPosition = worldPos;
+        slot.Player.UnitSize = unitSizeOverride > 0f ? unitSizeOverride : DefaultOneShotUnitSize;
         slot.Player.MaxDistance = maxDist;
         slot.Player.VolumeDb = volumeDb;
         slot.Player.PitchScale = pitchScale * _pitchMultiplier;
