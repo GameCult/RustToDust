@@ -2356,9 +2356,98 @@ def build_terrain_surface_texture(
     return png_bytes, mask_png_bytes
 
 
+def load_ground_heightmap_05m(
+    out_dir: Path,
+    cache_dir: Path,
+    existing_meta: dict | None = None,
+    center_e: float = DEFAULT_CENTER_E,
+    center_n: float = DEFAULT_CENTER_N,
+) -> tuple[np.ndarray, Path]:
+    """
+    Load the 0.5m inner ground elevation grid without requiring retired `heightmap_05m.u16z`:
+      1. Prefer legacy `heightmap_05m.u16z` only if it explicitly exists on disk.
+      2. Next, use cached `swissalti3d_05m_hm.npy` (or stitch it once from cached
+         `swissalti3d_2024_*.tif` via `build_heightmap` so all 4,312 building IDs and
+         landmark `replaces_cga_bids` stay 100% deterministic with zero drift).
+      3. Fallback: `lidar.smooth` from `h_c2_05m_cache.npz` padded to 6145x6145.
+    Returns `(hm_float32, source_path)`.
+    """
+    hm_name = (existing_meta or {}).get("heightmapFile", "heightmap_05m.u16z")
+    hm_path = out_dir / hm_name
+    if hm_path.exists():
+        return load_heightmap_u16z(hm_path), hm_path
+
+    alti_npy = cache_dir / "swissalti3d_05m_hm.npy"
+    if alti_npy.exists():
+        arr = np.load(alti_npy)
+        if arr.shape == (GRID_RES, GRID_RES):
+            return arr.astype(np.float32, copy=False), alti_npy
+
+    tif_map: dict[tuple[int, int], Path] = {}
+    for tp in sorted(cache_dir.glob("swissalti3d_*_*-*_0.5_2056_5728.tif")):
+        m = re.match(r"swissalti3d_\d{4}_(\d{4})-(\d{4})_", tp.name)
+        if m:
+            tif_map[(int(m.group(1)), int(m.group(2)))] = tp
+    if len(tif_map) >= 16:
+        e0_k = int(math.floor((center_e - HALF_EXTENT_M) / 1000.0))
+        e1_k = int(math.floor((center_e + HALF_EXTENT_M) / 1000.0))
+        n0_k = int(math.floor((center_n - HALF_EXTENT_M) / 1000.0))
+        n1_k = int(math.floor((center_n + HALF_EXTENT_M) / 1000.0))
+        needed_tifs = {
+            (ek, nk): tif_map[(ek, nk)]
+            for ek in range(e0_k, e1_k + 1)
+            for nk in range(n0_k, n1_k + 1)
+            if (ek, nk) in tif_map
+        }
+        if len(needed_tifs) == (e1_k - e0_k + 1) * (n1_k - n0_k + 1):
+            print(f"[Sion CGA] Stitching cached swissALTI3D 0.5m DTM ({len(needed_tifs)} tiles) -> {alti_npy.name}...", flush=True)
+            wms_masks = None
+            try:
+                wms_masks = acquire_wms_masks(
+                    cache_dir,
+                    center_e - HALF_EXTENT_M, center_n - HALF_EXTENT_M,
+                    center_e + HALF_EXTENT_M, center_n + HALF_EXTENT_M,
+                    SURFACE_TEX_RES,
+                )
+            except Exception:
+                wms_masks = None
+            hm_rel, _, _, _, _ = build_heightmap(
+                needed_tifs, center_e, center_n, cache_dir=cache_dir, out_dir=out_dir, wms_masks=wms_masks
+            )
+            np.save(alti_npy, hm_rel.astype(np.float32, copy=False))
+            return hm_rel.astype(np.float32, copy=False), alti_npy
+
+    h_c2_cache = cache_dir / "swisssurface3d" / "h_c2_05m_cache.npz"
+    if not h_c2_cache.exists():
+        import bake_sion_streets_planar as bsp
+        indexed_dir = cache_dir / "swisssurface3d" / "indexed_pts_v1"
+        lidar = bsp.LidarGroundField.build_from_indexed(indexed_dir, fallback_hm=None, cache_path=h_c2_cache)
+        smooth = lidar.smooth.astype(np.float32, copy=False)
+    else:
+        with np.load(h_c2_cache) as npz:
+            smooth = npz["smooth"].astype(np.float32, copy=False)
+    if smooth.shape[0] == GRID_RES - 1 and smooth.shape[1] == GRID_RES - 1:
+        smooth = np.pad(smooth, ((0, 1), (0, 1)), mode="edge")
+    return smooth, h_c2_cache
+
+
+def _load_hm_any(path: Path) -> np.ndarray:
+    suf = path.suffix.lower()
+    if suf == ".npy":
+        return np.load(path, mmap_mode="r")
+    if suf == ".npz":
+        with np.load(path) as npz:
+            smooth = npz["smooth"].astype(np.float32, copy=False)
+        if smooth.shape[0] == GRID_RES - 1 and smooth.shape[1] == GRID_RES - 1:
+            smooth = np.pad(smooth, ((0, 1), (0, 1)), mode="edge")
+        return smooth
+    return load_heightmap_u16z(path)
+
+
 def sample_heightmap(hm: np.ndarray, x: np.ndarray | float, z: np.ndarray | float) -> np.ndarray | float:
-    fx = np.clip((np.asarray(x) + HALF_EXTENT_M) / CELL_SIZE_M, 0.0, GRID_RES - 1.00001)
-    fz = np.clip((np.asarray(z) + HALF_EXTENT_M) / CELL_SIZE_M, 0.0, GRID_RES - 1.00001)
+    res = hm.shape[0]
+    fx = np.clip((np.asarray(x) + HALF_EXTENT_M) / CELL_SIZE_M, 0.0, res - 1.00001)
+    fz = np.clip((np.asarray(z) + HALF_EXTENT_M) / CELL_SIZE_M, 0.0, res - 1.00001)
     ix = np.floor(fx).astype(np.int32)
     iz = np.floor(fz).astype(np.int32)
     tx = fx - ix
@@ -3461,25 +3550,42 @@ _RSTR_VERT_DTYPE = np.dtype({
 
 
 class RstrGroundSampler:
-    """Fast 4m spatial-grid sampler over non-skirt planar deck triangles of streets_sion.rstr."""
+    """Fast lazy 4m spatial-grid sampler over unified `ground_sion.rsgd` (RSGD v1) TIN (or legacy RSTR)."""
 
-    def __init__(self, rstr_path: Path, hm: np.ndarray) -> None:
+    def __init__(self, ground_path: Path, hm: np.ndarray) -> None:
         self.hm = hm
         self.bucket_m = 4.0
         self.bucket_res = max(1, int(round(TILE_SIZE_M / self.bucket_m)))
         self._tile_tris: dict[tuple[int, int], tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
         self._buckets: dict[tuple[int, int], dict[tuple[int, int], list[int]]] = {}
+        self._rsgd_raw: bytes | None = None
+        self._rsgd_dir: dict[tuple[int, int], tuple[int, int, int, int, int, int, int]] = {}
 
-        if not rstr_path.exists():
-            print(f"[Sion CGA] Warning: {rstr_path} missing; RstrGroundSampler using heightmap fallback only.")
+        if not ground_path.exists():
+            print(f"[Sion CGA] Warning: {ground_path} missing; ground sampler using heightmap fallback only.")
             return
 
-        raw = rstr_path.read_bytes()
+        raw = ground_path.read_bytes()
         if len(raw) < 40:
             return
+        magic = raw[:4]
+        if magic == b"RSGD":
+            _, ver, tgrid, _flags, _pop, _rv, _ri, _ct, _res = struct.unpack_from("<4sIIIIIII8s", raw, 0)
+            if ver != 1 or tgrid != TILE_GRID:
+                raise RuntimeError(f"Unsupported RSGD header in {ground_path}")
+            self._rsgd_raw = raw
+            dir_off = 40
+            for tz in range(TILE_GRID):
+                for tx in range(TILE_GRID):
+                    entry = struct.unpack_from("<7I", raw, dir_off)
+                    dir_off += 28
+                    if entry[1] > 0 and entry[6] >= 3:
+                        self._rsgd_dir[(tx, tz)] = entry
+            return
+
         magic, ver, tgrid, _pop = struct.unpack_from("<4sIII", raw, 0)
         if magic != b"RSTR" or ver != 1 or tgrid != TILE_GRID:
-            raise RuntimeError(f"Unsupported RSTR header in {rstr_path}")
+            raise RuntimeError(f"Unsupported ground header ({magic!r}) in {ground_path}")
 
         t0 = time.perf_counter()
         tri_total = 0
@@ -3514,30 +3620,8 @@ class RstrGroundSampler:
                 keep = (~is_skirt) & (~is_curb) & (nl > 1e-5) & (np.abs(cr[:, 1]) / np.maximum(1e-5, nl) >= 0.35)
                 if not np.any(keep):
                     continue
-
-                v0 = v0[keep]
-                v1 = v1[keep]
-                v2 = v2[keep]
-                self._tile_tris[(tx, tz)] = (v0, v1, v2)
-                tri_total += len(v0)
-
-                x_base = -HALF_EXTENT_M + tx * TILE_SIZE_M
-                z_base = -HALF_EXTENT_M + tz * TILE_SIZE_M
-                minx = np.minimum(np.minimum(v0[:, 0], v1[:, 0]), v2[:, 0])
-                maxx = np.maximum(np.maximum(v0[:, 0], v1[:, 0]), v2[:, 0])
-                minz = np.minimum(np.minimum(v0[:, 2], v1[:, 2]), v2[:, 2])
-                maxz = np.maximum(np.maximum(v0[:, 2], v1[:, 2]), v2[:, 2])
-                bx0 = np.clip(np.floor((minx - x_base) / self.bucket_m).astype(np.int32), 0, self.bucket_res - 1)
-                bx1 = np.clip(np.floor((maxx - x_base) / self.bucket_m).astype(np.int32), 0, self.bucket_res - 1)
-                bz0 = np.clip(np.floor((minz - z_base) / self.bucket_m).astype(np.int32), 0, self.bucket_res - 1)
-                bz1 = np.clip(np.floor((maxz - z_base) / self.bucket_m).astype(np.int32), 0, self.bucket_res - 1)
-
-                grid: dict[tuple[int, int], list[int]] = {}
-                for ti in range(len(v0)):
-                    for bz in range(int(bz0[ti]), int(bz1[ti]) + 1):
-                        for bx in range(int(bx0[ti]), int(bx1[ti]) + 1):
-                            grid.setdefault((bx, bz), []).append(ti)
-                self._buckets[(tx, tz)] = grid
+                self._index_tile_tris(tx, tz, v0[keep], v1[keep], v2[keep])
+                tri_total += int(np.count_nonzero(keep))
 
         print(
             f"[Sion CGA] Indexed {tri_total:,} non-skirt RSTR deck tris across "
@@ -3545,9 +3629,63 @@ class RstrGroundSampler:
             flush=True,
         )
 
+    def _index_tile_tris(self, tx: int, tz: int, v0: np.ndarray, v1: np.ndarray, v2: np.ndarray) -> None:
+        self._tile_tris[(tx, tz)] = (v0, v1, v2)
+        x_base = -HALF_EXTENT_M + tx * TILE_SIZE_M
+        z_base = -HALF_EXTENT_M + tz * TILE_SIZE_M
+        minx = np.minimum(np.minimum(v0[:, 0], v1[:, 0]), v2[:, 0])
+        maxx = np.maximum(np.maximum(v0[:, 0], v1[:, 0]), v2[:, 0])
+        minz = np.minimum(np.minimum(v0[:, 2], v1[:, 2]), v2[:, 2])
+        maxz = np.maximum(np.maximum(v0[:, 2], v1[:, 2]), v2[:, 2])
+        bx0 = np.clip(np.floor((minx - x_base) / self.bucket_m).astype(np.int32), 0, self.bucket_res - 1)
+        bx1 = np.clip(np.floor((maxx - x_base) / self.bucket_m).astype(np.int32), 0, self.bucket_res - 1)
+        bz0 = np.clip(np.floor((minz - z_base) / self.bucket_m).astype(np.int32), 0, self.bucket_res - 1)
+        bz1 = np.clip(np.floor((maxz - z_base) / self.bucket_m).astype(np.int32), 0, self.bucket_res - 1)
+
+        grid: dict[tuple[int, int], list[int]] = {}
+        for ti in range(len(v0)):
+            for bz in range(int(bz0[ti]), int(bz1[ti]) + 1):
+                for bx in range(int(bx0[ti]), int(bx1[ti]) + 1):
+                    grid.setdefault((bx, bz), []).append(ti)
+        self._buckets[(tx, tz)] = grid
+
+    def _ensure_rsgd_tile(self, tx: int, tz: int) -> None:
+        key = (tx, tz)
+        if key in self._buckets or self._rsgd_raw is None:
+            return
+        entry = self._rsgd_dir.get(key)
+        if entry is None:
+            self._buckets[key] = {}
+            return
+        po, cl, ul, rv, ri, cv, ci = entry
+        pay = zlib.decompress(self._rsgd_raw[po : po + cl])
+        if len(pay) != ul:
+            raise RuntimeError(f"RSGD tile ({tx},{tz}) len mismatch")
+        ox = -HALF_EXTENT_M + tx * TILE_SIZE_M
+        oz = -HALF_EXTENT_M + tz * TILE_SIZE_M
+        coff = rv * 26 + ri * 4
+        cloc = np.frombuffer(pay, dtype="<f4", count=cv * 3, offset=coff).reshape(cv, 3)
+        cidx = np.frombuffer(pay, dtype="<u4", count=ci, offset=coff + cv * 12).reshape(-1, 3)
+        pos = np.empty((cv, 3), dtype=np.float64)
+        pos[:, 0] = cloc[:, 0].astype(np.float64) + ox
+        pos[:, 1] = cloc[:, 1].astype(np.float64)
+        pos[:, 2] = cloc[:, 2].astype(np.float64) + oz
+        v0 = pos[cidx[:, 0]]
+        v1 = pos[cidx[:, 1]]
+        v2 = pos[cidx[:, 2]]
+        cr = np.cross(v1 - v0, v2 - v0)
+        nl = np.linalg.norm(cr, axis=1)
+        keep = (nl > 1e-5) & (cr[:, 1] / np.maximum(1e-5, nl) >= 0.35)
+        if not np.any(keep):
+            self._buckets[key] = {}
+            return
+        self._index_tile_tris(tx, tz, v0[keep], v1[keep], v2[keep])
+
     def sample_point(self, x: float, z: float) -> float | None:
         tx = int(math.floor((x + HALF_EXTENT_M) / TILE_SIZE_M))
         tz = int(math.floor((z + HALF_EXTENT_M) / TILE_SIZE_M))
+        if self._rsgd_raw is not None:
+            self._ensure_rsgd_tile(tx, tz)
         grid = self._buckets.get((tx, tz))
         if grid is None:
             return None
@@ -3575,6 +3713,16 @@ class RstrGroundSampler:
                 if best_y is None or y > best_y:
                     best_y = float(y)
         return best_y
+
+    def sample_min_y(self, xs: np.ndarray, zs: np.ndarray) -> float | None:
+        if self._rsgd_raw is None or len(xs) == 0:
+            return None
+        best_min: float | None = None
+        for x, z in zip(np.asarray(xs, dtype=np.float64).ravel().tolist(), np.asarray(zs, dtype=np.float64).ravel().tolist()):
+            y = self.sample_point(x, z)
+            if y is not None and (best_min is None or y < best_min):
+                best_min = y
+        return best_min
 
     def sample_edge_outward(
         self,
@@ -3862,12 +4010,15 @@ def sync_replaced_landmark_bids(
 _CGA_WORKER_STATE: dict = {}
 
 
-def _cga_worker_init(hm_path_str: str, rstr_path_str: str, lidar_constraints: dict, cE: float, cN: float, base_elev: float) -> None:
-    hm = load_heightmap_u16z(Path(hm_path_str))
-    rstr_sampler = RstrGroundSampler(Path(rstr_path_str), hm)
+def _cga_worker_init(hm_path_str: str, ground_path_str: str, lidar_constraints: dict, cE: float, cN: float, base_elev: float) -> None:
+    hm = _load_hm_any(Path(hm_path_str))
+    ground_sampler = RstrGroundSampler(Path(ground_path_str), hm)
     _CGA_WORKER_STATE["hm"] = hm
-    _CGA_WORKER_STATE["sample_fn"] = lambda xs, zs: sample_heightmap(hm, xs, zs)
-    _CGA_WORKER_STATE["edge_fn"] = rstr_sampler.sample_edge_outward
+    def _sample_grounded(xs, zs):
+        return sample_heightmap(hm, xs, zs)
+    _sample_grounded.sample_rsgd_min = ground_sampler.sample_min_y
+    _CGA_WORKER_STATE["sample_fn"] = _sample_grounded
+    _CGA_WORKER_STATE["edge_fn"] = ground_sampler.sample_edge_outward
     _CGA_WORKER_STATE["lidar_constraints"] = lidar_constraints
     _CGA_WORKER_STATE["cE"] = cE
     _CGA_WORKER_STATE["cN"] = cN
@@ -3939,7 +4090,10 @@ def bake_cga_city(
     for stale in tiles_dir.glob("city_lod2_*.glb"):
         stale.unlink()
 
-    rstr_sampler = RstrGroundSampler(out_dir / "streets_sion.rstr", hm)
+    ground_path = out_dir / "ground_sion.rsgd"
+    if not ground_path.exists():
+        ground_path = out_dir / "streets_sion.rstr"
+    rstr_sampler = RstrGroundSampler(ground_path, hm)
     sample_fn = lambda xs, zs: sample_heightmap(hm, xs, zs)
     repo_root = out_dir.parent.parent.parent
     building_overrides = sion_overrides.load_building_overrides(repo_root)
@@ -4086,11 +4240,15 @@ def bake_cga_city(
     t_build_loop = time.perf_counter()
     n_workers = max(1, min(6, (os.cpu_count() or 4) - 1))
     hm_path = out_dir / "heightmap_05m.u16z"
-    rstr_path = out_dir / "streets_sion.rstr"
+    if not hm_path.exists():
+        hm_path = cache_dir / "swissalti3d_05m_hm.npy"
+    if not hm_path.exists():
+        hm_path = cache_dir / "swisssurface3d" / "h_c2_05m_cache.npz"
+    rstr_path = ground_path
     tasks = [(bldg_id, rec, b_pts) for bldg_id, (rec, b_pts) in enumerate(surviving_records)]
 
     if n_workers > 1 and hm_path.exists():
-        print(f"[Sion CGA] Dispatching {len(tasks)} buildings across {n_workers} worker processes...", flush=True)
+        print(f"[Sion CGA] Dispatching {len(tasks)} buildings across {n_workers} worker processes (hm={hm_path.name}, ground={rstr_path.name})...", flush=True)
         with concurrent.futures.ProcessPoolExecutor(
             max_workers=n_workers,
             initializer=_cga_worker_init,
@@ -4156,13 +4314,17 @@ def bake_cga_city(
     print(f"  [Sion CGA] Main loop finished: {len(surviving_records)} buildings in {time.perf_counter() - t_build_loop:.1f}s", flush=True)
 
     # Synthesize Cut 13e-1 TLM procedural landmarks, bridge, stadium extras & Clavau dry-stone walls
+    def sample_fn_grounded(xs, zs):
+        return sample_heightmap(hm, xs, zs)
+    sample_fn_grounded.sample_rsgd_min = rstr_sampler.sample_min_y
+
     tlm_data = _load_tlm_cut13e1_features(cache_dir, cE, cN, base_elev, e0, n0, e1, n1)
     existing_fps = [
         box(float(b.bounds_min[0]), float(b.bounds_min[2]), float(b.bounds_max[0]), float(b.bounds_max[2]))
         for b in all_cga_buildings
     ]
     for item in cga_builder.build_pont_de_chandoline(
-        tlm_data["chandoline_lanes"], sample_fn, len(all_cga_buildings), tile_slot_counter
+        tlm_data["chandoline_lanes"], sample_fn_grounded, len(all_cga_buildings), tile_slot_counter
     ):
         item.building_id = len(all_cga_buildings)
         all_cga_buildings.append(item)
@@ -4170,7 +4332,7 @@ def bake_cga_city(
         micro_counts[item.micro_zone] += 1
 
     for item in cga_builder.build_stade_extras(
-        tlm_data["stade_pitch"], sample_fn, len(all_cga_buildings), tile_slot_counter
+        tlm_data["stade_pitch"], sample_fn_grounded, len(all_cga_buildings), tile_slot_counter
     ):
         item.building_id = len(all_cga_buildings)
         all_cga_buildings.append(item)
@@ -4178,7 +4340,7 @@ def bake_cga_city(
         micro_counts[item.micro_zone] += 1
 
     for item in cga_builder.build_gare_perrons_and_catenary(
-        tlm_data["perrons"], tlm_data["rails"], sample_fn, len(all_cga_buildings), tile_slot_counter
+        tlm_data["perrons"], tlm_data["rails"], sample_fn_grounded, len(all_cga_buildings), tile_slot_counter
     ):
         item.building_id = len(all_cga_buildings)
         all_cga_buildings.append(item)
@@ -4186,7 +4348,7 @@ def bake_cga_city(
         micro_counts[item.micro_zone] += 1
 
     for item in cga_builder.build_clavau_drystone_walls(
-        tlm_data["reben"], hm, existing_fps, sample_fn, len(all_cga_buildings), tile_slot_counter
+        tlm_data["reben"], hm, existing_fps, sample_fn_grounded, len(all_cga_buildings), tile_slot_counter
     ):
         item.building_id = len(all_cga_buildings)
         all_cga_buildings.append(item)
@@ -4451,7 +4613,8 @@ def main() -> None:
         meta_path = out_dir / "metadata.json"
         existing_meta = json.loads(meta_path.read_text(encoding="utf-8"))
         base_elev = float(existing_meta["baseElevationM"])
-        hm = load_heightmap_u16z(out_dir / existing_meta.get("heightmapFile", "heightmap_05m.u16z"))
+        hm, hm_src = load_ground_heightmap_05m(out_dir, cache_dir, existing_meta, center_e=cE, center_n=cN)
+        print(f"[Sion CGA] Ground elevation grid loaded from {hm_src.name} ({hm.shape})", flush=True)
         fingerprint, cga_tiles, raw_roof_b64 = bake_cga_city(hm, out_dir, tiles_dir, cE, cN, base_elev, e0, n0, e1, n1, cache_dir=cache_dir)
         existing_meta["sources"] = [
             "ch.swisstopo.swissalti3d (0.5m DTM, Open Government Data)",
