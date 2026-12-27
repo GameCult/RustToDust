@@ -165,6 +165,7 @@ public partial class FireworksShowRenderer : Node3D, IFireworksConsoleBridge
     public bool IsActive => _phase != ShowPhase.Idle;
     public bool IsPlaying => _phase == ShowPhase.Playing;
     public bool IsAnalyzing => _phase == ShowPhase.Analyzing;
+    public bool IsNyeAutoShow { get; private set; }
     public float CurrentShowTimeSec => _showTimeSec;
     public float CurrentDurationSec => _activePlan?.DurationSec ?? 0f;
     public int ActiveLaserCount { get; private set; }
@@ -347,7 +348,7 @@ public partial class FireworksShowRenderer : Node3D, IFireworksConsoleBridge
 
     public string StartDemo()
     {
-        return StartDemoInternal(loopOnComplete: false, label: "Sion NYE Demo (120 BPM)");
+        return StartDemoInternal(loopOnComplete: false, label: "Sion NYE Demo (120 BPM)", isNyeAutoShow: false);
     }
 
     public string Stop()
@@ -356,6 +357,16 @@ public partial class FireworksShowRenderer : Node3D, IFireworksConsoleBridge
         bool wasActive = _phase != ShowPhase.Idle;
         StopInternal(notifyManualStop: true);
         return wasActive ? "Fireworks show stopped." : "Fireworks show is already idle.";
+    }
+
+    /// <summary>
+    /// Stops playback, particles, castle lasers, and flash lights for session/map/window lifecycle
+    /// transitions without invoking <c>_onManualStop</c> (so a lifecycle reset does not suppress
+    /// a future Live Sion NYE auto-start).
+    /// </summary>
+    public void StopForLifecycle()
+    {
+        StopInternal(notifyManualStop: false);
     }
 
     public string GetStatus()
@@ -388,7 +399,7 @@ public partial class FireworksShowRenderer : Node3D, IFireworksConsoleBridge
         {
             return;
         }
-        StartDemoInternal(loopOnComplete: true, label: "Live Sion NYE Auto-Show");
+        StartDemoInternal(loopOnComplete: true, label: "Live Sion NYE Auto-Show", isNyeAutoShow: true);
     }
 
     /// <summary>
@@ -421,6 +432,7 @@ public partial class FireworksShowRenderer : Node3D, IFireworksConsoleBridge
         _activePlan = null;
         _activeStream = null;
         _loopOnComplete = false;
+        IsNyeAutoShow = false;
         _showcaseDeterministicMode = false;
         _ascending.Clear();
         _starTrackers.Clear();
@@ -509,10 +521,11 @@ public partial class FireworksShowRenderer : Node3D, IFireworksConsoleBridge
 
     // ─── Background Analysis & Plan Start ───────────────────────────────────────
 
-    private string StartDemoInternal(bool loopOnComplete, string label)
+    private string StartDemoInternal(bool loopOnComplete, string label, bool isNyeAutoShow)
     {
         EnsureInitialized();
         StopInternal(notifyManualStop: false);
+        IsNyeAutoShow = isNyeAutoShow;
         _phase = ShowPhase.Analyzing;
         _trackLabel = label;
         _lastError = string.Empty;
@@ -712,6 +725,7 @@ public partial class FireworksShowRenderer : Node3D, IFireworksConsoleBridge
         _activePlan = null;
         _activeStream = null;
         _loopOnComplete = false;
+        IsNyeAutoShow = false;
         _showcaseDeterministicMode = false;
         _showTimeSec = 0f;
         _nextLaunchCursor = 0;

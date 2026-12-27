@@ -219,7 +219,7 @@ public static class GodotAudioPcmLoader
         int hardMaxFrames = (int)(MaxDecodeDurationSec * sampleRate);
         double streamLengthSec = stream.GetLength();
         int expectedFrames = streamLengthSec > 0.01 && double.IsFinite(streamLengthSec)
-            ? Math.Min(hardMaxFrames, (int)Math.Ceiling(streamLengthSec * sampleRate))
+            ? (int)Math.Min((double)hardMaxFrames, Math.Ceiling(streamLengthSec * sampleRate))
             : hardMaxFrames;
         int frameCap = streamLengthSec > 0.01 && double.IsFinite(streamLengthSec)
             ? Math.Min(hardMaxFrames, expectedFrames + sampleRate / 2)

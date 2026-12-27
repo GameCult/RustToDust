@@ -2333,6 +2333,7 @@ public partial class Main : Node3D
 
     private void DisposeSessionAndDirectory()
     {
+        _fireworks?.StopForLifecycle();
         _killShotCam.Reset();
         Engine.TimeScale = 1.0;
         _audio?.SetTimeScale(1.0f);
@@ -3353,6 +3354,10 @@ public partial class Main : Node3D
         _seed = state.Seed;
         _wasNetConnected = _session.ConnectionStatus.Connected;
 
+        if (resetCamera || state.MapKind != ArenaMapKind.Sion)
+        {
+            _fireworks?.StopForLifecycle();
+        }
         if (resetCamera)
         {
             SyncLocalDropOrMatchResetTransition(_session.LocalContender, forceFullReset: true);
@@ -5433,6 +5438,11 @@ public partial class Main : Node3D
         Vector4 liveWind = _atmosphere.LiveWeatherWind;
         _fireworks.SetValleyWind(new Vector3(liveWind.X, 0f, liveWind.Z));
 
+        if (GetActiveMapKind() != ArenaMapKind.Sion && _fireworks.IsActive)
+        {
+            _fireworks.StopForLifecycle();
+        }
+
         float stepDt = _showcaseFireworksActive ? (1f / 60f) : realDt;
         _fireworks.Update(stepDt, listenerPos);
 
@@ -5444,6 +5454,10 @@ public partial class Main : Node3D
             if (!inNyeWindow)
             {
                 _userStoppedNyeShow = false;
+                if (_fireworks.IsNyeAutoShow)
+                {
+                    _fireworks.StopForLifecycle();
+                }
             }
             else if (!_userStoppedNyeShow &&
                      GetActiveMapKind() == ArenaMapKind.Sion &&
