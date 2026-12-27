@@ -1867,9 +1867,10 @@ namespace RustToDust.Tests
                     byte surf = (byte)MathF.Round(tile.ColorsRgba[i0].X * 255f);
                     byte feat = (byte)MathF.Round(tile.ColorsRgba[i0].Y * 255f);
 
+                    const byte outerSkirtBit = 1 << 6;
                     // Record any wall/skirt triangle's edges as potential step bridges
                     bool isSkirtOrWall =
-                        (feat & (byte)SionStreetFeatureMask.OuterSkirt) != 0 ||
+                        (feat & outerSkirtBit) != 0 ||
                         surf == (byte)SionGroundSurfaceClass.CanalWall ||
                         surf == (byte)SionGroundSurfaceClass.GraniteCurb ||
                         ny <= 0.35f;
@@ -1908,7 +1909,7 @@ namespace RustToDust.Tests
                         }
                     }
 
-                    if ((feat & (byte)SionStreetFeatureMask.OuterSkirt) != 0 ||
+                    if ((feat & outerSkirtBit) != 0 ||
                         surf == (byte)SionGroundSurfaceClass.CanalWall ||
                         surf == (byte)SionGroundSurfaceClass.GraniteCurb ||
                         ny <= 0.20f)

@@ -1711,7 +1711,7 @@ def _subdivide_tris_in_cliff_mask(
 def _stitch_interior_vertical_steps(
     tiles: dict[tuple[int, int], TileGroundCollector],
     bridge_u,
-    dy_thresh: float = 0.05,
+    dy_thresh: float = 0.08,
 ) -> tuple[int, int]:
     """
     Post-triangulation watertight 3D step stitcher across all 256 tiles.
@@ -1856,8 +1856,10 @@ def _stitch_interior_vertical_steps(
         tz1 = tz0 + TILE_SIZE_M
 
         edges: dict[tuple[tuple[int, int], tuple[int, int]], list[tuple[float, float, int, float, float]]] = defaultdict(list)
-        # Spatial hash grid of non-wall triangles for fast T-junction probing
+        # Spatial hash grid of non-wall triangles & unique lowest-Y vertices for fast T-junction probing
         cells: list[list[int]] = [[] for _ in range(grid_n * grid_n)]
+        v_cells: list[list[tuple[float, float, float, int]]] = [[] for _ in range(grid_n * grid_n)]
+        v_min_y: dict[tuple[int, int], tuple[float, float, float, int]] = {}
         nw_tris: list[np.ndarray] = []
         nw_surfs: list[int] = []
 
@@ -1879,6 +1881,12 @@ def _stitch_interior_vertical_steps(
             nwi = len(nw_tris)
             nw_tris.append(tri)
             nw_surfs.append(surf)
+            for vi in range(3):
+                vx, vy, vz = float(tri[vi, 0]), float(tri[vi, 1]), float(tri[vi, 2])
+                vk = (int(round(vx * 1000.0)), int(round(vz * 1000.0)))
+                prev = v_min_y.get(vk)
+                if prev is None or vy < prev[1]:
+                    v_min_y[vk] = (vx, vy, vz, surf)
             ix0 = max(0, min(grid_n - 1, int(math.floor((float(tri[:, 0].min()) - tx0) / grid_cell))))
             ix1 = max(0, min(grid_n - 1, int(math.floor((float(tri[:, 0].max()) - tx0) / grid_cell))))
             iz0 = max(0, min(grid_n - 1, int(math.floor((float(tri[:, 2].min()) - tz0) / grid_cell))))
@@ -1898,6 +1906,11 @@ def _stitch_interior_vertical_steps(
                     edges[(ka, kb)].append((float(pa[1]), float(pb[1]), surf, float(pc[0]), float(pc[2])))
                 else:
                     edges[(kb, ka)].append((float(pb[1]), float(pa[1]), surf, float(pc[0]), float(pc[2])))
+
+        for v_rec in v_min_y.values():
+            vcx = max(0, min(grid_n - 1, int(math.floor((v_rec[0] - tx0) / grid_cell))))
+            vcz = max(0, min(grid_n - 1, int(math.floor((v_rec[2] - tz0) / grid_cell))))
+            v_cells[vcz * grid_n + vcx].append(v_rec)
 
         def _probe_lowest_tri_y(px: float, pz: float, max_y_cap: float) -> tuple[float | None, int]:
             if not (tx0 <= px <= tx1 and tz0 <= pz <= tz1):
@@ -1944,8 +1957,10 @@ def _stitch_interior_vertical_steps(
             mx, mz = 0.5 * (ax + bx), 0.5 * (az + bz)
 
             if len(lst) == 1:
-                # Pass B: Unmatched interior T-junction edge — probe 3cm across n_out for genuine >0.15m steps
-                # (3cm probe prevents false-positive skirts on smooth 45-deg hillside slopes)
+                # Pass B: Unmatched interior T-junction edge —
+                #   (1) Find exact interior T-junction vertices lying within 3cm of segment A-B (0.001 < t < 0.999)
+                #       to seal long-edge diamond/wedge holes whose endpoints match in height.
+                #   (2) Also probe 3cm across n_out at endpoints for genuine >0.15m steps.
                 e_hi = lst[0]
                 nx, nz = -ez / L, ex / L
                 if nx * (e_hi[3] - mx) + nz * (e_hi[4] - mz) > 0.0:
@@ -1956,8 +1971,77 @@ def _stitch_interior_vertical_steps(
                     and bridge_prep.contains(Point(mx, mz))
                 ):
                     continue
+
+                L2 = L * L
+                vix0 = max(0, min(grid_n - 1, int(math.floor((min(ax, bx) - 0.04 - tx0) / grid_cell))))
+                vix1 = max(0, min(grid_n - 1, int(math.floor((max(ax, bx) + 0.04 - tx0) / grid_cell))))
+                viz0 = max(0, min(grid_n - 1, int(math.floor((min(az, bz) - 0.04 - tz0) / grid_cell))))
+                viz1 = max(0, min(grid_n - 1, int(math.floor((max(az, bz) + 0.04 - tz0) / grid_cell))))
+                tj_raw: list[tuple[float, float, int]] = []
+                for cz in range(viz0, viz1 + 1):
+                    row = cz * grid_n
+                    for cx in range(vix0, vix1 + 1):
+                        for vx, vy, vz, vs in v_cells[row + cx]:
+                            tp = ((vx - ax) * ex + (vz - az) * ez) / L2
+                            if tp <= 0.001 or tp >= 0.999:
+                                continue
+                            px = ax + tp * ex
+                            pz = az + tp * ez
+                            if (vx - px) * (vx - px) + (vz - pz) * (vz - pz) > 0.0009:
+                                continue
+                            tj_raw.append((tp, vy, vs))
+
+                if tj_raw:
+                    tj_raw.sort(key=lambda r: r[0])
+                    # Merge vertices within 0.002 along edge, keeping lowest Y
+                    tj_pts: list[tuple[float, float, int]] = []
+                    for tp, vy, vs in tj_raw:
+                        if tj_pts and abs(tp - tj_pts[-1][0]) < 0.002:
+                            if vy < tj_pts[-1][1]:
+                                tj_pts[-1] = (tp, vy, vs)
+                        else:
+                            tj_pts.append((tp, vy, vs))
+                    has_tj_gap = any((e_hi[0] + tp * (e_hi[1] - e_hi[0])) - vy > dy_thresh for tp, vy, _ in tj_pts)
+                else:
+                    tj_pts = []
+                    has_tj_gap = False
+
                 yl_a, sl_a = _probe_lowest_tri_y(ax + nx * 0.03, az + nz * 0.03, e_hi[0])
                 yl_b, sl_b = _probe_lowest_tri_y(bx + nx * 0.03, bz + nz * 0.03, e_hi[1])
+
+                if has_tj_gap:
+                    # Endpoint fallback to exact edge height when no drop exists at endpoint
+                    ea_lo = min(e_hi[0], yl_a) if (yl_a is not None and (e_hi[0] - yl_a) > 0.02) else e_hi[0]
+                    eb_lo = min(e_hi[1], yl_b) if (yl_b is not None and (e_hi[1] - yl_b) > 0.02) else e_hi[1]
+                    stations: list[tuple[float, float, int]] = [(0.0, ea_lo, sl_a)]
+                    for tp, vy, vs in tj_pts:
+                        yh_t = e_hi[0] + tp * (e_hi[1] - e_hi[0])
+                        stations.append((tp, min(yh_t, vy), vs))
+                    stations.append((1.0, eb_lo, sl_b))
+
+                    emitted_tj = False
+                    for si in range(len(stations) - 1):
+                        t0, lo0, s0 = stations[si]
+                        t1, lo1, s1 = stations[si + 1]
+                        hi0 = e_hi[0] + t0 * (e_hi[1] - e_hi[0])
+                        hi1 = e_hi[0] + t1 * (e_hi[1] - e_hi[0])
+                        if max(hi0 - lo0, hi1 - lo1) <= dy_thresh:
+                            continue
+                        lo_surf = SURF_RIVER_SHINGLE if (s0 == SURF_RIVER_SHINGLE or s1 == SURF_RIVER_SHINGLE) else s0
+                        em = _emit_skirt_segment(
+                            tb, tx0, tx1, tz0, tz1,
+                            ax + t0 * ex, az + t0 * ez,
+                            ax + t1 * ex, az + t1 * ez,
+                            hi0, hi1, lo0, lo1,
+                            nx, nz, e_hi[2], lo_surf,
+                        )
+                        if em > 0:
+                            n_tris += em
+                            emitted_tj = True
+                    if emitted_tj:
+                        n_edges += 1
+                    continue
+
                 if yl_a is None or yl_b is None:
                     yl_m, sl_m = _probe_lowest_tri_y(mx + nx * 0.03, mz + nz * 0.03, max(e_hi[0], e_hi[1]))
                     if yl_m is None:
@@ -2238,7 +2322,7 @@ def write_rsgd_v1(
                 dir_entries.append((0, 0, 0, 0, 0, 0, 0))
                 continue
             max_rv = max(max_rv, rv)
-            comp = zlib.compress(uncomp, level=6)
+            comp = zlib.compress(uncomp, level=9)
             offset = base_offset + len(payload_blobs)
             payload_blobs.extend(comp)
             dir_entries.append((offset, len(comp), len(uncomp), rv, ri, cv, ci))
@@ -2641,7 +2725,7 @@ def main() -> None:
     print(f"[TIN] Seam conformity edge splits across 30 interior seams: {n_splits:,}", flush=True)
 
     # Watertight post-triangulation interior vertical-step stitcher (dy > 0.05m, non-bridge)
-    n_step_edges, n_step_tris = _stitch_interior_vertical_steps(tiles, bridge_u, dy_thresh=0.05)
+    n_step_edges, n_step_tris = _stitch_interior_vertical_steps(tiles, bridge_u, dy_thresh=0.08)
     print(f"[TIN] Watertight vertical-step skirts: edges={n_step_edges:,}, tris={n_step_tris:,}", flush=True)
 
     stats = write_rsgd_v1(rsgd_path, tiles, outer_oracle, cliff_tuck)
