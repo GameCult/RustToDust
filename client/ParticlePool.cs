@@ -36,8 +36,11 @@ public partial class ParticlePool : Node3D
     private readonly long[] _recentHitIds = new long[64];
     private int _recentHitCursor;
 
+    public delegate int SupplementaryFlashLightProvider(Span<VolumetricEmitterPool.GpuFlashLight> dst);
+
     private VolumetricEmitterPool? _volumetrics;
     private GpuSparksSystem? _gpuSparks;
+    private SupplementaryFlashLightProvider? _supplementaryFlashProvider;
     private readonly List<VolumetricEmitterPool.CookOffEvent> _cookOffBuffer = new(4);
     private int _warmupFramesRemaining;
     private bool _initialized;
@@ -63,6 +66,11 @@ public partial class ParticlePool : Node3D
     {
         _volumetrics = volumetrics;
         _gpuSparks = gpuSparks;
+    }
+
+    public void BindSupplementaryFlashLightProvider(SupplementaryFlashLightProvider? provider)
+    {
+        _supplementaryFlashProvider = provider;
     }
 
     public override void _Ready()
@@ -751,6 +759,14 @@ public partial class ParticlePool : Node3D
                         Energy = energy
                     };
                 }
+            }
+        }
+        if (gpuLightCount < MaxFlashLights && _supplementaryFlashProvider is not null)
+        {
+            int added = _supplementaryFlashProvider(gpuLights.Slice(gpuLightCount, MaxFlashLights - gpuLightCount));
+            if (added > 0)
+            {
+                gpuLightCount = Math.Min(MaxFlashLights, gpuLightCount + added);
             }
         }
         _volumetrics?.SetFlashLights(gpuLights.Slice(0, gpuLightCount));
