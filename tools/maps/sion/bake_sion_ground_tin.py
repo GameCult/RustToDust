@@ -1711,7 +1711,8 @@ def _subdivide_tris_in_cliff_mask(
 def _stitch_interior_vertical_steps(
     tiles: dict[tuple[int, int], TileGroundCollector],
     bridge_u,
-    dy_thresh: float = 0.08,
+    dy_thresh_a: float = 0.10,
+    dy_thresh_b: float = 0.15,
 ) -> tuple[int, int]:
     """
     Post-triangulation watertight 3D step stitcher across all 256 tiles.
@@ -1766,6 +1767,7 @@ def _stitch_interior_vertical_steps(
         nz: float,
         s_hi_surf: int,
         s_lo_surf: int,
+        dy_thresh: float,
     ) -> int:
         dy0 = yh0 - yl0
         dy1 = yh1 - yl1
@@ -1803,24 +1805,28 @@ def _stitch_interior_vertical_steps(
         ], dtype=np.float64)
 
         want = np.array([nx, 0.08, nz], dtype=np.float64)
-        u0 = 0.0
-        u1 = seg_l % 300.0
-        v_hi = 0.5 * (dy0 + dy1)
+        # Tile-local world-aligned UV & height-based V so adjacent skirt quads share identical vertices
+        u0 = round((x0 - tx0) + (z0 - tz0), 3) % 300.0
+        u1 = round((x1 - tx0) + (z1 - tz0), 3) % 300.0
+        vt0 = round(max(0.0, dy0), 3)
+        vt1 = round(max(0.0, dy1), 3)
 
         if dy0 <= 1e-3:
             cand_tris = [
-                (top0, bot1, top1, (u0, v_hi), (u1, 0.0), (u1, v_hi), (225, 175, 225)),
+                (top0, bot1, top1, (u0, vt0), (u1, 0.0), (u1, vt1), (225, 175, 225)),
             ]
         elif dy1 <= 1e-3:
             cand_tris = [
-                (bot0, top1, top0, (u0, 0.0), (u1, v_hi), (u0, v_hi), (175, 225, 225)),
+                (bot0, top1, top0, (u0, 0.0), (u1, vt1), (u0, vt0), (175, 225, 225)),
             ]
         else:
             cand_tris = [
-                (bot0, bot1, top1, (u0, 0.0), (u1, 0.0), (u1, v_hi), (175, 175, 225)),
-                (bot0, top1, top0, (u0, 0.0), (u1, v_hi), (u0, v_hi), (175, 225, 225)),
+                (bot0, bot1, top1, (u0, 0.0), (u1, 0.0), (u1, vt1), (175, 175, 225)),
+                (bot0, top1, top0, (u0, 0.0), (u1, vt1), (u0, vt0), (175, 225, 225)),
             ]
 
+        ox32 = np.float32(tx0)
+        oz32 = np.float32(tz0)
         emitted = 0
         for pa_t, pb_t, pc_t, uva, uvb, uvc, tao in cand_tris:
             cr_t = np.cross(pb_t - pa_t, pc_t - pa_t)
@@ -1842,6 +1848,14 @@ def _stitch_interior_vertical_steps(
                     ny_t = float(cr_t[1] / ln_t)
                 if ny_t < 0.01:
                     continue
+            # Post-float32 guard matching SionGroundCatalog.DecodeTile & verify_rsgd_python
+            fp0 = np.array([ox32 + np.float32(pa_t[0] - tx0), np.float32(pa_t[1]), oz32 + np.float32(pa_t[2] - tz0)], dtype=np.float64)
+            fp1 = np.array([ox32 + np.float32(pb_t[0] - tx0), np.float32(pb_t[1]), oz32 + np.float32(pb_t[2] - tz0)], dtype=np.float64)
+            fp2 = np.array([ox32 + np.float32(pc_t[0] - tx0), np.float32(pc_t[1]), oz32 + np.float32(pc_t[2] - tz0)], dtype=np.float64)
+            fcr = np.cross(fp1 - fp0, fp2 - fp0)
+            fln = float(np.linalg.norm(fcr))
+            if fln <= 1e-6 or float(fcr[1] / fln) <= 1e-4:
+                continue
             tri_arr = np.stack([pa_t, pb_t, pc_t], axis=0)
             uv_arr = np.array([uva, uvb, uvc], dtype=np.float64)
             ao_arr = np.array(tao, dtype=np.uint8)
@@ -2001,7 +2015,7 @@ def _stitch_interior_vertical_steps(
                                 tj_pts[-1] = (tp, vy, vs)
                         else:
                             tj_pts.append((tp, vy, vs))
-                    has_tj_gap = any((e_hi[0] + tp * (e_hi[1] - e_hi[0])) - vy > dy_thresh for tp, vy, _ in tj_pts)
+                    has_tj_gap = any((e_hi[0] + tp * (e_hi[1] - e_hi[0])) - vy > dy_thresh_b for tp, vy, _ in tj_pts)
                 else:
                     tj_pts = []
                     has_tj_gap = False
@@ -2025,7 +2039,7 @@ def _stitch_interior_vertical_steps(
                         t1, lo1, s1 = stations[si + 1]
                         hi0 = e_hi[0] + t0 * (e_hi[1] - e_hi[0])
                         hi1 = e_hi[0] + t1 * (e_hi[1] - e_hi[0])
-                        if max(hi0 - lo0, hi1 - lo1) <= dy_thresh:
+                        if max(hi0 - lo0, hi1 - lo1) <= dy_thresh_b:
                             continue
                         lo_surf = SURF_RIVER_SHINGLE if (s0 == SURF_RIVER_SHINGLE or s1 == SURF_RIVER_SHINGLE) else s0
                         em = _emit_skirt_segment(
@@ -2034,6 +2048,7 @@ def _stitch_interior_vertical_steps(
                             ax + t1 * ex, az + t1 * ez,
                             hi0, hi1, lo0, lo1,
                             nx, nz, e_hi[2], lo_surf,
+                            dy_thresh_b,
                         )
                         if em > 0:
                             n_tris += em
@@ -2060,6 +2075,7 @@ def _stitch_interior_vertical_steps(
                     ax, az, bx, bz,
                     e_hi[0], e_hi[1], min(e_hi[0], yl_a), min(e_hi[1], yl_b),
                     nx, nz, e_hi[2], lo_surf,
+                    dy_thresh_b,
                 )
                 if em > 0:
                     n_tris += em
@@ -2070,7 +2086,7 @@ def _stitch_interior_vertical_steps(
             ys_a = [e[0] for e in lst]
             ys_b = [e[1] for e in lst]
             max_dy = max(max(ys_a) - min(ys_a), max(ys_b) - min(ys_b))
-            if max_dy <= dy_thresh:
+            if max_dy <= dy_thresh_a:
                 continue
 
             hi = max(lst, key=lambda e: 0.5 * (e[0] + e[1]))
@@ -2122,6 +2138,7 @@ def _stitch_interior_vertical_steps(
                     tb, tx0, tx1, tz0, tz1,
                     x0, z0, x1, z1, yh0, yh1, yl0, yl1,
                     nx, nz, e_hi[2], e_lo[2],
+                    dy_thresh_a,
                 )
                 if em > 0:
                     n_tris += em
@@ -2180,10 +2197,11 @@ def _pack_tile_rsgd_v1(
         cross = cross[keep]
         nlen = nlen[keep]
 
-    # Local float32 coordinates — filter in exact world-float32 (origin + local) matching SionGroundCatalog.DecodeTile
-    lx = (r_tris[:, :, 0] - tb.origin_x).astype(np.float32)
-    ly = r_tris[:, :, 1].astype(np.float32)
-    lz = (r_tris[:, :, 2] - tb.origin_z).astype(np.float32)
+    # Local float32 coordinates snapped to exact IEEE-754 power-of-2 grid (1/1024m = 0.98mm, max err 0.49mm)
+    # for better zlib deflate density while preserving seam conformity and <2mm rim tolerance.
+    lx = (np.round((r_tris[:, :, 0] - tb.origin_x) * 1024.0) / 1024.0).astype(np.float32)
+    ly = (np.round(r_tris[:, :, 1] * 1024.0) / 1024.0).astype(np.float32)
+    lz = (np.round((r_tris[:, :, 2] - tb.origin_z) * 1024.0) / 1024.0).astype(np.float32)
     ox32, oz32 = np.float32(tb.origin_x), np.float32(tb.origin_z)
     w_pts = np.stack([ox32 + lx, ly, oz32 + lz], axis=-1)
     f_cross = np.cross(w_pts[:, 1] - w_pts[:, 0], w_pts[:, 2] - w_pts[:, 0]).astype(np.float64)
@@ -2191,7 +2209,7 @@ def _pack_tile_rsgd_v1(
     f_ny = f_cross[:, 1] / np.maximum(1e-12, f_nlen)
     is_wall_or_skirt = ((r_feat & bsp.FEAT_OUTER_SKIRT) != 0) | np.isin(r_surf, [SURF_GRANITE_CURB, SURF_CANAL_WALL])
     is_horiz_deck = np.isin(r_surf, list(HORIZ_DECK_SURFS))
-    f_keep = (f_nlen > 1e-6) & (is_wall_or_skirt | np.where(is_horiz_deck, f_ny > 0.015, f_ny > 0.0))
+    f_keep = (f_nlen > 1e-6) & np.where(r_surf == SURF_CANAL_WALL, f_ny > 0.0, is_wall_or_skirt | np.where(is_horiz_deck, f_ny > 0.015, f_ny > 0.0))
     if not np.all(f_keep):
         r_tris = r_tris[f_keep]
         r_uv = r_uv[f_keep]
@@ -2241,8 +2259,8 @@ def _pack_tile_rsgd_v1(
     recs["lz"] = lz.reshape(-1)
     recs["nx"] = qnorm[:, 0]
     recs["ny"] = qnorm[:, 1]
-    recs["u"] = r_uv[:, :, 0].reshape(-1).astype(np.float32)
-    recs["v"] = r_uv[:, :, 1].reshape(-1).astype(np.float32)
+    recs["u"] = (np.round(r_uv[:, :, 0].reshape(-1) * 64.0) / 64.0).astype(np.float32)
+    recs["v"] = (np.round(r_uv[:, :, 1].reshape(-1) * 64.0) / 64.0).astype(np.float32)
     recs["c0"] = np.repeat(r_surf, 3)
     recs["c1"] = np.repeat(r_feat, 3)
     recs["c2"] = r_ao.reshape(-1)
@@ -2254,6 +2272,34 @@ def _pack_tile_rsgd_v1(
     remap = np.empty_like(order)
     remap[order] = np.arange(len(order))
     unique_recs = recs[first_idx[order]]
+    # Snap any CanalWall/GraniteCurb vertex that landed 1 quantization tick (1/1024m) off a matching
+    # non-wall vertex at the same quantized Y back onto the exact non-wall XZ tick.
+    is_wall_u = (unique_recs["c0"] == SURF_CANAL_WALL) | (unique_recs["c0"] == SURF_GRANITE_CURB)
+    if np.any(is_wall_u) and np.any(~is_wall_u):
+        nw_keys: dict[tuple[int, int, int], tuple[np.float32, np.float32]] = {}
+        for vi in np.where(~is_wall_u)[0]:
+            nw_keys[(
+                int(round(float(unique_recs["lx"][vi]) * 1024.0)),
+                int(round(float(unique_recs["ly"][vi]) * 1024.0)),
+                int(round(float(unique_recs["lz"][vi]) * 1024.0)),
+            )] = (unique_recs["lx"][vi], unique_recs["lz"][vi])
+        for vi in np.where(is_wall_u)[0]:
+            kx = int(round(float(unique_recs["lx"][vi]) * 1024.0))
+            ky = int(round(float(unique_recs["ly"][vi]) * 1024.0))
+            kz = int(round(float(unique_recs["lz"][vi]) * 1024.0))
+            if (kx, ky, kz) in nw_keys:
+                continue
+            for dx in (-1, 0, 1):
+                for dz in (-1, 0, 1):
+                    if dx == 0 and dz == 0:
+                        continue
+                    hit = nw_keys.get((kx + dx, ky, kz + dz))
+                    if hit is not None:
+                        unique_recs["lx"][vi], unique_recs["lz"][vi] = hit
+                        break
+                else:
+                    continue
+                break
     r_indices = remap[inv].astype("<u4")
     rv_cnt, ri_cnt = len(unique_recs), len(r_indices)
 
@@ -2269,9 +2315,9 @@ def _pack_tile_rsgd_v1(
             flat_c[:, 1] = cliff_tuck.clamp_positions_vec(flat_c, tuck_m=0.35)
         c_tris = flat_c.reshape(-1, 3, 3)
 
-        clx = (c_tris[:, :, 0] - tb.origin_x).astype(np.float32)
-        cly = c_tris[:, :, 1].astype(np.float32)
-        clz = (c_tris[:, :, 2] - tb.origin_z).astype(np.float32)
+        clx = (np.round((c_tris[:, :, 0] - tb.origin_x) * 1024.0) / 1024.0).astype(np.float32)
+        cly = (np.round(c_tris[:, :, 1] * 1024.0) / 1024.0).astype(np.float32)
+        clz = (np.round((c_tris[:, :, 2] - tb.origin_z) * 1024.0) / 1024.0).astype(np.float32)
         c_pos_f32 = np.stack([clx, cly, clz], axis=-1)
 
         cw_pts = np.stack([ox32 + clx, cly, oz32 + clz], axis=-1)
@@ -2724,8 +2770,8 @@ def main() -> None:
     n_splits = _enforce_interior_seam_conformity(tiles)
     print(f"[TIN] Seam conformity edge splits across 30 interior seams: {n_splits:,}", flush=True)
 
-    # Watertight post-triangulation interior vertical-step stitcher (dy > 0.05m, non-bridge)
-    n_step_edges, n_step_tris = _stitch_interior_vertical_steps(tiles, bridge_u, dy_thresh=0.08)
+    # Watertight post-triangulation interior vertical-step stitcher (non-bridge)
+    n_step_edges, n_step_tris = _stitch_interior_vertical_steps(tiles, bridge_u, dy_thresh_a=0.10, dy_thresh_b=0.15)
     print(f"[TIN] Watertight vertical-step skirts: edges={n_step_edges:,}, tris={n_step_tris:,}", flush=True)
 
     stats = write_rsgd_v1(rsgd_path, tiles, outer_oracle, cliff_tuck)
