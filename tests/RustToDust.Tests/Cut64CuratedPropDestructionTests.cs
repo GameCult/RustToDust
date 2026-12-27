@@ -32,7 +32,7 @@ namespace RustToDust.Tests
 
             var sionMap = SionMapLoader.Load();
             var catalog = SionCuratedPropCatalog.LoadFromDirectory(kitsDir!, sionMap);
-            Assert.Equal(2431, catalog.Count);
+            Assert.Equal(2407, catalog.Count);
 
             int landmarkCount = 0;
             int explosiveCount = 0;
@@ -192,7 +192,7 @@ namespace RustToDust.Tests
             using var session = new ArenaSession(seed: 1337, mapKind: ArenaMapKind.Sion, buildNavigation: false);
             var props = session.State.SionCuratedProps;
             Assert.NotNull(props);
-            Assert.Equal(2431, props!.Catalog.Count);
+            Assert.Equal(2407, props!.Catalog.Count);
 
             var sink = (IOrdnanceTargetSink)session;
 

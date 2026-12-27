@@ -1815,5 +1815,221 @@ namespace RustToDust.Tests
             Assert.True(medianErr <= 0.15f,
                 $"Expected median derived height error <= 0.15m, got {medianErr:F4}m (max={errs[^1]:F4}m)");
         }
+
+        [Fact]
+        public void GroundSionRsgd_ZeroUnbridgedInteriorVerticalSteps_OnAuditTiles()
+        {
+            var sion = SionMapLoader.Load();
+            string rsgdPath = Path.Combine(sion.DirectoryPath, "ground_sion.rsgd");
+            Assert.True(File.Exists(rsgdPath), $"Missing baked ground_sion.rsgd at '{rsgdPath}'");
+            var ground = SionGroundCatalog.LoadBinary(rsgdPath);
+
+            (int Tx, int Tz, string Label)[] auditTiles =
+            {
+                (8, 8, "La Sionne canal"),
+                (5, 7, "bid=1932"),
+                (6, 10, "modern_commercial_corner_se"),
+                (15, 0, "rim_ne"),
+            };
+
+            const float epsSeam = 1e-3f;
+            const float stepThreshold = 0.15f;
+
+            foreach (var (tx, tz, label) in auditTiles)
+            {
+                Assert.True(ground.TryGetTile(tx, tz, out var tile) && tile is not null, $"Tile ({tx},{tz}) missing");
+                var origin = SionGroundCatalog.GetTileOrigin(tx, tz);
+                float tx0 = origin.X;
+                float tz0 = origin.Z;
+                float tx1 = tx0 + SionGroundCatalog.TileSizeMeters;
+                float tz1 = tz0 + SionGroundCatalog.TileSizeMeters;
+
+                var horizEdges = new Dictionary<((int, int), (int, int)), List<(float Ya, float Yb, float Ox, float Oz, byte Surf)>>();
+                var wallTopEdges = new Dictionary<((int, int), (int, int)), List<(float TopYa, float TopYb, float MinY)>>();
+                var wallVerts = new Dictionary<(int, int), List<(float TopY, float MinY)>>();
+
+                int triCount = tile!.CwRenderIndices.Length / 3;
+                for (int t = 0; t < triCount; t++)
+                {
+                    int b = t * 3;
+                    int i0 = tile.CwRenderIndices[b];
+                    int i1 = tile.CwRenderIndices[b + 2];
+                    int i2 = tile.CwRenderIndices[b + 1];
+
+                    Vector3 p0 = tile.Positions[i0];
+                    Vector3 p1 = tile.Positions[i1];
+                    Vector3 p2 = tile.Positions[i2];
+                    Vector3 cross = Vector3.Cross(p1 - p0, p2 - p0);
+                    float len = cross.Length();
+                    if (len <= 1e-6f) continue;
+                    float ny = cross.Y / len;
+
+                    byte surf = (byte)MathF.Round(tile.ColorsRgba[i0].X * 255f);
+                    byte feat = (byte)MathF.Round(tile.ColorsRgba[i0].Y * 255f);
+
+                    // Record any wall/skirt triangle's edges as potential step bridges
+                    bool isSkirtOrWall =
+                        (feat & (byte)SionStreetFeatureMask.OuterSkirt) != 0 ||
+                        surf == (byte)SionGroundSurfaceClass.CanalWall ||
+                        surf == (byte)SionGroundSurfaceClass.GraniteCurb ||
+                        ny <= 0.35f;
+
+                    if (isSkirtOrWall)
+                    {
+                        float minY = MathF.Min(p0.Y, MathF.Min(p1.Y, p2.Y));
+                        for (int eIdx = 0; eIdx < 3; eIdx++)
+                        {
+                            Vector3 ea = eIdx == 0 ? p0 : (eIdx == 1 ? p1 : p2);
+                            Vector3 eb = eIdx == 0 ? p1 : (eIdx == 1 ? p2 : p0);
+                            var ka = ((int)MathF.Round(ea.X * 200f), (int)MathF.Round(ea.Z * 200f));
+                            var kb = ((int)MathF.Round(eb.X * 200f), (int)MathF.Round(eb.Z * 200f));
+                            if (ka == kb) continue;
+                            var key = ka.CompareTo(kb) < 0 ? (ka, kb) : (kb, ka);
+                            float ya = ka.CompareTo(kb) < 0 ? ea.Y : eb.Y;
+                            float yb = ka.CompareTo(kb) < 0 ? eb.Y : ea.Y;
+                            if (!wallTopEdges.TryGetValue(key, out var wlist))
+                            {
+                                wlist = new List<(float, float, float)>(2);
+                                wallTopEdges[key] = wlist;
+                            }
+                            wlist.Add((ya, yb, minY));
+                            if (!wallVerts.TryGetValue(ka, out var wva))
+                            {
+                                wva = new List<(float, float)>(2);
+                                wallVerts[ka] = wva;
+                            }
+                            wva.Add((ea.Y, minY));
+                            if (!wallVerts.TryGetValue(kb, out var wvb))
+                            {
+                                wvb = new List<(float, float)>(2);
+                                wallVerts[kb] = wvb;
+                            }
+                            wvb.Add((eb.Y, minY));
+                        }
+                    }
+
+                    if ((feat & (byte)SionStreetFeatureMask.OuterSkirt) != 0 ||
+                        surf == (byte)SionGroundSurfaceClass.CanalWall ||
+                        surf == (byte)SionGroundSurfaceClass.GraniteCurb ||
+                        ny <= 0.20f)
+                    {
+                        continue;
+                    }
+
+                    for (int eIdx = 0; eIdx < 3; eIdx++)
+                    {
+                        Vector3 ea = eIdx == 0 ? p0 : (eIdx == 1 ? p1 : p2);
+                        Vector3 eb = eIdx == 0 ? p1 : (eIdx == 1 ? p2 : p0);
+                        Vector3 ec = eIdx == 0 ? p2 : (eIdx == 1 ? p0 : p1);
+                        var ka = ((int)MathF.Round(ea.X * 200f), (int)MathF.Round(ea.Z * 200f));
+                        var kb = ((int)MathF.Round(eb.X * 200f), (int)MathF.Round(eb.Z * 200f));
+                        if (ka == kb) continue;
+                        var key = ka.CompareTo(kb) < 0 ? (ka, kb) : (kb, ka);
+                        float ya = ka.CompareTo(kb) < 0 ? ea.Y : eb.Y;
+                        float yb = ka.CompareTo(kb) < 0 ? eb.Y : ea.Y;
+                        if (!horizEdges.TryGetValue(key, out var hlist))
+                        {
+                            hlist = new List<(float, float, float, float, byte)>(2);
+                            horizEdges[key] = hlist;
+                        }
+                        hlist.Add((ya, yb, ec.X, ec.Z, surf));
+                    }
+                }
+
+                int unbridged = 0;
+                float worstDy = 0f;
+                string worstDesc = "";
+
+                foreach (var (key, list) in horizEdges)
+                {
+                    if (list.Count < 2) continue;
+                    float ax = key.Item1.Item1 * 0.005f;
+                    float az = key.Item1.Item2 * 0.005f;
+                    float bx = key.Item2.Item1 * 0.005f;
+                    float bz = key.Item2.Item2 * 0.005f;
+
+                    // Skip tile seam edges (already conformed across adjacent tiles)
+                    if ((MathF.Abs(ax - tx0) < epsSeam && MathF.Abs(bx - tx0) < epsSeam) ||
+                        (MathF.Abs(ax - tx1) < epsSeam && MathF.Abs(bx - tx1) < epsSeam) ||
+                        (MathF.Abs(az - tz0) < epsSeam && MathF.Abs(bz - tz0) < epsSeam) ||
+                        (MathF.Abs(az - tz1) < epsSeam && MathF.Abs(bz - tz1) < epsSeam))
+                    {
+                        continue;
+                    }
+
+                    float minYa = float.PositiveInfinity, maxYa = float.NegativeInfinity;
+                    float minYb = float.PositiveInfinity, maxYb = float.NegativeInfinity;
+                    var hi = list[0];
+                    var lo = list[0];
+                    float hiAvg = float.NegativeInfinity, loAvg = float.PositiveInfinity;
+                    foreach (var e in list)
+                    {
+                        if (e.Ya < minYa) minYa = e.Ya;
+                        if (e.Ya > maxYa) maxYa = e.Ya;
+                        if (e.Yb < minYb) minYb = e.Yb;
+                        if (e.Yb > maxYb) maxYb = e.Yb;
+                        float avg = 0.5f * (e.Ya + e.Yb);
+                        if (avg > hiAvg) { hiAvg = avg; hi = e; }
+                        if (avg < loAvg) { loAvg = avg; lo = e; }
+                    }
+
+                    float dy = MathF.Max(maxYa - minYa, maxYb - minYb);
+                    if (dy <= stepThreshold) continue;
+
+                    float ex = bx - ax;
+                    float ez = bz - az;
+                    float sHi = ex * (hi.Oz - az) - ez * (hi.Ox - ax);
+                    float sLo = ex * (lo.Oz - az) - ez * (lo.Ox - ax);
+                    if (sHi * sLo >= 0f) continue; // Same-side overlapping decks
+
+                    // Check if bridged by a wall/skirt triangle attached to the high edge (or crossing-split sub-segment) reaching down to low Y
+                    bool bridged = false;
+                    float needTopA = MathF.Max(hi.Ya, lo.Ya);
+                    float needTopB = MathF.Max(hi.Yb, lo.Yb);
+                    float botA = MathF.Min(hi.Ya, lo.Ya);
+                    float botB = MathF.Min(hi.Yb, lo.Yb);
+                    float needBot = MathF.Max(botA, botB);
+                    if (wallTopEdges.TryGetValue(key, out var walls))
+                    {
+                        foreach (var w in walls)
+                        {
+                            if (MathF.Abs(w.TopYa - needTopA) <= 0.12f &&
+                                MathF.Abs(w.TopYb - needTopB) <= 0.12f &&
+                                w.MinY <= needBot + 0.12f)
+                            {
+                                bridged = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (!bridged)
+                    {
+                        bool aNeeds = (needTopA - botA) > stepThreshold;
+                        bool bNeeds = (needTopB - botB) > stepThreshold;
+                        bool aOk = !aNeeds || (wallVerts.TryGetValue(key.Item1, out var wvaList) &&
+                            wvaList.Exists(w => MathF.Abs(w.TopY - needTopA) <= 0.12f && w.MinY <= botA + 0.12f));
+                        bool bOk = !bNeeds || (wallVerts.TryGetValue(key.Item2, out var wvbList) &&
+                            wvbList.Exists(w => MathF.Abs(w.TopY - needTopB) <= 0.12f && w.MinY <= botB + 0.12f));
+                        if (aOk && bOk)
+                        {
+                            bridged = true;
+                        }
+                    }
+
+                    if (!bridged)
+                    {
+                        unbridged++;
+                        if (dy > worstDy)
+                        {
+                            worstDy = dy;
+                            worstDesc = $"({ax:F1},{az:F1})->({bx:F1},{bz:F1}) dy={dy:F2}m hiSurf={hi.Surf} loSurf={lo.Surf}";
+                        }
+                    }
+                }
+
+                Assert.True(unbridged == 0,
+                    $"Tile ({tx},{tz}) [{label}] has {unbridged} unbridged interior vertical steps > {stepThreshold:F2}m (worst: {worstDesc})");
+            }
+        }
     }
 }

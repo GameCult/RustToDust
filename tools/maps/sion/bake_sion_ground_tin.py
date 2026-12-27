@@ -873,8 +873,10 @@ def _copy_planar_street_decks(
 
 def _build_deck_boundary_y_oracle(
     street_tiles: dict[tuple[int, int], bsp.TileStreetBuilder],
+    bridge_u=None,
 ):
-    """Build per-tile spatial lookup of horizontal deck boundary elevations from build_planar_streets."""
+    """Build spatial lookup of ground-level constructed deck elevations (excluding elevated bridges)."""
+    bridge_prep = prep(bridge_u.buffer(1.0)) if (bridge_u is not None and not bridge_u.is_empty) else None
     pts_list: list[np.ndarray] = []
     ys_list: list[float] = []
     for stb in street_tiles.values():
@@ -886,6 +888,11 @@ def _build_deck_boundary_y_oracle(
             if surf in (SURF_ASPHALT, SURF_OLD_TOWN_PAVES, SURF_SIDEWALK_GRANITE, SURF_PLAZA_PAVES,
                         SURF_RAIL_BALLAST, SURF_STEEL_RAIL_TIMBER, SURF_STADIUM_PITCH_MARKINGS,
                         SURF_ROUNDABOUT_ISLAND, SURF_GRANITE_CURB):
+                if bridge_prep is not None:
+                    mx = float(tri[:, 0].mean())
+                    mz = float(tri[:, 2].mean())
+                    if bridge_prep.contains(Point(mx, mz)):
+                        continue
                 for v in tri:
                     pts_list.append(v[[0, 2]])
                     ys_list.append(float(v[1]))
@@ -895,6 +902,99 @@ def _build_deck_boundary_y_oracle(
     pts_arr = np.array(pts_list, dtype=np.float64)
     ys_arr = np.array(ys_list, dtype=np.float64)
     return cKDTree(pts_arr), ys_arr
+
+
+class ConstructedUrbanSurfaceOracle:
+    """
+    Fast cached smooth constructed urban ground elevation solver for SetbackGravel / urban aprons.
+    On flat/moderate urban ground (slope < 0.22), interpolates smoothly via IDW from surrounding
+    ground-level constructed road/sidewalk/plaza deck elevations within 10..24m, blending cleanly
+    into the pit-filled urban ground surface (NEVER flattening steep castle hills like Valere).
+    """
+
+    def __init__(self, hc2_grid: np.ndarray, deck_kdtree, deck_ys: np.ndarray | None) -> None:
+        from scipy.ndimage import gaussian_filter  # noqa: PLC0415
+        g64 = hc2_grid.astype(np.float64, copy=False)
+        self.base = g64
+        self.macro = gaussian_filter(g64, sigma=6.0, mode="nearest")
+        self.res = int(g64.shape[0])
+        self.step = ARENA_SIZE_M / max(1, self.res - 1)
+        # Precompute local slope magnitude so steep hills (Valere/Tourbillon) keep exact topography
+        gy, gx = np.gradient(self.macro, self.step)
+        self.slope = np.hypot(gx, gy).astype(np.float32)
+        self.deck_kdtree = deck_kdtree
+        self.deck_ys = deck_ys
+        self.k_query = min(6, len(deck_ys)) if deck_ys is not None and len(deck_ys) > 0 else 0
+        self._cache: dict[tuple[int, int], float] = {}
+
+    def _sample_grid(self, arr: np.ndarray, wx: float, wz: float) -> float:
+        fx = min(float(self.res - 1), max(0.0, (wx + HALF_EXTENT_M) / self.step))
+        fz = min(float(self.res - 1), max(0.0, (wz + HALF_EXTENT_M) / self.step))
+        x0 = min(self.res - 2, int(math.floor(fx)))
+        z0 = min(self.res - 2, int(math.floor(fz)))
+        tx = fx - x0
+        tz = fz - z0
+        r0 = arr[z0]
+        r1 = arr[z0 + 1]
+        a = float(r0[x0]) * (1.0 - tx) + float(r0[x0 + 1]) * tx
+        b = float(r1[x0]) * (1.0 - tx) + float(r1[x0 + 1]) * tx
+        return a * (1.0 - tz) + b * tz
+
+    def sample_scalar(self, wx: float, wz: float) -> float:
+        key = (int(round(wx * 100.0)), int(round(wz * 100.0)))
+        cached = self._cache.get(key)
+        if cached is not None:
+            return cached
+
+        y_base = self._sample_grid(self.base, wx, wz)
+        sl = self._sample_grid(self.slope, wx, wz)
+        # Preserve exact natural topography on hills/castle slopes (Valere 128m, Tourbillon 172m, etc.)
+        if y_base >= 45.0 or sl >= 0.24:
+            self._cache[key] = y_base
+            return y_base
+
+        y_macro = self._sample_grid(self.macro, wx, wz)
+        # Smooth continuous transition from smoothed valley floor to natural slope (zero cliff jumps!)
+        t_sl = max(0.0, min(1.0, (sl - 0.08) / 0.14))
+        hill_keep = t_sl * t_sl * (3.0 - 2.0 * t_sl)
+        y_ref = y_macro * (1.0 - hill_keep) + y_base * hill_keep
+
+        if self.deck_kdtree is None or self.deck_ys is None or self.k_query <= 0 or hill_keep >= 0.99:
+            self._cache[key] = y_ref
+            return y_ref
+
+        ds, idxs = self.deck_kdtree.query([wx, wz], k=self.k_query)
+        ds = np.atleast_1d(ds)
+        idxs = np.atleast_1d(idxs)
+        valid = ds <= 20.0
+        if not np.any(valid):
+            self._cache[key] = y_ref
+            return y_ref
+
+        ds_v = ds[valid]
+        ys_v = self.deck_ys[idxs[valid]]
+        d_min = float(ds_v[0])
+        w = 1.0 / (ds_v * ds_v + 0.25)
+        y_urban = float(np.dot(w, ys_v) / np.sum(w))
+
+        # Never pull low park lawns up onto raised highway/bridge embankments (|y_urban - y_ref| > 1.8m)
+        dy_diff = abs(y_urban - y_ref)
+        if dy_diff >= 1.8:
+            self._cache[key] = y_ref
+            return y_ref
+        t_dy = max(0.0, min(1.0, (dy_diff - 0.6) / 1.2))
+        diff_keep = 1.0 - t_dy * t_dy * (3.0 - 2.0 * t_dy)
+
+        if d_min <= 8.0:
+            dist_w = 1.0
+        elif d_min >= 20.0:
+            dist_w = 0.0
+        else:
+            dist_w = 0.5 * (1.0 + math.cos(math.pi * (d_min - 8.0) / 12.0))
+        blend = dist_w * diff_keep * (1.0 - hill_keep)
+        res = y_ref * (1.0 - blend) + y_urban * blend
+        self._cache[key] = res
+        return res
 
 
 def _emit_vector_walls(
@@ -907,6 +1007,8 @@ def _emit_vector_walls(
     bridge_u,
     deck_kdtree,
     deck_ys: np.ndarray | None,
+    urban_oracle: ConstructedUrbanSurfaceOracle | None = None,
+    settle_u=None,
 ) -> tuple[int, int, object, object]:
     """
     Extrude single-sided battered CanalWall (14) along water_u boundary and GraniteCurb (3)
@@ -916,9 +1018,15 @@ def _emit_vector_walls(
     n_canal = 0
     n_retain = 0
     canal_wall_segs: list[tuple[np.ndarray, np.ndarray, float, float]] = []
+    settle_prep = prep(settle_u) if (settle_u is not None and not settle_u.is_empty) else None
 
     def _y_ground(x: float, z: float, use_raw: bool = False) -> float:
         return outer_oracle.blend_rim_scalar(x, z, lidar.sample_scalar(x, z, use_raw=use_raw))
+
+    def _y_outside_paved(x: float, z: float) -> float:
+        if urban_oracle is not None and settle_prep is not None and settle_prep.contains(Point(x, z)):
+            return outer_oracle.blend_rim_scalar(x, z, urban_oracle.sample_scalar(x, z))
+        return _y_ground(x, z)
 
     def _y_deck_near(x: float, z: float) -> float:
         if deck_kdtree is not None and deck_ys is not None:
@@ -1027,8 +1135,8 @@ def _emit_vector_walls(
 
                 ya_dk = _y_deck_near(ax, az)
                 yb_dk = _y_deck_near(bx, bz)
-                ya_out = _y_ground(ax + nx * 1.1, az + nz * 1.1)
-                yb_out = _y_ground(bx + nx * 1.1, bz + nz * 1.1)
+                ya_out = _y_outside_paved(ax + nx * 1.1, az + nz * 1.1)
+                yb_out = _y_outside_paved(bx + nx * 1.1, bz + nz * 1.1)
                 dy_a = ya_dk - ya_out
                 dy_b = yb_dk - yb_out
                 dy_m = 0.5 * (dy_a + dy_b)
@@ -1600,6 +1708,347 @@ def _subdivide_tris_in_cliff_mask(
     return sub_r, sub_c
 
 
+def _stitch_interior_vertical_steps(
+    tiles: dict[tuple[int, int], TileGroundCollector],
+    bridge_u,
+    dy_thresh: float = 0.05,
+) -> tuple[int, int]:
+    """
+    Post-triangulation watertight 3D step stitcher across all 256 tiles.
+    Closes BOTH:
+      1. Shared interior XZ edges (a_xz, b_xz) between opposite-side non-wall triangles with dy > dy_thresh
+      2. Unmatched interior T-junction edges (len==1) where adjacent parcels use different edge densities
+         (e.g. SetbackGravel 5m vs StreamBed 2m along La Sionne, or VineyardSoil 8m vs MeadowTurf 12m),
+         probing the tile's non-wall triangle grid just across the edge (+0.15m along n_out).
+    Excludes intentional multi-level bridge deck overpasses inside bridge_u.
+    Emits battered outward-facing retaining/curb/bank skirt quads with ny >= 0.01 (0 inverted tris).
+    """
+    bridge_prep = prep(bridge_u.buffer(0.6)) if (bridge_u is not None and not bridge_u.is_empty) else None
+    bridge_deck_surfs = frozenset({
+        SURF_ASPHALT,
+        SURF_OLD_TOWN_PAVES,
+        SURF_SIDEWALK_GRANITE,
+        SURF_RAIL_BALLAST,
+        SURF_STEEL_RAIL_TIMBER,
+    })
+    urban_surfs = frozenset({
+        SURF_ASPHALT,
+        SURF_OLD_TOWN_PAVES,
+        SURF_SIDEWALK_GRANITE,
+        SURF_GRANITE_CURB,
+        SURF_PLAZA_PAVES,
+        SURF_RAIL_BALLAST,
+        SURF_STEEL_RAIL_TIMBER,
+        SURF_STADIUM_PITCH_MARKINGS,
+        SURF_ROUNDABOUT_ISLAND,
+    })
+    eps_seam = 1e-3
+    grid_cell = 4.0
+    grid_n = int(math.ceil(TILE_SIZE_M / grid_cell))
+    n_edges = 0
+    n_tris = 0
+
+    def _emit_skirt_segment(
+        tb: TileGroundCollector,
+        tx0: float,
+        tx1: float,
+        tz0: float,
+        tz1: float,
+        x0: float,
+        z0: float,
+        x1: float,
+        z1: float,
+        yh0: float,
+        yh1: float,
+        yl0: float,
+        yl1: float,
+        nx: float,
+        nz: float,
+        s_hi_surf: int,
+        s_lo_surf: int,
+    ) -> int:
+        dy0 = yh0 - yl0
+        dy1 = yh1 - yl1
+        if max(dy0, dy1) <= dy_thresh:
+            return 0
+        seg_l = math.hypot(x1 - x0, z1 - z0)
+        if seg_l < 1e-4:
+            return 0
+
+        if SURF_RIVER_SHINGLE in (s_hi_surf, s_lo_surf):
+            skirt_surf = SURF_CANAL_WALL
+        elif (s_hi_surf in urban_surfs) or (s_lo_surf in urban_surfs):
+            skirt_surf = SURF_GRANITE_CURB
+        elif SURF_ALPINE_ROCK in (s_hi_surf, s_lo_surf):
+            skirt_surf = SURF_ALPINE_ROCK
+        else:
+            skirt_surf = SURF_MEADOW_TURF
+
+        bat0 = max(0.012, 0.013 * dy0) if dy0 > 1e-3 else 0.0
+        bat1 = max(0.012, 0.013 * dy1) if dy1 > 1e-3 else 0.0
+        tuck0 = 0.02 if dy0 > 1e-3 else 0.0
+        tuck1 = 0.02 if dy1 > 1e-3 else 0.0
+
+        top0 = np.array([x0, yh0, z0], dtype=np.float64)
+        top1 = np.array([x1, yh1, z1], dtype=np.float64)
+        bot0 = np.array([
+            min(tx1, max(tx0, x0 + nx * bat0)),
+            yl0 - tuck0,
+            min(tz1, max(tz0, z0 + nz * bat0)),
+        ], dtype=np.float64)
+        bot1 = np.array([
+            min(tx1, max(tx0, x1 + nx * bat1)),
+            yl1 - tuck1,
+            min(tz1, max(tz0, z1 + nz * bat1)),
+        ], dtype=np.float64)
+
+        want = np.array([nx, 0.08, nz], dtype=np.float64)
+        u0 = 0.0
+        u1 = seg_l % 300.0
+        v_hi = 0.5 * (dy0 + dy1)
+
+        if dy0 <= 1e-3:
+            cand_tris = [
+                (top0, bot1, top1, (u0, v_hi), (u1, 0.0), (u1, v_hi), (225, 175, 225)),
+            ]
+        elif dy1 <= 1e-3:
+            cand_tris = [
+                (bot0, top1, top0, (u0, 0.0), (u1, v_hi), (u0, v_hi), (175, 225, 225)),
+            ]
+        else:
+            cand_tris = [
+                (bot0, bot1, top1, (u0, 0.0), (u1, 0.0), (u1, v_hi), (175, 175, 225)),
+                (bot0, top1, top0, (u0, 0.0), (u1, v_hi), (u0, v_hi), (175, 225, 225)),
+            ]
+
+        emitted = 0
+        for pa_t, pb_t, pc_t, uva, uvb, uvc, tao in cand_tris:
+            cr_t = np.cross(pb_t - pa_t, pc_t - pa_t)
+            ln_t = float(np.linalg.norm(cr_t))
+            if ln_t <= 1e-8:
+                continue
+            if float(np.dot(cr_t, want)) < 0.0:
+                pb_t, pc_t = pc_t, pb_t
+                uvb, uvc = uvc, uvb
+                tao = (tao[0], tao[2], tao[1])
+                cr_t = -cr_t
+            ny_t = float(cr_t[1] / ln_t)
+            if ny_t < 0.01:
+                if cr_t[1] < 0.0:
+                    pb_t, pc_t = pc_t, pb_t
+                    uvb, uvc = uvc, uvb
+                    tao = (tao[0], tao[2], tao[1])
+                    cr_t = -cr_t
+                    ny_t = float(cr_t[1] / ln_t)
+                if ny_t < 0.01:
+                    continue
+            tri_arr = np.stack([pa_t, pb_t, pc_t], axis=0)
+            uv_arr = np.array([uva, uvb, uvc], dtype=np.float64)
+            ao_arr = np.array(tao, dtype=np.uint8)
+            tb.add_render_tri(tri_arr, uv_arr, skirt_surf, 0, ao_arr, 254)
+            emitted += 1
+        return emitted
+
+    for (tx, tz), tb in tiles.items():
+        tx0 = tb.origin_x
+        tz0 = tb.origin_z
+        tx1 = tx0 + TILE_SIZE_M
+        tz1 = tz0 + TILE_SIZE_M
+
+        edges: dict[tuple[tuple[int, int], tuple[int, int]], list[tuple[float, float, int, float, float]]] = defaultdict(list)
+        # Spatial hash grid of non-wall triangles for fast T-junction probing
+        cells: list[list[int]] = [[] for _ in range(grid_n * grid_n)]
+        nw_tris: list[np.ndarray] = []
+        nw_surfs: list[int] = []
+
+        orig_count = len(tb.r_tris)
+        for ti in range(orig_count):
+            surf = tb.r_surf[ti]
+            feat = tb.r_feat[ti]
+            if (feat & bsp.FEAT_OUTER_SKIRT) != 0 or surf == SURF_CANAL_WALL:
+                continue
+            tri = tb.r_tris[ti]
+            cr = np.cross(tri[1] - tri[0], tri[2] - tri[0])
+            ln = float(np.linalg.norm(cr))
+            if ln <= 1e-8:
+                continue
+            ny = float(cr[1] / ln)
+            if ny <= (0.30 if surf == SURF_GRANITE_CURB else 0.20):
+                continue
+
+            nwi = len(nw_tris)
+            nw_tris.append(tri)
+            nw_surfs.append(surf)
+            ix0 = max(0, min(grid_n - 1, int(math.floor((float(tri[:, 0].min()) - tx0) / grid_cell))))
+            ix1 = max(0, min(grid_n - 1, int(math.floor((float(tri[:, 0].max()) - tx0) / grid_cell))))
+            iz0 = max(0, min(grid_n - 1, int(math.floor((float(tri[:, 2].min()) - tz0) / grid_cell))))
+            iz1 = max(0, min(grid_n - 1, int(math.floor((float(tri[:, 2].max()) - tz0) / grid_cell))))
+            for cz in range(iz0, iz1 + 1):
+                row = cz * grid_n
+                for cx in range(ix0, ix1 + 1):
+                    cells[row + cx].append(nwi)
+
+            for a_i, b_i, c_i in ((0, 1, 2), (1, 2, 0), (2, 0, 1)):
+                pa, pb, pc = tri[a_i], tri[b_i], tri[c_i]
+                ka = (int(round(float(pa[0]) * 1000.0)), int(round(float(pa[2]) * 1000.0)))
+                kb = (int(round(float(pb[0]) * 1000.0)), int(round(float(pb[2]) * 1000.0)))
+                if ka == kb:
+                    continue
+                if ka < kb:
+                    edges[(ka, kb)].append((float(pa[1]), float(pb[1]), surf, float(pc[0]), float(pc[2])))
+                else:
+                    edges[(kb, ka)].append((float(pb[1]), float(pa[1]), surf, float(pc[0]), float(pc[2])))
+
+        def _probe_lowest_tri_y(px: float, pz: float, max_y_cap: float) -> tuple[float | None, int]:
+            if not (tx0 <= px <= tx1 and tz0 <= pz <= tz1):
+                return None, SURF_MEADOW_TURF
+            cx = max(0, min(grid_n - 1, int(math.floor((px - tx0) / grid_cell))))
+            cz = max(0, min(grid_n - 1, int(math.floor((pz - tz0) / grid_cell))))
+            best_y: float | None = None
+            best_s = SURF_MEADOW_TURF
+            for nwi in cells[cz * grid_n + cx]:
+                t3 = nw_tris[nwi]
+                x0, z0 = float(t3[0, 0]), float(t3[0, 2])
+                x1, z1 = float(t3[1, 0]), float(t3[1, 2])
+                x2, z2 = float(t3[2, 0]), float(t3[2, 2])
+                det = (z1 - z2) * (x0 - x2) + (x2 - x1) * (z0 - z2)
+                if abs(det) < 1e-9:
+                    continue
+                w0 = ((z1 - z2) * (px - x2) + (x2 - x1) * (pz - z2)) / det
+                w1 = ((z2 - z0) * (px - x2) + (x0 - x2) * (pz - z2)) / det
+                w2 = 1.0 - w0 - w1
+                if w0 < -1e-4 or w1 < -1e-4 or w2 < -1e-4:
+                    continue
+                y = w0 * float(t3[0, 1]) + w1 * float(t3[1, 1]) + w2 * float(t3[2, 1])
+                if y <= max_y_cap + 0.05 and (best_y is None or y < best_y):
+                    best_y = y
+                    best_s = nw_surfs[nwi]
+            return best_y, best_s
+
+        for (ka, kb), lst in edges.items():
+            ax, az = ka[0] * 0.001, ka[1] * 0.001
+            bx, bz = kb[0] * 0.001, kb[1] * 0.001
+            # Skip edges lying strictly on a 192m tile boundary (already seam-conformed across tiles)
+            if (
+                (abs(ax - tx0) < eps_seam and abs(bx - tx0) < eps_seam)
+                or (abs(ax - tx1) < eps_seam and abs(bx - tx1) < eps_seam)
+                or (abs(az - tz0) < eps_seam and abs(bz - tz0) < eps_seam)
+                or (abs(az - tz1) < eps_seam and abs(bz - tz1) < eps_seam)
+            ):
+                continue
+
+            ex, ez = bx - ax, bz - az
+            L = math.hypot(ex, ez)
+            if L < 1e-4:
+                continue
+            mx, mz = 0.5 * (ax + bx), 0.5 * (az + bz)
+
+            if len(lst) == 1:
+                # Pass B: Unmatched interior T-junction edge — probe 3cm across n_out for genuine >0.15m steps
+                # (3cm probe prevents false-positive skirts on smooth 45-deg hillside slopes)
+                e_hi = lst[0]
+                nx, nz = -ez / L, ex / L
+                if nx * (e_hi[3] - mx) + nz * (e_hi[4] - mz) > 0.0:
+                    nx, nz = -nx, -nz
+                if (
+                    bridge_prep is not None
+                    and e_hi[2] in bridge_deck_surfs
+                    and bridge_prep.contains(Point(mx, mz))
+                ):
+                    continue
+                yl_a, sl_a = _probe_lowest_tri_y(ax + nx * 0.03, az + nz * 0.03, e_hi[0])
+                yl_b, sl_b = _probe_lowest_tri_y(bx + nx * 0.03, bz + nz * 0.03, e_hi[1])
+                if yl_a is None or yl_b is None:
+                    yl_m, sl_m = _probe_lowest_tri_y(mx + nx * 0.03, mz + nz * 0.03, max(e_hi[0], e_hi[1]))
+                    if yl_m is None:
+                        continue
+                    if yl_a is None:
+                        yl_a, sl_a = yl_m, sl_m
+                    if yl_b is None:
+                        yl_b, sl_b = yl_m, sl_m
+                dy_a = e_hi[0] - yl_a
+                dy_b = e_hi[1] - yl_b
+                if max(dy_a, dy_b) <= 0.15 or (dy_a < -0.05 and dy_b < -0.05):
+                    continue
+                lo_surf = SURF_RIVER_SHINGLE if (sl_a == SURF_RIVER_SHINGLE or sl_b == SURF_RIVER_SHINGLE) else sl_a
+                em = _emit_skirt_segment(
+                    tb, tx0, tx1, tz0, tz1,
+                    ax, az, bx, bz,
+                    e_hi[0], e_hi[1], min(e_hi[0], yl_a), min(e_hi[1], yl_b),
+                    nx, nz, e_hi[2], lo_surf,
+                )
+                if em > 0:
+                    n_tris += em
+                    n_edges += 1
+                continue
+
+            # Pass A: Shared interior edge (len >= 2)
+            ys_a = [e[0] for e in lst]
+            ys_b = [e[1] for e in lst]
+            max_dy = max(max(ys_a) - min(ys_a), max(ys_b) - min(ys_b))
+            if max_dy <= dy_thresh:
+                continue
+
+            hi = max(lst, key=lambda e: 0.5 * (e[0] + e[1]))
+            lo = min(lst, key=lambda e: 0.5 * (e[0] + e[1]))
+            s_hi = ex * (hi[4] - az) - ez * (hi[3] - ax)
+            s_lo = ex * (lo[4] - az) - ez * (lo[3] - ax)
+            if s_hi * s_lo >= 0.0:
+                continue
+
+            if (
+                bridge_prep is not None
+                and max_dy >= 1.0
+                and hi[2] in bridge_deck_surfs
+                and bridge_prep.contains(Point(mx, mz))
+            ):
+                continue
+
+            # Split crossing edges so every emitted sub-segment has consistent hi >= lo
+            sub_segs: list[tuple[float, float, float, float, float, float, float, float, tuple, tuple]] = []
+            d0 = hi[0] - lo[0]
+            d1 = hi[1] - lo[1]
+            if d0 >= -1e-4 and d1 >= -1e-4:
+                sub_segs.append((ax, az, bx, bz, max(hi[0], lo[0]), max(hi[1], lo[1]), min(hi[0], lo[0]), min(hi[1], lo[1]), hi, lo))
+            elif d0 <= 1e-4 and d1 <= 1e-4:
+                sub_segs.append((ax, az, bx, bz, max(hi[0], lo[0]), max(hi[1], lo[1]), min(hi[0], lo[0]), min(hi[1], lo[1]), lo, hi))
+            else:
+                t = d0 / (d0 - d1)
+                cx = ax + t * ex
+                cz = az + t * ez
+                cy = hi[0] + t * (hi[1] - hi[0])
+                if d0 > 0.0:
+                    sub_segs.append((ax, az, cx, cz, hi[0], cy, lo[0], cy, hi, lo))
+                    sub_segs.append((cx, cz, bx, bz, cy, lo[1], cy, hi[1], lo, hi))
+                else:
+                    sub_segs.append((ax, az, cx, cz, lo[0], cy, hi[0], cy, lo, hi))
+                    sub_segs.append((cx, cz, bx, bz, cy, hi[1], cy, lo[1], hi, lo))
+
+            emitted_any = False
+            for x0, z0, x1, z1, yh0, yh1, yl0, yl1, e_hi, e_lo in sub_segs:
+                seg_ex, seg_ez = x1 - x0, z1 - z0
+                seg_l = math.hypot(seg_ex, seg_ez)
+                if seg_l < 1e-4:
+                    continue
+                nx, nz = -seg_ez / seg_l, seg_ex / seg_l
+                smx, smz = 0.5 * (x0 + x1), 0.5 * (z0 + z1)
+                if nx * (e_hi[3] - smx) + nz * (e_hi[4] - smz) > 0.0:
+                    nx, nz = -nx, -nz
+                em = _emit_skirt_segment(
+                    tb, tx0, tx1, tz0, tz1,
+                    x0, z0, x1, z1, yh0, yh1, yl0, yl1,
+                    nx, nz, e_hi[2], e_lo[2],
+                )
+                if em > 0:
+                    n_tris += em
+                    emitted_any = True
+
+            if emitted_any:
+                n_edges += 1
+
+    return n_edges, n_tris
+
+
 def _pack_tile_rsgd_v1(
     tb: TileGroundCollector,
     outer_oracle: OuterRimOracle,
@@ -2041,12 +2490,14 @@ def main() -> None:
             rail_embank_u = rail_embank_u.difference(water_u)
         rail_embank_u = rail_embank_u.buffer(0)
 
-    deck_kdtree, deck_ys = _build_deck_boundary_y_oracle(res["tiles"])
+    deck_kdtree, deck_ys = _build_deck_boundary_y_oracle(res["tiles"], bridge_u=bridge_u)
+    urban_oracle = ConstructedUrbanSurfaceOracle(hc2_grid, deck_kdtree, deck_ys)
 
     # Part 2a: Vector retaining walls & canal walls (|dy| >= 0.45m)
     print("[TIN] Extruding vector CanalWall & GraniteCurb retaining walls...", flush=True)
     n_canal, n_retain, canal_segs, retain_segs = _emit_vector_walls(
-        tiles, lidar, outer_oracle, water_u, paved_u, bldg_u, bridge_u, deck_kdtree, deck_ys
+        tiles, lidar, outer_oracle, water_u, paved_u, bldg_u, bridge_u, deck_kdtree, deck_ys,
+        urban_oracle=urban_oracle, settle_u=settle_u,
     )
     print(f"[TIN] Extruded walls: CanalWall={n_canal:,} tris, RetainingCurb={n_retain:,} tris", flush=True)
 
@@ -2061,9 +2512,14 @@ def main() -> None:
     water_prep = prep(water_u) if not water_u.is_empty else None
 
     def _ground_y_for_parcel(x: float, z: float, surf_id: int) -> float:
-        # Use raw LiDAR H_c2 inside river/stream channels so smooth_grid never fills narrow canals like La Sionne
-        use_raw = (surf_id == SURF_RIVER_SHINGLE)
-        y_base = outer_oracle.blend_rim_scalar(x, z, lidar.sample_scalar(x, z, use_raw=use_raw))
+        # Constructed urban SetbackGravel uses smooth constructed elevation anchored to road/sidewalk decks
+        # and 8m-sigma macro ground (NEVER raw LiDAR pits/garage-ramp trenches).
+        if surf_id == SURF_SETBACK_GRAVEL:
+            y_base = outer_oracle.blend_rim_scalar(x, z, urban_oracle.sample_scalar(x, z))
+        else:
+            # Natural terrain classes sample LiDAR topography (raw H_c2 inside river/stream channels so smooth_grid never fills narrow canals)
+            use_raw = (surf_id == SURF_RIVER_SHINGLE)
+            y_base = outer_oracle.blend_rim_scalar(x, z, lidar.sample_scalar(x, z, use_raw=use_raw))
         # Snap retaining-wall-adjacent ground vertices to outer ground wall height (before flush deck snap)
         near_retain = False
         if retain_mid_tree is not None and surf_id != SURF_RIVER_SHINGLE:
@@ -2183,6 +2639,10 @@ def main() -> None:
     # Enforce interior 192m X/Z tile-seam conformity
     n_splits = _enforce_interior_seam_conformity(tiles)
     print(f"[TIN] Seam conformity edge splits across 30 interior seams: {n_splits:,}", flush=True)
+
+    # Watertight post-triangulation interior vertical-step stitcher (dy > 0.05m, non-bridge)
+    n_step_edges, n_step_tris = _stitch_interior_vertical_steps(tiles, bridge_u, dy_thresh=0.05)
+    print(f"[TIN] Watertight vertical-step skirts: edges={n_step_edges:,}, tris={n_step_tris:,}", flush=True)
 
     stats = write_rsgd_v1(rsgd_path, tiles, outer_oracle, cliff_tuck)
     print(f"[TIN] Surface tri breakdown: {stats['surf_totals']}", flush=True)
