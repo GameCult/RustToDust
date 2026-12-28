@@ -117,14 +117,6 @@ void vertex() {
 	const uint texels_per_vert = 3u;
 
 	uint tile_idx = packed_w & 0xFFu;
-	vec3 b_min = u_bounds_min;
-	vec3 b_size = u_bounds_size;
-	if (u_has_tile_bounds) {
-		int tb_x = int(tile_idx) * 2;
-		b_min = texelFetch(u_tile_bounds_tex, ivec2(tb_x, 0), 0).rgb;
-		b_size = texelFetch(u_tile_bounds_tex, ivec2(tb_x + 1, 0), 0).rgb;
-	}
-
 	uint vid = uint(VERTEX_ID);
 	uint tri_idx = vid / 3u;
 	uint corner = vid - tri_idx * 3u;
@@ -173,6 +165,14 @@ void vertex() {
 		}
 		uint g_byte = uint(round(dmg_rg.g * 255.0));
 		bool zone_hidden = (g_byte & 128u) != 0u;
+
+		vec3 b_min = u_bounds_min;
+		vec3 b_size = u_bounds_size;
+		if (!zone_hidden && u_has_tile_bounds) {
+			int tb_x = int(tile_idx) * 2;
+			b_min = texelFetch(u_tile_bounds_tex, ivec2(tb_x, 0), 0).rgb;
+			b_size = texelFetch(u_tile_bounds_tex, ivec2(tb_x + 1, 0), 0).rgb;
+		}
 
 		pos = b_min + vec3(float(raw0.x), float(raw0.y), float(raw0.z)) * (1.0 / 65535.0) * b_size;
 		world_pos = (MODEL_MATRIX * vec4(pos, 1.0)).xyz;

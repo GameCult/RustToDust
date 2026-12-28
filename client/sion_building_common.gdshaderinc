@@ -1356,13 +1356,15 @@ void eval_sion_building_fragment_core(
 			}
 
 			float n_fade = 1.0 - smoothstep(85.0, 195.0, cam_dist);
-			vec3 pbr_alb;
+			float pbr_dist_keep = 1.0 - smoothstep(260.0, 360.0, cam_dist);
+			vec3 pbr_alb = pbr_layer_means[pbr_layer];
 			vec2 pbr_n_rg = vec2(0.5, 0.5);
-			vec4 pbr_ormh;
+			vec4 pbr_ormh = vec4(0.92, 0.84, 0.42, 0.5);
 			if (n_fade > 0.01) {
 				sample_building_pbr_layer(pbr_layer, sample_uv_m, ddx_m, ddy_m, pbr_alb, pbr_n_rg, pbr_ormh);
-			} else {
+			} else if (pbr_dist_keep > 0.01) {
 				sample_building_pbr_no_normal(pbr_layer, sample_uv_m, ddx_m, ddy_m, pbr_alb, pbr_ormh);
+				pbr_alb = mix(pbr_layer_means[pbr_layer], pbr_alb, pbr_dist_keep);
 			}
 			if (sample_uv_m == uv_m) {
 				cached_pbr_layer = pbr_layer;

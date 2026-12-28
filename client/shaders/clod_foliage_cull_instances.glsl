@@ -291,7 +291,7 @@ void main() {
 
     // 1. Main view test: tightened Stage B distance cutoff + velocity-margin conservative PrevHiZ cull (> 45m)
     // and split beyond leafCutoutDistM into FarCmdBuf (opaque Early-Z canopy, zero alpha-scissor).
-    float stageBMaxDistM = 360.0 * clamp(u_cull.lodParams.x / 677.0, 1.0, 2.5);
+    float stageBMaxDistM = 400.0 * clamp(u_cull.lodParams.x / 677.0, 1.0, 3.8);
     if (inFrustum) {
         bool occluded = false;
         if (dist > 45.0) {
