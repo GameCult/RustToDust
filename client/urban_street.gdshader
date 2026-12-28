@@ -275,25 +275,28 @@ void fragment() {
 			vec4 p_ormh;
 			sample_street_pbr(4, wp.xz, dpx_xz, dpy_xz, 1.0, need_normal, p_alb, p_n_rg, p_ormh);
 
-			float curb_d = max(0.0, w_road - abs(v_m));
+			bool is_apron = (v_feat & 64) != 0;
+			float curb_d = is_apron ? w_road : max(0.0, w_road - abs(v_m));
 			float lane_off = w_road * 0.50;
 			float tl = (abs(v_m) - (lane_off - 0.72)) / 0.34;
 			float tr = (abs(v_m) - (lane_off + 0.72)) / 0.34;
 			float track_l = exp(-(tl * tl));
 			float track_r = exp(-(tr * tr));
-			float tire_wear = clamp(max(track_l, track_r), 0.0, 1.0) * smoothstep(2.2, 3.0, w_road) * mix(0.76, 1.10, macro_h);
+			float tire_wear = is_apron ? 0.0 : clamp(max(track_l, track_r), 0.0, 1.0) * smoothstep(2.2, 3.0, w_road) * mix(0.76, 1.10, macro_h);
 			tire_wear = clamp(tire_wear, 0.0, 1.0);
 
 			float tc = abs(v_m) / 0.55;
-			float crown_dust = exp(-(tc * tc)) * 0.07;
-			float gutter_dust = (1.0 - smoothstep(0.10, 0.45, curb_d)) * 0.05;
+			float crown_dust = is_apron ? 0.0 : exp(-(tc * tc)) * 0.07;
+			float gutter_dust = is_apron ? 0.0 : (1.0 - smoothstep(0.10, 0.45, curb_d)) * 0.05;
 			vec3 target_asph = vec3(0.108, 0.110, 0.116) * mix(0.90, 1.10, macro_h);
 			target_asph *= mix(vec3(1.0), vec3(1.06, 1.02, 0.94), clamp(crown_dust + gutter_dust, 0.0, 1.0) * 1.35);
 			target_asph *= mix(1.0, 0.78, tire_wear);
 			alb = anchor_pbr_albedo(target_asph, p_alb, 4, 0.46);
 
 			// Crisp 0.26m gutter silt & contact AO band hugging granite curbstones
-			alb *= mix(0.78, 1.0, smoothstep(0.0, 0.26, curb_d));
+			if (!is_apron) {
+				alb *= mix(0.78, 1.0, smoothstep(0.0, 0.26, curb_d));
+			}
 
 			rough = clamp(mix(mix(p_ormh.g, 0.89, 0.30), 0.56, tire_wear), 0.52, 0.95);
 			spec_val = mix(p_ormh.b, 0.54, tire_wear * 0.55);

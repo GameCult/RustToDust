@@ -483,8 +483,46 @@ public partial class GroundCoverRenderer : Node3D
         // Suppress ground-cover grass tufts & shrubs across the Stade de Tourbillon FIFA pitch + track apron OBB
         StampStadeTourbillonPitchExclusion(maskBytes, halfMap, pxPerMeter, invPxPerMeter);
 
+        // Suppress ground-cover grass tufts & shrubs across the paved Gare de Sion bus terminal + forecourt plaza
+        StampGareForecourtExclusion(maskBytes, halfMap, pxPerMeter, invPxPerMeter);
+
         var img = Image.CreateFromData(ExclTexSize, ExclTexSize, false, Image.Format.R8, maskBytes);
         _bldgExclTex = ImageTexture.CreateFromImage(img);
+    }
+
+    private static void StampGareForecourtExclusion(
+        byte[] maskBytes,
+        float halfMap,
+        float pxPerMeter,
+        float invPxPerMeter)
+    {
+        // Matches _GARE_CORRIDOR_PROFILE in tools/maps/sion/bake_sion_ground_tin.py: (x, zNorth, zSouth)
+        ReadOnlySpan<float> xs = [-256.0f, -240.0f, -210.0f, -180.0f, -150.0f, -120.0f, -90.0f, -60.0f, -30.0f, -12.0f, 4.0f];
+        ReadOnlySpan<float> zns = [412.0f, 404.0f, 392.0f, 384.0f, 376.0f, 368.0f, 360.0f, 350.0f, 340.0f, 348.0f, 366.0f];
+        ReadOnlySpan<float> zss = [452.0f, 464.0f, 476.0f, 470.0f, 462.0f, 454.0f, 446.0f, 438.0f, 420.0f, 414.0f, 410.0f];
+
+        const float pad = 1.5f;
+        int px0 = Math.Clamp((int)MathF.Floor((xs[0] - pad + halfMap) * pxPerMeter), 0, ExclTexSize - 1);
+        int px1 = Math.Clamp((int)MathF.Ceiling((xs[^1] + pad + halfMap) * pxPerMeter), 0, ExclTexSize - 1);
+
+        int seg = 0;
+        for (int px = px0; px <= px1; px++)
+        {
+            float wx = -halfMap + (px + 0.5f) * invPxPerMeter;
+            while (seg < xs.Length - 2 && wx > xs[seg + 1])
+                seg++;
+
+            float t = Math.Clamp((wx - xs[seg]) / (xs[seg + 1] - xs[seg]), 0f, 1f);
+            float zMin = zns[seg] + (zns[seg + 1] - zns[seg]) * t - pad;
+            float zMax = zss[seg] + (zss[seg + 1] - zss[seg]) * t + pad;
+
+            int pz0 = Math.Clamp((int)MathF.Floor((zMin + halfMap) * pxPerMeter), 0, ExclTexSize - 1);
+            int pz1 = Math.Clamp((int)MathF.Ceiling((zMax + halfMap) * pxPerMeter), 0, ExclTexSize - 1);
+            for (int pz = pz0; pz <= pz1; pz++)
+            {
+                maskBytes[pz * ExclTexSize + px] = 255;
+            }
+        }
     }
 
     private static void StampStadeTourbillonPitchExclusion(
