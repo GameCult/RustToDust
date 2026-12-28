@@ -931,9 +931,6 @@ namespace RustToDust.Core
                     continue;
                 }
 
-                int gearTier = RingEscalation.ReinforceGearTier(aggro);
-                SpectatorTier desiredSpecTier = SpectatorLoadouts.TierForGearTier(gearTier);
-
                 int vtolHunters = 0;
                 int losHunters = 0;
                 for (int i = 0; i < specCount; i++)
@@ -957,6 +954,8 @@ namespace RustToDust.Core
                     (vtolHunters == 0 ||
                      (losHunters == 0 && vtolHunters < 3) ||
                      ((aw.ReinforceCount & 1) == 1 && vtolHunters < 4));
+                int gearTier = RingEscalation.ReinforceGearTier(aggro, airborne);
+                SpectatorTier desiredSpecTier = SpectatorLoadouts.TierForGearTier(gearTier);
                 ChassisSpec desiredChassis = RingEscalation.ReinforceChassis(aggro, airborne);
 
                 int slotIdx = -1;

@@ -12,6 +12,30 @@ namespace RustToDust.Core
             WeaponArchetypeKind.PointDefenseWeb
         };
 
+        // Exemplars are honorable duelists: no ambush beams, PD-webs, or loitering drones.
+        private static readonly WeaponArchetypeKind[] Exemplar1x1Archetypes =
+        {
+            WeaponArchetypeKind.FlakBurstCannon,
+            WeaponArchetypeKind.ThermalOverloadOrb
+        };
+
+        private static readonly WeaponArchetypeKind[] ExemplarFairArchetypes =
+        {
+            WeaponArchetypeKind.RotaryAutocannon,
+            WeaponArchetypeKind.FlakBurstCannon,
+            WeaponArchetypeKind.SabotSlugCannon,
+            WeaponArchetypeKind.HypervelocityGaussRail,
+            WeaponArchetypeKind.PlasmaPoolMortar
+        };
+
+        public static int EffectiveGearTier(int gearTier, ChassisSpec chassis)
+        {
+            ArgumentNullException.ThrowIfNull(chassis);
+            int clamped = Math.Clamp(gearTier, 0, 3);
+            // Airborne Condor reinforcements are always Tourist/Patron, never Exemplar.
+            return chassis.IsVtol ? Math.Min(clamped, 2) : clamped;
+        }
+
         public static SpectatorTier TierForGearTier(int gearTier) => Math.Clamp(gearTier, 0, 3) switch
         {
             0 => SpectatorTier.Tourist,
@@ -35,7 +59,7 @@ namespace RustToDust.Core
         public static ChassisGrid Build(int gearTier, ChassisSpec chassis, ulong seed)
         {
             ArgumentNullException.ThrowIfNull(chassis);
-            int clampedTier = Math.Clamp(gearTier, 0, 3);
+            int clampedTier = EffectiveGearTier(gearTier, chassis);
             var grid = new ChassisGrid(chassis);
 
             ModuleSpec preferredEngine = clampedTier switch
@@ -96,9 +120,10 @@ namespace RustToDust.Core
             int matchSeed,
             int serial)
         {
+            int effectiveTier = EffectiveGearTier(gearTier, chassis);
             ulong loadoutSeed = Mix64((ulong)(uint)matchSeed ^ ((ulong)(uint)serial * 0xBF58476D1CE4E5B9UL));
-            var grid = Build(gearTier, chassis, loadoutSeed);
-            var tier = TierForGearTier(gearTier);
+            var grid = Build(effectiveTier, chassis, loadoutSeed);
+            var tier = TierForGearTier(effectiveTier);
             var (radarSig, aimSpread, maxSpeed, prefRange) = GetTierDefaults(tier, chassis);
 
             return new SpectatorState(
@@ -119,6 +144,26 @@ namespace RustToDust.Core
             ulong slotSeed,
             int weaponSlotIndex)
         {
+            bool isExemplar = TierForGearTier(gearTier) == SpectatorTier.Exemplar;
+            if (isExemplar)
+            {
+                // Exemplars refuse Apex (tier 3) pay-to-win beams, PD webs, and loitering drones.
+                const byte exemplarWeaponTier = 2;
+                if (hp.Width == 1 && hp.Height == 1)
+                {
+                    var exArch1x1 = Exemplar1x1Archetypes[(int)((slotSeed >> 4) % (ulong)Exemplar1x1Archetypes.Length)];
+                    byte exMfg1x1 = (byte)((int)exArch1x1 / 4);
+                    return ProceduralWeaponGenerator.Generate(
+                        new ProceduralWeaponKey(slotSeed, exMfg1x1, (byte)exArch1x1, exemplarWeaponTier, 0)).Module;
+                }
+
+                var exArch = ExemplarFairArchetypes[(int)((slotSeed + (ulong)(uint)weaponSlotIndex) % (ulong)ExemplarFairArchetypes.Length)];
+                byte exMfg = (byte)((int)exArch / 4);
+                return ProceduralWeaponGenerator.Generate(
+                    new ProceduralWeaponKey(slotSeed, exMfg, (byte)exArch, exemplarWeaponTier, 0)).Module;
+            }
+
+            // Tourists and Patrons (including Condors) happily bring beam sweepers, PD webs, and high-tier gadgetry.
             if (hp.Width == 1 && hp.Height == 1)
             {
                 int idx = Math.Min(gearTier, Compact1x1DirectArchetypes.Length - 1);

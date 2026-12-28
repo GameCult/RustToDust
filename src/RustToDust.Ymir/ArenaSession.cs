@@ -6163,39 +6163,43 @@ namespace RustToDust.Ymir
                     }
                 }
 
-                // Secondary contenders only if strictly in live LOS within sensor limit
-                for (int i = 0; i < State.Contenders.Count && visContCount < scratch.Contenders.Length; i++)
+                // Secondary contenders only when unassigned and strictly in live LOS within sensor limit;
+                // never leak uninvolved bystanders into combat targets for an assigned hunter.
+                if (!primaryId.HasValue)
                 {
-                    var c = State.Contenders[i];
-                    if (!c.IsGroundedActive || (primaryId.HasValue && c.Id == primaryId.Value))
+                    for (int i = 0; i < State.Contenders.Count && visContCount < scratch.Contenders.Length; i++)
                     {
-                        continue;
+                        var c = State.Contenders[i];
+                        if (!c.IsGroundedActive)
+                        {
+                            continue;
+                        }
+                        float dx = c.X - spec.X;
+                        float dz = c.Z - spec.Z;
+                        if (dx * dx + dz * dz > effSensorSq)
+                        {
+                            continue;
+                        }
+                        float cAimY = MatchRules.GetTargetAimY(c.Y, c.Grid.Spec);
+                        if (!HasLineOfSight(spec.X, specEyeY, spec.Z, c.X, cAimY, c.Z))
+                        {
+                            continue;
+                        }
+                        float coreRatio = c.Grid.MaxCoreHp > 0f ? Math.Clamp(c.Grid.CoreHp / c.Grid.MaxCoreHp, 0f, 1f) : 0f;
+                        scratch.Contenders[visContCount++] = new BotVisibleContender(
+                            SlotId: c.Id,
+                            SquadId: c.SquadId,
+                            Position: new Vector3(c.X, c.Y, c.Z),
+                            AimPosition: new Vector3(c.X, cAimY, c.Z),
+                            Velocity: new Vector3(c.VelX, c.VelY, c.VelZ),
+                            Yaw: c.Yaw,
+                            Chassis: c.Grid.Spec,
+                            CoreHpRatio: coreRatio,
+                            TotalArmorRatio: c.Grid.TotalArmorRatio(),
+                            MaxThermalRatio: c.MaxThermalRatio,
+                            AimPoint: new Vector3(c.AimX, float.IsFinite(c.AimY) ? c.AimY : c.Y, c.AimZ),
+                            IsFiring: c.FireCmd);
                     }
-                    float dx = c.X - spec.X;
-                    float dz = c.Z - spec.Z;
-                    if (dx * dx + dz * dz > effSensorSq)
-                    {
-                        continue;
-                    }
-                    float cAimY = MatchRules.GetTargetAimY(c.Y, c.Grid.Spec);
-                    if (!HasLineOfSight(spec.X, specEyeY, spec.Z, c.X, cAimY, c.Z))
-                    {
-                        continue;
-                    }
-                    float coreRatio = c.Grid.MaxCoreHp > 0f ? Math.Clamp(c.Grid.CoreHp / c.Grid.MaxCoreHp, 0f, 1f) : 0f;
-                    scratch.Contenders[visContCount++] = new BotVisibleContender(
-                        SlotId: c.Id,
-                        SquadId: c.SquadId,
-                        Position: new Vector3(c.X, c.Y, c.Z),
-                        AimPosition: new Vector3(c.X, cAimY, c.Z),
-                        Velocity: new Vector3(c.VelX, c.VelY, c.VelZ),
-                        Yaw: c.Yaw,
-                        Chassis: c.Grid.Spec,
-                        CoreHpRatio: coreRatio,
-                        TotalArmorRatio: c.Grid.TotalArmorRatio(),
-                        MaxThermalRatio: c.MaxThermalRatio,
-                        AimPoint: new Vector3(c.AimX, float.IsFinite(c.AimY) ? c.AimY : c.Y, c.AimZ),
-                        IsFiring: c.FireCmd);
                 }
             }
 

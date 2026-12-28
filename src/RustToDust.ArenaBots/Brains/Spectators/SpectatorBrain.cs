@@ -1244,16 +1244,21 @@ namespace RustToDust.ArenaBots.Brains.Spectators
             bool dodgingOrdnance = ordThreat.HasThreat &&
                                    ordThreat.Urgency >= (_tier == SpectatorTier.Tourist ? 0.90f : 0.55f);
 
-            // Resolve visible target strictly from FoW-pure obs.VisibleContenders
+            // Resolve visible target strictly from FoW-pure obs.VisibleContenders.
+            // When assigned a specific contender target, never fall back to firing at bystanders.
             int targetIdx = -1;
             float bestTargetDistSq = float.PositiveInfinity;
             for (int i = 0; i < obs.VisibleContenders.Length; i++)
             {
                 ref readonly var c = ref obs.VisibleContenders[i];
-                if (ctx.AssignedTargetContenderId.HasValue && c.SlotId == ctx.AssignedTargetContenderId.Value)
+                if (ctx.AssignedTargetContenderId.HasValue)
                 {
-                    targetIdx = i;
-                    break;
+                    if (c.SlotId == ctx.AssignedTargetContenderId.Value)
+                    {
+                        targetIdx = i;
+                        break;
+                    }
+                    continue;
                 }
                 float d2 = Vector3.DistanceSquared(obs.Self.Position, c.Position);
                 if (d2 < bestTargetDistSq)

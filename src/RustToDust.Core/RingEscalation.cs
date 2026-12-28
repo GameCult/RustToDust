@@ -59,6 +59,10 @@ namespace RustToDust.Core
             return 3;
         }
 
+        // Airborne Condor reinforcements are always Tourist/Patron (tier <= 2), never Exemplar (tier 3).
+        public static int ReinforceGearTier(float aggro, bool airborne) =>
+            airborne ? Math.Min(ReinforceGearTier(aggro), 2) : ReinforceGearTier(aggro);
+
         public static ChassisSpec ReinforceChassis(float aggro) => ReinforceGearTier(aggro) switch
         {
             0 => Catalog.Raptor,
