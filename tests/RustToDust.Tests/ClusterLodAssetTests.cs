@@ -1995,6 +1995,8 @@ namespace RustToDust.Tests
                 "shaders/clod_cull_phase2.glsl",
                 "shaders/clod_disocclusion_vert.glsl",
                 "shaders/clod_disocclusion_frag.glsl",
+                "shaders/clod_rcga_disocc_vert.glsl",
+                "shaders/clod_rcga_disocc_frag.glsl",
                 "shaders/clod_kit_cull_instances.glsl",
                 "shaders/clod_kit_cull_clusters.glsl",
                 "shaders/clod_foliage_cull_instances.glsl",

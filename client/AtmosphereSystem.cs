@@ -791,7 +791,8 @@ public partial class AtmosphereSystem : Node
         if (_clusterHiZEffect is not null)
         {
             _clusterHiZEffect.Enabled = false;
-            _clusterHiZEffect.SetClusterActive(false);
+            _clusterHiZEffect.SetCliffActive(false);
+            _clusterHiZEffect.SetRcgaActive(false);
             if (RenderingServer.GetRenderingDevice() is not null)
             {
                 RenderingServer.CallOnRenderThread(Callable.From(_clusterHiZEffect.DisposeRdResources));

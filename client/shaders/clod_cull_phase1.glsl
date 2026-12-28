@@ -26,6 +26,8 @@ layout(set = 0, binding = 0, std140) uniform CullPhase1Ubo {
     uvec4 hiZParams;     // x = hasPrevHiZ (0/1), y = hiZWidth, z = hiZHeight, w = hiZMipCount
     vec4 prevCamPos;     // xyz = prevCamPos, w = unused
     uvec4 cacheParams;   // x = pageCount, y = groupCount, z = feedbackGroupOffsetWords, w = feedbackEnabled (0/1)
+    vec4 sunDirAndReach; // xyz = normalized sunDir (toward sun), w = shadowCastReachM (0 = disabled)
+    vec4 distErrRamp;    // x = startDistM, y = endDistM, z = farBudgetMult, w = enabled (0/1)
 } u_cull;
 
 layout(set = 0, binding = 1, std430) readonly buffer ClusterDescBuf {
@@ -85,20 +87,31 @@ bool groupCanRefine(uint gIdx) {
     return ((b_groupResident.bits[gIdx >> 5u] >> (gIdx & 31u)) & 1u) != 0u;
 }
 
+float evalDistErrMult(vec3 center, float radius, vec3 camPos) {
+    if (u_cull.distErrRamp.w <= 0.5) {
+        return 1.0;
+    }
+    float d = max(0.0, distance(camPos, center) - radius);
+    float t = smoothstep(u_cull.distErrRamp.x, u_cull.distErrRamp.y, d);
+    return mix(1.0, u_cull.distErrRamp.z, t);
+}
+
 // Returns: 0 = skip, 1 = draw (cut satisfied or leaf), 2 = draw (resident-parent fallback; request ownGroupIdx)
-uint evalResidentDagCut(GpuClodCluster c, vec3 camPos, float pxPerM, float nearM, float budgetPx) {
+uint evalResidentDagCut(GpuClodCluster c, vec3 camPos, float pxPerM, float nearM, float budgetPx, bool applyDistRamp) {
     if (c.errors.z <= 0.5) {
         if (!groupCanRefine(c.dagGroups.x)) {
             return 0u;
         }
+        float parentBudget = applyDistRamp ? (budgetPx * evalDistErrMult(c.parentSphere.xyz, c.parentSphere.w, camPos)) : budgetPx;
         float parentErr = projectErrorPx(c.parentSphere.xyz, c.parentSphere.w, c.errors.y, camPos, pxPerM, nearM);
-        if (parentErr <= budgetPx) {
+        if (parentErr <= parentBudget) {
             return 0u;
         }
     }
 
+    float ownBudget = applyDistRamp ? (budgetPx * evalDistErrMult(c.sphere.xyz, c.sphere.w, camPos)) : budgetPx;
     float ownErr = projectErrorPx(c.sphere.xyz, c.sphere.w, c.errors.x, camPos, pxPerM, nearM);
-    bool wantsRefine = (ownErr > budgetPx) && (c.dagGroups.y != 0xFFFFFFFFu);
+    bool wantsRefine = (ownErr > ownBudget) && (c.dagGroups.y != 0xFFFFFFFFu);
     if (!wantsRefine) {
         return 1u;
     }
@@ -112,6 +125,23 @@ bool sphereInFrustum(vec3 center, float radius) {
     for (int i = 0; i < 6; ++i) {
         vec4 p = u_cull.frustumPlanes[i];
         if (dot(p.xyz, center) + p.w < -radius) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// Sun-extruded capsule frustum test: keeps behind-camera up-sun casters whose shadow falls into the view frustum.
+bool shadowVolumeInFrustum(vec3 center, float radius, vec3 sunDir, float castReachM) {
+    if (castReachM <= 0.0) {
+        return true;
+    }
+    vec3 p1 = center - sunDir * castReachM;
+    for (int i = 0; i < 6; ++i) {
+        vec4 p = u_cull.frustumPlanes[i];
+        float d0 = dot(p.xyz, center) + p.w;
+        float d1 = dot(p.xyz, p1) + p.w;
+        if (max(d0, d1) < -radius) {
             return false;
         }
     }
@@ -234,7 +264,7 @@ void main() {
     float pxPerM = u_cull.lodParams.x;
 
     // 1. Main view Phase 1 (resident DAG cut + frustum + previous-frame Hi-Z)
-    uint mainRes = evalResidentDagCut(c, camPos, pxPerM, nearM, u_cull.lodParams.y);
+    uint mainRes = evalResidentDagCut(c, camPos, pxPerM, nearM, u_cull.lodParams.y, true);
     if (mainRes != 0u) {
         if (sphereInFrustum(c.sphere.xyz, c.sphere.w)) {
             uint pageId = c.meta.x;
@@ -261,10 +291,11 @@ void main() {
         }
     }
 
-    // 2. Directional shadow cascade pass (coarser resident DAG cut + shadow max distance)
+    // 2. Directional shadow cascade pass (coarser resident DAG cut + shadow max distance + sun-extruded frustum)
     float shadowDist = distance(camPos, c.sphere.xyz) - c.sphere.w;
-    if (shadowDist <= u_cull.lodParams.w) {
-        uint shadowRes = evalResidentDagCut(c, camPos, pxPerM, nearM, u_cull.lodParams.z);
+    if (shadowDist <= u_cull.lodParams.w &&
+        shadowVolumeInFrustum(c.sphere.xyz, c.sphere.w, u_cull.sunDirAndReach.xyz, u_cull.sunDirAndReach.w)) {
+        uint shadowRes = evalResidentDagCut(c, camPos, pxPerM, nearM, u_cull.lodParams.z, false);
         if (shadowRes != 0u) {
             uint pageId = c.meta.x;
             uint atlasSlot = (pageId < u_cull.cacheParams.x) ? b_pageResident.slots[pageId] : 0xFFFFFFFFu;

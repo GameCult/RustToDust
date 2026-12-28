@@ -22,8 +22,11 @@ public sealed partial class ClusterHiZCompositorEffect : CompositorEffect
     public const string CullPhase2ShaderPath = "res://shaders/clod_cull_phase2.glsl";
     public const string DisoccVertShaderPath = "res://shaders/clod_disocclusion_vert.glsl";
     public const string DisoccFragShaderPath = "res://shaders/clod_disocclusion_frag.glsl";
+    public const string RcgaDisoccVertShaderPath = "res://shaders/clod_rcga_disocc_vert.glsl";
+    public const string RcgaDisoccFragShaderPath = "res://shaders/clod_rcga_disocc_frag.glsl";
 
     public const int MaxPhase2Instances = 8_192;
+    public const int MaxRcgaPhase2Instances = 16_384;
     private const uint IndirectCommandStrideBytes = 20u;
 
     [StructLayout(LayoutKind.Sequential, Pack = 4)]
@@ -59,8 +62,21 @@ public sealed partial class ClusterHiZCompositorEffect : CompositorEffect
         public Vector4 LayerWorldScales;
     }
 
+    [StructLayout(LayoutKind.Sequential, Pack = 4)]
+    private struct RcgaDisoccFrameUbo
+    {
+        public Vector4 Vp0, Vp1, Vp2, Vp3;
+        public Vector4 CamPosKitFade;
+        public Vector4 BoundsMinHasTb;
+        public Vector4 BoundsSizeHasBb;
+        public Vector4 SunDirEnergy;
+        public Vector4 SunColorHorizon;
+        public Vector4 LiveAtmoParams;
+    }
+
     private static readonly uint Phase2UboBytes = (uint)Marshal.SizeOf<CullPhase2Ubo>();
     private static readonly uint DisoccFrameUboBytes = (uint)Marshal.SizeOf<DisoccFrameUbo>();
+    private static readonly uint RcgaDisoccFrameUboBytes = (uint)Marshal.SizeOf<RcgaDisoccFrameUbo>();
 
     public sealed class ClusterSceneBinding
     {
@@ -90,6 +106,34 @@ public sealed partial class ClusterHiZCompositorEffect : CompositorEffect
         public float ElapsedTime;
     }
 
+    public sealed class RcgaSceneBinding
+    {
+        public bool Active;
+        public int ClusterCount;
+        public int PageCount;
+        public int MaxCandidateOccluded;
+        public Vector3 BoundsMin;
+        public Vector3 BoundsSize;
+        public Rid ClusterDescSsboRd;
+        public Rid CandidateOccludedSsboRd;
+        public Rid PageAtlasTexRd;
+        public Rid PageResidentSsboRd;
+        public Texture? TileBoundsTex;
+        public bool HasTileBounds;
+        public Texture? BldgBoundsTex;
+        public bool HasBldgBounds;
+        public Texture? CityDamageTex;
+        public bool HasDamageTex;
+        public float KitFadeStartM = 88f;
+        public Texture? SkyViewTex;
+        public Vector3 SunDir = new Vector3(0.45f, 0.55f, 0.70f).Normalized();
+        public float SunEnergy = 2.5f;
+        public Color SunColor = Colors.White;
+        public float HorizonElevRad = -0.0124f;
+        public float SkyExposure = 1.0f;
+        public float NightFactor;
+    }
+
     private sealed class ViewHiZEntry
     {
         public Rid TexRid;
@@ -109,6 +153,7 @@ public sealed partial class ClusterHiZCompositorEffect : CompositorEffect
     private readonly object _prevHiZLock = new();
     private readonly object _rdDisposeLock = new();
     private readonly ClusterSceneBinding _binding = new();
+    private readonly RcgaSceneBinding _rcgaBinding = new();
     private readonly bool _isHeadless;
 
     private RenderingDevice? _rd;
@@ -121,12 +166,18 @@ public sealed partial class ClusterHiZCompositorEffect : CompositorEffect
     private Rid _cullPhase2PipeRid;
     private Rid _disoccShaderRid;
     private Rid _disoccPipeRid;
+    private Rid _rcgaDisoccShaderRid;
+    private Rid _rcgaDisoccPipeRid;
     private long _cachedFbFormat = RenderingDevice.InvalidFormatId;
 
     private Rid _phase2UboRid;
     private Rid _disoccFrameUboRid;
     private Rid _phase2CmdSsboRid;
     private Rid _phase2InstSsboRid;
+    private Rid _rcgaPhase2UboRid;
+    private Rid _rcgaDisoccFrameUboRid;
+    private Rid _rcgaPhase2CmdSsboRid;
+    private Rid _rcgaPhase2InstSsboRid;
 
     private Rid _nearestClampSamplerRid;
     private Rid _nearestMipClampSamplerRid;
@@ -142,6 +193,8 @@ public sealed partial class ClusterHiZCompositorEffect : CompositorEffect
     private readonly List<ViewFramebufferEntry> _viewFramebuffers = new(4);
     private readonly byte[] _phase2UboBytes = new byte[Phase2UboBytes];
     private readonly byte[] _disoccUboBytes = new byte[DisoccFrameUboBytes];
+    private readonly byte[] _rcgaPhase2UboBytes = new byte[Phase2UboBytes];
+    private readonly byte[] _rcgaDisoccUboBytes = new byte[RcgaDisoccFrameUboBytes];
     private readonly byte[] _hiZPushBytes = new byte[32];
     private readonly byte[] _mode0PushBytes = new byte[16];
     private readonly byte[] _mode1PushBytes = new byte[16];
@@ -181,13 +234,38 @@ public sealed partial class ClusterHiZCompositorEffect : CompositorEffect
         }
     }
 
-    public void SetClusterActive(bool active)
+    public void UpdateRcgaBinding(Action<RcgaSceneBinding> update)
     {
+        ArgumentNullException.ThrowIfNull(update);
+        lock (_bindingLock)
+        {
+            update(_rcgaBinding);
+        }
+    }
+
+    public void SetCliffActive(bool active)
+    {
+        bool anyActive;
         lock (_bindingLock)
         {
             _binding.Active = active;
+            anyActive = _binding.Active || _rcgaBinding.Active;
         }
-        if (!active)
+        if (!anyActive)
+        {
+            ResetTemporalHistory();
+        }
+    }
+
+    public void SetRcgaActive(bool active)
+    {
+        bool anyActive;
+        lock (_bindingLock)
+        {
+            _rcgaBinding.Active = active;
+            anyActive = _binding.Active || _rcgaBinding.Active;
+        }
+        if (!anyActive)
         {
             ResetTemporalHistory();
         }
@@ -265,15 +343,18 @@ public sealed partial class ClusterHiZCompositorEffect : CompositorEffect
         }
 
         ClusterSceneBinding snap;
+        RcgaSceneBinding rcgaSnap;
         lock (_bindingLock)
         {
-            if (!_binding.Active || _binding.ClusterCount <= 0)
+            bool cliffReady = _binding.Active && _binding.ClusterCount > 0;
+            bool rcgaReady = _rcgaBinding.Active && _rcgaBinding.ClusterCount > 0;
+            if (!cliffReady && !rcgaReady)
             {
                 return;
             }
             snap = new ClusterSceneBinding
             {
-                Active = _binding.Active,
+                Active = cliffReady,
                 ClusterCount = _binding.ClusterCount,
                 PageCount = _binding.PageCount,
                 MaxCandidateOccluded = _binding.MaxCandidateOccluded,
@@ -297,6 +378,33 @@ public sealed partial class ClusterHiZCompositorEffect : CompositorEffect
                 MapSizeMeters = _binding.MapSizeMeters,
                 ElapsedTime = _binding.ElapsedTime
             };
+            rcgaSnap = new RcgaSceneBinding
+            {
+                Active = rcgaReady,
+                ClusterCount = _rcgaBinding.ClusterCount,
+                PageCount = _rcgaBinding.PageCount,
+                MaxCandidateOccluded = _rcgaBinding.MaxCandidateOccluded,
+                BoundsMin = _rcgaBinding.BoundsMin,
+                BoundsSize = _rcgaBinding.BoundsSize,
+                ClusterDescSsboRd = _rcgaBinding.ClusterDescSsboRd,
+                CandidateOccludedSsboRd = _rcgaBinding.CandidateOccludedSsboRd,
+                PageAtlasTexRd = _rcgaBinding.PageAtlasTexRd,
+                PageResidentSsboRd = _rcgaBinding.PageResidentSsboRd,
+                TileBoundsTex = _rcgaBinding.TileBoundsTex,
+                HasTileBounds = _rcgaBinding.HasTileBounds,
+                BldgBoundsTex = _rcgaBinding.BldgBoundsTex,
+                HasBldgBounds = _rcgaBinding.HasBldgBounds,
+                CityDamageTex = _rcgaBinding.CityDamageTex,
+                HasDamageTex = _rcgaBinding.HasDamageTex,
+                KitFadeStartM = _rcgaBinding.KitFadeStartM,
+                SkyViewTex = _rcgaBinding.SkyViewTex ?? _binding.SkyViewTex,
+                SunDir = _rcgaBinding.SunDir,
+                SunEnergy = _rcgaBinding.SunEnergy,
+                SunColor = _rcgaBinding.SunColor,
+                HorizonElevRad = _rcgaBinding.HorizonElevRad,
+                SkyExposure = _rcgaBinding.SkyExposure,
+                NightFactor = _rcgaBinding.NightFactor
+            };
         }
 
         if (!_rdInitialized)
@@ -315,11 +423,19 @@ public sealed partial class ClusterHiZCompositorEffect : CompositorEffect
         Vector3 camPos = camTransform.Origin;
         var viewProjMat = new Projection(viewXform);
 
-        bool canRunPhase2 = snap.ClusterDescSsboRd.IsValid
+        bool canRunCliffPhase2 = snap.Active
+            && snap.ClusterDescSsboRd.IsValid
             && snap.CandidateOccludedSsboRd.IsValid
             && snap.PageResidentSsboRd.IsValid
             && snap.PageAtlasTexRd.IsValid
             && rd.TextureIsValid(snap.PageAtlasTexRd);
+
+        bool canRunRcgaPhase2 = rcgaSnap.Active
+            && rcgaSnap.ClusterDescSsboRd.IsValid
+            && rcgaSnap.CandidateOccludedSsboRd.IsValid
+            && rcgaSnap.PageResidentSsboRd.IsValid
+            && rcgaSnap.PageAtlasTexRd.IsValid
+            && rd.TextureIsValid(rcgaSnap.PageAtlasTexRd);
 
         for (uint v = 0; v < viewCount; v++)
         {
@@ -344,8 +460,8 @@ public sealed partial class ClusterHiZCompositorEffect : CompositorEffect
             Projection viewProj = revProj * viewProjMat;
             float zNear = MathF.Max(0.01f, rawProj.GetZNear());
 
-            // Pass 2b: Re-test Phase 1 occluded candidates against Frame N's Hi-Z and draw newly disoccluded clusters
-            if (canRunPhase2)
+            // Pass 2b: Re-test ValereCliffs Phase 1 occluded candidates against Frame N's Hi-Z and draw disoccluded clusters
+            if (canRunCliffPhase2)
             {
                 DispatchPhase2CullAndDraw(
                     rd,
@@ -357,6 +473,21 @@ public sealed partial class ClusterHiZCompositorEffect : CompositorEffect
                     camPos,
                     zNear,
                     snap);
+            }
+
+            // Pass 2c: Re-test CityRcga Phase 1 occluded candidates against Frame N's Hi-Z and draw disoccluded clusters
+            if (canRunRcgaPhase2)
+            {
+                DispatchRcgaPhase2CullAndDraw(
+                    rd,
+                    (int)v,
+                    colorLayer,
+                    depthLayer,
+                    hiZ,
+                    viewProj,
+                    camPos,
+                    zNear,
+                    rcgaSnap);
             }
 
             if (v == 0)
@@ -517,6 +648,104 @@ public sealed partial class ClusterHiZCompositorEffect : CompositorEffect
         rd.DrawListEnd();
     }
 
+    private void DispatchRcgaPhase2CullAndDraw(
+        RenderingDevice rd,
+        int viewIndex,
+        Rid colorLayer,
+        Rid depthLayer,
+        ViewHiZEntry hiZ,
+        Projection viewProj,
+        Vector3 camPos,
+        float zNear,
+        RcgaSceneBinding snap)
+    {
+        var p2Ubo = new CullPhase2Ubo
+        {
+            Vp0 = viewProj.X,
+            Vp1 = viewProj.Y,
+            Vp2 = viewProj.Z,
+            Vp3 = viewProj.W,
+            CamPosAndNear = new Vector4(camPos.X, camPos.Y, camPos.Z, zNear),
+            MaxCandidateOccluded = (uint)Math.Max(1, snap.MaxCandidateOccluded),
+            HiZWidth = (uint)hiZ.Size.X,
+            HiZHeight = (uint)hiZ.Size.Y,
+            HiZMipCount = (uint)hiZ.MipCount,
+            MaxPhase2Instances = MaxRcgaPhase2Instances,
+            ClusterCount = (uint)snap.ClusterCount,
+            PageCount = (uint)Math.Max(1, snap.PageCount)
+        };
+        WriteStructToBytes(in p2Ubo, _rcgaPhase2UboBytes);
+        rd.BufferUpdate(_rcgaPhase2UboRid, 0u, Phase2UboBytes, _rcgaPhase2UboBytes);
+
+        Rid cullSet = GetPhase2CullUniformSet(
+            _rcgaPhase2UboRid,
+            snap.ClusterDescSsboRd,
+            snap.CandidateOccludedSsboRd,
+            _rcgaPhase2CmdSsboRid,
+            _rcgaPhase2InstSsboRid,
+            hiZ.TexRid,
+            snap.PageResidentSsboRd);
+        uint candGroups = (uint)((Math.Min(snap.ClusterCount, Math.Max(1, snap.MaxCandidateOccluded)) + 63) / 64);
+
+        long cl = rd.ComputeListBegin();
+        rd.ComputeListBindComputePipeline(cl, _cullPhase2PipeRid);
+        rd.ComputeListBindUniformSet(cl, cullSet, 0);
+        rd.ComputeListSetPushConstant(cl, _mode0PushBytes, (uint)_mode0PushBytes.Length);
+        rd.ComputeListDispatch(cl, 1u, 1u, 1u);
+
+        rd.ComputeListAddBarrier(cl);
+        rd.ComputeListSetPushConstant(cl, _mode1PushBytes, (uint)_mode1PushBytes.Length);
+        rd.ComputeListDispatch(cl, Math.Max(1u, candGroups), 1u, 1u);
+
+        rd.ComputeListAddBarrier(cl);
+        rd.ComputeListSetPushConstant(cl, _mode2PushBytes, (uint)_mode2PushBytes.Length);
+        rd.ComputeListDispatch(cl, 1u, 1u, 1u);
+        rd.ComputeListEnd();
+
+        if (!EnsureFramebufferAndPipeline(rd, viewIndex, colorLayer, depthLayer, out Rid fbRid))
+        {
+            return;
+        }
+
+        Rid tileBoundsRd = ResolveTextureRd(rd, snap.TileBoundsTex, _fallbackRgba8Rid, srgb: false);
+        Rid bldgBoundsRd = ResolveTextureRd(rd, snap.BldgBoundsTex, _fallbackRgba8Rid, srgb: false);
+        Rid damageTexRd = ResolveTextureRd(rd, snap.CityDamageTex, _fallbackRgba8Rid, srgb: false);
+        Rid skyViewRd = ResolveTextureRd(rd, snap.SkyViewTex, _fallbackRgba8Rid, srgb: false);
+
+        bool hasTb = snap.HasTileBounds && tileBoundsRd != _fallbackRgba8Rid;
+        bool hasBb = snap.HasBldgBounds && bldgBoundsRd != _fallbackRgba8Rid;
+        bool hasDmg = snap.HasDamageTex && damageTexRd != _fallbackRgba8Rid;
+
+        var frameUbo = new RcgaDisoccFrameUbo
+        {
+            Vp0 = viewProj.X,
+            Vp1 = viewProj.Y,
+            Vp2 = viewProj.Z,
+            Vp3 = viewProj.W,
+            CamPosKitFade = new Vector4(camPos.X, camPos.Y, camPos.Z, snap.KitFadeStartM),
+            BoundsMinHasTb = new Vector4(snap.BoundsMin.X, snap.BoundsMin.Y, snap.BoundsMin.Z, hasTb ? 1f : 0f),
+            BoundsSizeHasBb = new Vector4(snap.BoundsSize.X, snap.BoundsSize.Y, snap.BoundsSize.Z, hasBb ? 1f : 0f),
+            SunDirEnergy = new Vector4(snap.SunDir.X, snap.SunDir.Y, snap.SunDir.Z, snap.SunEnergy),
+            SunColorHorizon = new Vector4(snap.SunColor.R, snap.SunColor.G, snap.SunColor.B, snap.HorizonElevRad),
+            LiveAtmoParams = new Vector4(snap.SkyExposure, snap.NightFactor, hasDmg ? 1f : 0f, 0f)
+        };
+        WriteStructToBytes(in frameUbo, _rcgaDisoccUboBytes);
+        rd.BufferUpdate(_rcgaDisoccFrameUboRid, 0u, RcgaDisoccFrameUboBytes, _rcgaDisoccUboBytes);
+
+        Rid drawSet = GetRcgaDisoccDrawUniformSet(
+            snap.PageAtlasTexRd,
+            tileBoundsRd,
+            bldgBoundsRd,
+            damageTexRd,
+            skyViewRd);
+
+        long dl = rd.DrawListBegin(fbRid, RenderingDevice.DrawFlags.DefaultAll);
+        rd.DrawListBindRenderPipeline(dl, _rcgaDisoccPipeRid);
+        rd.DrawListBindUniformSet(dl, drawSet, 0);
+        rd.DrawListDrawIndirect(dl, useIndices: false, _rcgaPhase2CmdSsboRid, 0u, 1u, IndirectCommandStrideBytes);
+        rd.DrawListEnd();
+    }
+
     private ViewHiZEntry? EnsureHiZPyramid(RenderingDevice rd, int viewIndex, Vector2I size)
     {
         while (_hiZViews.Count <= viewIndex)
@@ -610,18 +839,35 @@ public sealed partial class ClusterHiZCompositorEffect : CompositorEffect
         return UniformSetCacheRD.GetCache(_hiZShaderRid, 0, new Godot.Collections.Array<RDUniform> { u0, u1 });
     }
 
-    private Rid GetPhase2CullUniformSet(Rid clusterDescSsbo, Rid candidateSsbo, Rid currHiZTex, Rid pageResidentSsbo)
+    private Rid GetPhase2CullUniformSet(Rid clusterDescSsbo, Rid candidateSsbo, Rid currHiZTex, Rid pageResidentSsbo) =>
+        GetPhase2CullUniformSet(
+            _phase2UboRid,
+            clusterDescSsbo,
+            candidateSsbo,
+            _phase2CmdSsboRid,
+            _phase2InstSsboRid,
+            currHiZTex,
+            pageResidentSsbo);
+
+    private Rid GetPhase2CullUniformSet(
+        Rid uboRid,
+        Rid clusterDescSsbo,
+        Rid candidateSsbo,
+        Rid cmdSsbo,
+        Rid instSsbo,
+        Rid currHiZTex,
+        Rid pageResidentSsbo)
     {
         var u0 = new RDUniform { UniformType = RenderingDevice.UniformType.UniformBuffer, Binding = 0 };
-        u0.AddId(_phase2UboRid);
+        u0.AddId(uboRid);
         var u1 = new RDUniform { UniformType = RenderingDevice.UniformType.StorageBuffer, Binding = 1 };
         u1.AddId(clusterDescSsbo);
         var u2 = new RDUniform { UniformType = RenderingDevice.UniformType.StorageBuffer, Binding = 2 };
         u2.AddId(candidateSsbo);
         var u3 = new RDUniform { UniformType = RenderingDevice.UniformType.StorageBuffer, Binding = 3 };
-        u3.AddId(_phase2CmdSsboRid);
+        u3.AddId(cmdSsbo);
         var u4 = new RDUniform { UniformType = RenderingDevice.UniformType.StorageBuffer, Binding = 4 };
-        u4.AddId(_phase2InstSsboRid);
+        u4.AddId(instSsbo);
         var u5 = new RDUniform { UniformType = RenderingDevice.UniformType.SamplerWithTexture, Binding = 5 };
         u5.AddId(_nearestMipClampSamplerRid);
         u5.AddId(currHiZTex);
@@ -629,6 +875,38 @@ public sealed partial class ClusterHiZCompositorEffect : CompositorEffect
         u6.AddId(pageResidentSsbo);
         return UniformSetCacheRD.GetCache(
             _cullPhase2ShaderRid,
+            0,
+            new Godot.Collections.Array<RDUniform> { u0, u1, u2, u3, u4, u5, u6 });
+    }
+
+    private Rid GetRcgaDisoccDrawUniformSet(
+        Rid pageAtlasRd,
+        Rid tileBoundsRd,
+        Rid bldgBoundsRd,
+        Rid damageTexRd,
+        Rid skyViewRd)
+    {
+        var u0 = new RDUniform { UniformType = RenderingDevice.UniformType.UniformBuffer, Binding = 0 };
+        u0.AddId(_rcgaDisoccFrameUboRid);
+        var u1 = new RDUniform { UniformType = RenderingDevice.UniformType.StorageBuffer, Binding = 1 };
+        u1.AddId(_rcgaPhase2InstSsboRid);
+        var u2 = new RDUniform { UniformType = RenderingDevice.UniformType.SamplerWithTexture, Binding = 2 };
+        u2.AddId(_nearestClampSamplerRid);
+        u2.AddId(pageAtlasRd);
+        var u3 = new RDUniform { UniformType = RenderingDevice.UniformType.SamplerWithTexture, Binding = 3 };
+        u3.AddId(_nearestClampSamplerRid);
+        u3.AddId(tileBoundsRd);
+        var u4 = new RDUniform { UniformType = RenderingDevice.UniformType.SamplerWithTexture, Binding = 4 };
+        u4.AddId(_nearestClampSamplerRid);
+        u4.AddId(bldgBoundsRd);
+        var u5 = new RDUniform { UniformType = RenderingDevice.UniformType.SamplerWithTexture, Binding = 5 };
+        u5.AddId(_nearestClampSamplerRid);
+        u5.AddId(damageTexRd);
+        var u6 = new RDUniform { UniformType = RenderingDevice.UniformType.SamplerWithTexture, Binding = 6 };
+        u6.AddId(_linearClampSamplerRid);
+        u6.AddId(skyViewRd);
+        return UniformSetCacheRD.GetCache(
+            _rcgaDisoccShaderRid,
             0,
             new Godot.Collections.Array<RDUniform> { u0, u1, u2, u3, u4, u5, u6 });
     }
@@ -704,12 +982,17 @@ public sealed partial class ClusterHiZCompositorEffect : CompositorEffect
 
         fbRid = entry.FbRid;
         long fbFormat = rd.FramebufferGetFormat(fbRid);
-        if (!_disoccPipeRid.IsValid || _cachedFbFormat != fbFormat)
+        if (!_disoccPipeRid.IsValid || !_rcgaDisoccPipeRid.IsValid || _cachedFbFormat != fbFormat)
         {
             if (_disoccPipeRid.IsValid)
             {
                 rd.FreeRid(_disoccPipeRid);
                 _disoccPipeRid = new Rid();
+            }
+            if (_rcgaDisoccPipeRid.IsValid)
+            {
+                rd.FreeRid(_rcgaDisoccPipeRid);
+                _rcgaDisoccPipeRid = new Rid();
             }
 
             var rasterState = new RDPipelineRasterizationState
@@ -748,7 +1031,17 @@ public sealed partial class ClusterHiZCompositorEffect : CompositorEffect
                 dsState,
                 blendState);
 
-            if (!_disoccPipeRid.IsValid)
+            _rcgaDisoccPipeRid = rd.RenderPipelineCreate(
+                _rcgaDisoccShaderRid,
+                fbFormat,
+                RenderingDevice.InvalidFormatId,
+                RenderingDevice.RenderPrimitive.Triangles,
+                rasterState,
+                msState,
+                dsState,
+                blendState);
+
+            if (!_disoccPipeRid.IsValid || !_rcgaDisoccPipeRid.IsValid)
             {
                 GD.PrintErr("ClusterHiZCompositorEffect: RenderPipelineCreate failed for Phase 2 disocclusion pass.");
                 return false;
@@ -774,14 +1067,22 @@ public sealed partial class ClusterHiZCompositorEffect : CompositorEffect
         {
             return false;
         }
+        if (!TryCompileGraphicsFromFiles(rd, RcgaDisoccVertShaderPath, RcgaDisoccFragShaderPath, "clod_rcga_disocclusion", out _rcgaDisoccShaderRid))
+        {
+            return false;
+        }
 
         _phase2UboRid = rd.UniformBufferCreate(Phase2UboBytes);
         _disoccFrameUboRid = rd.UniformBufferCreate(DisoccFrameUboBytes);
+        _rcgaPhase2UboRid = rd.UniformBufferCreate(Phase2UboBytes);
+        _rcgaDisoccFrameUboRid = rd.UniformBufferCreate(RcgaDisoccFrameUboBytes);
 
         byte[] initCmd = new byte[IndirectCommandStrideBytes];
         BitConverter.TryWriteBytes(initCmd.AsSpan(0, 4), 372u);
         _phase2CmdSsboRid = rd.StorageBufferCreate(IndirectCommandStrideBytes, initCmd, RenderingDevice.StorageBufferUsage.Indirect);
         _phase2InstSsboRid = rd.StorageBufferCreate((uint)(MaxPhase2Instances * 16));
+        _rcgaPhase2CmdSsboRid = rd.StorageBufferCreate(IndirectCommandStrideBytes, initCmd, RenderingDevice.StorageBufferUsage.Indirect);
+        _rcgaPhase2InstSsboRid = rd.StorageBufferCreate((uint)(MaxRcgaPhase2Instances * 16));
 
         _nearestClampSamplerRid = rd.SamplerCreate(new RDSamplerState
         {
@@ -828,7 +1129,8 @@ public sealed partial class ClusterHiZCompositorEffect : CompositorEffect
         _fallbackArrSrgbRid = CreateFallback2dArray(rd, RenderingDevice.DataFormat.R8G8B8A8Srgb, TerrainPbrAssets.ExpectedLayerCount, new byte[] { 128, 128, 128, 255 });
         _fallbackArrDataRid = CreateFallback2dArray(rd, RenderingDevice.DataFormat.R8G8B8A8Unorm, TerrainPbrAssets.ExpectedLayerCount, new byte[] { 128, 128, 255, 128 });
 
-        return _phase2UboRid.IsValid && _disoccFrameUboRid.IsValid && _phase2CmdSsboRid.IsValid && _phase2InstSsboRid.IsValid;
+        return _phase2UboRid.IsValid && _disoccFrameUboRid.IsValid && _phase2CmdSsboRid.IsValid && _phase2InstSsboRid.IsValid
+            && _rcgaPhase2UboRid.IsValid && _rcgaDisoccFrameUboRid.IsValid && _rcgaPhase2CmdSsboRid.IsValid && _rcgaPhase2InstSsboRid.IsValid;
     }
 
     private void WriteHiZPushConstants(int srcW, int srcH, int dstW, int dstH, int isCopyMip0)
@@ -1085,12 +1387,18 @@ public sealed partial class ClusterHiZCompositorEffect : CompositorEffect
         }
         _hiZViews.Clear();
 
+        otherRids.Add(_rcgaDisoccPipeRid);
         otherRids.Add(_disoccPipeRid);
         otherRids.Add(_cullPhase2PipeRid);
         otherRids.Add(_hiZPipeRid);
+        otherRids.Add(_rcgaDisoccShaderRid);
         otherRids.Add(_disoccShaderRid);
         otherRids.Add(_cullPhase2ShaderRid);
         otherRids.Add(_hiZShaderRid);
+        otherRids.Add(_rcgaPhase2UboRid);
+        otherRids.Add(_rcgaDisoccFrameUboRid);
+        otherRids.Add(_rcgaPhase2CmdSsboRid);
+        otherRids.Add(_rcgaPhase2InstSsboRid);
         otherRids.Add(_phase2UboRid);
         otherRids.Add(_disoccFrameUboRid);
         otherRids.Add(_phase2CmdSsboRid);
@@ -1104,12 +1412,18 @@ public sealed partial class ClusterHiZCompositorEffect : CompositorEffect
         otherRids.Add(_fallbackArrSrgbRid);
         otherRids.Add(_fallbackArrDataRid);
 
+        _rcgaDisoccPipeRid = new Rid();
         _disoccPipeRid = new Rid();
         _cullPhase2PipeRid = new Rid();
         _hiZPipeRid = new Rid();
+        _rcgaDisoccShaderRid = new Rid();
         _disoccShaderRid = new Rid();
         _cullPhase2ShaderRid = new Rid();
         _hiZShaderRid = new Rid();
+        _rcgaPhase2UboRid = new Rid();
+        _rcgaDisoccFrameUboRid = new Rid();
+        _rcgaPhase2CmdSsboRid = new Rid();
+        _rcgaPhase2InstSsboRid = new Rid();
         _phase2UboRid = new Rid();
         _disoccFrameUboRid = new Rid();
         _phase2CmdSsboRid = new Rid();
