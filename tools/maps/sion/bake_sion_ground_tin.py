@@ -997,6 +997,121 @@ class ConstructedUrbanSurfaceOracle:
         return res
 
 
+# Gare de Sion Bus Terminal & Forecourt corridor (x, z_north, z_south) sorted by x.
+# Eliminates the 3-6m sunken underground-garage LiDAR excavation pit between Avenue de la Gare
+# and the SBB/CFF rail yard by grading smoothly from the real northern road/sidewalk deck
+# down to the real southern rail ballast deck.
+_GARE_CORRIDOR_PROFILE = (
+    (-256.0, 412.0, 452.0),
+    (-240.0, 404.0, 464.0),
+    (-210.0, 392.0, 476.0),
+    (-180.0, 384.0, 470.0),
+    (-150.0, 376.0, 462.0),
+    (-120.0, 368.0, 454.0),
+    (-90.0,  360.0, 446.0),
+    (-60.0,  350.0, 438.0),
+    (-30.0,  340.0, 420.0),
+    (-12.0,  348.0, 414.0),
+    (4.0,    366.0, 410.0),
+)
+
+# Inner CarPostal bus terminal tarmac apron (aligned to station axis -13.375 deg, covers
+# all 9 CarPostal buses, 12 glass bay canopies, 6 taxi stands, and 5 departure gantries).
+_GARE_BUS_APRON_POLY_COORDS = (
+    (-222.0, 403.0),
+    (-212.0, 456.0),
+    (-64.0,  421.0),
+    (-76.0,  368.0),
+)
+
+
+def _build_gare_forecourt_polys() -> tuple[Polygon, Polygon]:
+    north_pts = [(x, zn) for x, zn, _ in _GARE_CORRIDOR_PROFILE]
+    south_pts = [(x, zs) for x, _, zs in reversed(_GARE_CORRIDOR_PROFILE)]
+    corridor = Polygon(north_pts + south_pts).buffer(0)
+    bus_apron = Polygon(_GARE_BUS_APRON_POLY_COORDS).buffer(0)
+    return corridor, bus_apron
+
+
+class GareForecourtGradeOracle:
+    """Constructed paved bus-terminal grade interpolating smoothly from Avenue de la Gare to SBB rails."""
+
+    def __init__(self, tiles_raw: dict, base_oracle: ConstructedUrbanSurfaceOracle, corridor_poly: Polygon) -> None:
+        from scipy.spatial import cKDTree  # noqa: PLC0415
+
+        self.base_oracle = base_oracle
+        self.corridor_poly = corridor_poly
+        self.corridor_prep = prep(corridor_poly)
+        self.bx0, self.bz0, self.bx1, self.bz1 = corridor_poly.bounds
+        self._xs = np.array([p[0] for p in _GARE_CORRIDOR_PROFILE], dtype=np.float64)
+        self._zns = np.array([p[1] for p in _GARE_CORRIDOR_PROFILE], dtype=np.float64)
+        self._zss = np.array([p[2] for p in _GARE_CORRIDOR_PROFILE], dtype=np.float64)
+
+        n_pts: list[tuple[float, float]] = []
+        n_ys: list[float] = []
+        s_pts: list[tuple[float, float]] = []
+        s_ys: list[float] = []
+        for tb in tiles_raw.values():
+            for tri, surf, feat in zip(tb.r_tris, tb.r_surf, tb.r_feat):
+                if (feat & bsp.FEAT_OUTER_SKIRT) != 0:
+                    continue
+                if surf not in (SURF_ASPHALT, SURF_SIDEWALK_GRANITE, SURF_PLAZA_PAVES, SURF_RAIL_BALLAST, SURF_STEEL_RAIL_TIMBER):
+                    continue
+                cx = float(tri[:, 0].mean())
+                cz = float(tri[:, 2].mean())
+                if cx < self.bx0 - 18.0 or cx > self.bx1 + 18.0 or cz < self.bz0 - 18.0 or cz > self.bz1 + 18.0:
+                    continue
+                zn_x = float(np.interp(cx, self._xs, self._zns))
+                zs_x = float(np.interp(cx, self._xs, self._zss))
+                cy = float(tri[:, 1].mean())
+                if surf in (SURF_ASPHALT, SURF_SIDEWALK_GRANITE, SURF_PLAZA_PAVES) and cz <= zn_x + 4.0 and cy >= 7.0:
+                    n_pts.append((cx, cz))
+                    n_ys.append(cy)
+                elif surf in (SURF_RAIL_BALLAST, SURF_STEEL_RAIL_TIMBER) and cz >= zs_x - 8.0 and cy >= 5.5:
+                    s_pts.append((cx, cz))
+                    s_ys.append(cy)
+
+        self.north_tree = cKDTree(np.asarray(n_pts, dtype=np.float64)) if n_pts else None
+        self.north_ys = np.asarray(n_ys, dtype=np.float64) if n_ys else None
+        self.south_tree = cKDTree(np.asarray(s_pts, dtype=np.float64)) if s_pts else None
+        self.south_ys = np.asarray(s_ys, dtype=np.float64) if s_ys else None
+        self._cache: dict[tuple[int, int], float] = {}
+
+    def _idw_edge_y(self, tree, ys, x: float, z: float, fallback_y: float) -> float:
+        if tree is None or ys is None or len(ys) == 0:
+            return fallback_y
+        k = min(6, len(ys))
+        ds, idxs = tree.query([x, z], k=k)
+        ds = np.atleast_1d(ds)
+        idxs = np.atleast_1d(idxs)
+        w = 1.0 / (ds * ds + 1.0)
+        return float(np.dot(w, ys[idxs]) / np.sum(w))
+
+    def contains(self, wx: float, wz: float) -> bool:
+        if wx < self.bx0 - 1.5 or wx > self.bx1 + 1.5 or wz < self.bz0 - 1.5 or wz > self.bz1 + 1.5:
+            return False
+        return bool(self.corridor_prep.contains(Point(wx, wz)))
+
+    def sample_forecourt_y(self, wx: float, wz: float) -> float:
+        key = (int(round(wx * 100.0)), int(round(wz * 100.0)))
+        cached = self._cache.get(key)
+        if cached is not None:
+            return cached
+        zn = float(np.interp(wx, self._xs, self._zns))
+        zs = float(np.interp(wx, self._xs, self._zss))
+        y_n = self._idw_edge_y(self.north_tree, self.north_ys, wx, zn, self.base_oracle.sample_scalar(wx, zn))
+        y_s = self._idw_edge_y(self.south_tree, self.south_ys, wx, zs, self.base_oracle.sample_scalar(wx, zs))
+        t = max(0.0, min(1.0, (wz - zn) / max(1.0, zs - zn)))
+        res = y_n * (1.0 - t) + y_s * t
+        self._cache[key] = res
+        return res
+
+    def sample_scalar(self, wx: float, wz: float) -> float:
+        if self.contains(wx, wz):
+            return self.sample_forecourt_y(wx, wz)
+        return self.base_oracle.sample_scalar(wx, wz)
+
+
 def _emit_vector_walls(
     tiles: dict[tuple[int, int], TileGroundCollector],
     lidar: bsp.LidarGroundField,
@@ -2621,7 +2736,29 @@ def main() -> None:
         rail_embank_u = rail_embank_u.buffer(0)
 
     deck_kdtree, deck_ys = _build_deck_boundary_y_oracle(res["tiles"], bridge_u=bridge_u)
-    urban_oracle = ConstructedUrbanSurfaceOracle(hc2_grid, deck_kdtree, deck_ys)
+    base_urban_oracle = ConstructedUrbanSurfaceOracle(hc2_grid, deck_kdtree, deck_ys)
+    gare_corridor_poly, gare_bus_apron_poly = _build_gare_forecourt_polys()
+    urban_oracle = GareForecourtGradeOracle(res["tiles"], base_urban_oracle, gare_corridor_poly)
+
+    gare_forecourt_u = gare_corridor_poly
+    if not paved_u.is_empty:
+        gare_forecourt_u = gare_forecourt_u.difference(paved_u)
+    if not rail_embank_u.is_empty:
+        gare_forecourt_u = gare_forecourt_u.difference(rail_embank_u)
+    if not water_u.is_empty:
+        gare_forecourt_u = gare_forecourt_u.difference(water_u)
+    # Note: intentionally do NOT subtract bldg_u here — swissTLM3D includes the underground
+    # Gare de Sion parking garage footprint inside this corridor (0 standing buildings).
+    gare_forecourt_u = gare_forecourt_u.buffer(0)
+    gare_bus_apron_u = gare_forecourt_u.intersection(gare_bus_apron_poly).buffer(0)
+    gare_plaza_u = gare_forecourt_u.difference(gare_bus_apron_u).buffer(0)
+    print(
+        f"[TIN] Gare forecourt constructed zone: bus_apron={gare_bus_apron_u.area:.1f} m^2, "
+        f"plaza={gare_plaza_u.area:.1f} m^2 "
+        f"(north_pts={0 if urban_oracle.north_ys is None else len(urban_oracle.north_ys)}, "
+        f"south_pts={0 if urban_oracle.south_ys is None else len(urban_oracle.south_ys)})",
+        flush=True,
+    )
 
     # Part 2a: Vector retaining walls & canal walls (|dy| >= 0.45m)
     print("[TIN] Extruding vector CanalWall & GraniteCurb retaining walls...", flush=True)
@@ -2642,9 +2779,9 @@ def main() -> None:
     water_prep = prep(water_u) if not water_u.is_empty else None
 
     def _ground_y_for_parcel(x: float, z: float, surf_id: int) -> float:
-        # Constructed urban SetbackGravel uses smooth constructed elevation anchored to road/sidewalk decks
-        # and 8m-sigma macro ground (NEVER raw LiDAR pits/garage-ramp trenches).
-        if surf_id == SURF_SETBACK_GRAVEL:
+        # Constructed urban SetbackGravel and Gare de Sion Bus Forecourt use smooth constructed elevation
+        # anchored to road/sidewalk/rail decks (NEVER raw LiDAR underground-garage pits).
+        if surf_id in (SURF_SETBACK_GRAVEL, SURF_ASPHALT, SURF_SIDEWALK_GRANITE):
             y_base = outer_oracle.blend_rim_scalar(x, z, urban_oracle.sample_scalar(x, z))
         else:
             # Natural terrain classes sample LiDAR topography (raw H_c2 inside river/stream channels so smooth_grid never fills narrow canals)
@@ -2699,6 +2836,8 @@ def main() -> None:
         ("RailEmbankment", rail_embank_u, SURF_RAIL_BALLAST, bsp.FEAT_OUTER_SKIRT, 4.0, 0.0, 205, 24),
         ("StreamBed", stream_only_u, SURF_RIVER_SHINGLE, 0, 2.0, 2.0, 225, 30),
         ("RiverShingle", water_u, SURF_RIVER_SHINGLE, 0, 4.5, 5.0, 225, 30),
+        ("GareBusApron", gare_bus_apron_u, SURF_ASPHALT, bsp.FEAT_OUTER_SKIRT, 8.0, 8.0, 235, 40),
+        ("GareForecourtPlaza", gare_plaza_u, SURF_SIDEWALK_GRANITE, 0, 8.0, 8.0, 232, 20),
         ("ForestFloor", forest_u, SURF_FOREST_FLOOR, 0, 10.0, 11.0, 220, 40),
         ("AlpineRock", rock_u, SURF_ALPINE_ROCK, 0, 6.0, 6.5, 225, 40),
         ("VineyardSoil", vineyard_u, SURF_VINEYARD_SOIL, 0, 8.0, 8.5, 230, 40),
