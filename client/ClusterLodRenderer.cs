@@ -32,6 +32,8 @@ public sealed partial class ClusterLodRenderer : Node3D
     public const string FoliageCullInstancesShaderPath = "res://shaders/clod_foliage_cull_instances.glsl";
     public const string FoliageCullClustersShaderPath = "res://shaders/clod_foliage_cull_clusters.glsl";
     public const string FoliageMaterialShaderPath = "res://shaders/clod_cluster_foliage.gdshader";
+    public const string FoliageOpaqueShaderPath = "res://shaders/clod_cluster_foliage_opaque.gdshader";
+    public const string FoliageShadowShaderPath = "res://shaders/clod_cluster_foliage_shadow.gdshader";
     public const string KitCullInstancesShaderPath = "res://shaders/clod_kit_cull_instances.glsl";
     public const string KitCullClustersShaderPath = "res://shaders/clod_kit_cull_clusters.glsl";
     public const string RigidSectionsShaderPath = "res://shaders/clod_cluster_rigid.gdshader";
@@ -46,7 +48,8 @@ public sealed partial class ClusterLodRenderer : Node3D
     public const int RcgaMaxShadowVisibleClusters = 49_152;
     public const int RcgaMaxCandidateOccludedClusters = 65_536;
 
-    public const int FoliageMaxMainInstances = 196_608;
+    public const int FoliageMaxMainInstances = 65_536;
+    public const int FoliageMaxFarMainInstances = 131_072;
     public const int FoliageMaxShadowInstances = 65_536;
     public const int FoliageMaxNearTrees = 8_192;
     public const float FoliageCanonicalHeightM = 14.0f;
@@ -132,6 +135,7 @@ public sealed partial class ClusterLodRenderer : Node3D
     [StructLayout(LayoutKind.Sequential, Pack = 4)]
     private struct FoliageCullUbo
     {
+        public Vector4 PrevVp0, PrevVp1, PrevVp2, PrevVp3;
         public Vector4 Frustum0, Frustum1, Frustum2, Frustum3, Frustum4, Frustum5;
         public Vector4 CamPosAndNear;
         public Vector4 LodParams;
@@ -143,6 +147,16 @@ public sealed partial class ClusterLodRenderer : Node3D
         public uint PageCount;
         public uint GroupCount;
         public uint ArchetypeCount;
+        public uint HasPrevHiZ;
+        public uint HiZWidth;
+        public uint HiZHeight;
+        public uint HiZMipCount;
+        public Vector4 PrevCamAndCutout;
+        public Vector4 SunDirAndReach;
+        public uint MaxFarMainInstances;
+        public uint Pad0;
+        public uint Pad1;
+        public uint Pad2;
     }
 
     [StructLayout(LayoutKind.Sequential, Pack = 4)]
@@ -264,6 +278,7 @@ public sealed partial class ClusterLodRenderer : Node3D
         public readonly bool EnableIndirectMotionVectors;
 
         public ShaderMaterial? Material;
+        public ShaderMaterial? FarMaterial;
         public ShaderMaterial? ShadowMaterial;
         public ImageTexture? TileBoundsTex;
         public Rid MainMmRid;
@@ -514,10 +529,11 @@ public sealed partial class ClusterLodRenderer : Node3D
             FoliageMaxMainInstances,
             FoliageMaxShadowInstances,
             maxCandidateOccluded: 64,
-            enableHiZCulling: false,
+            enableHiZCulling: true,
             useColorFormat: true,
             pinAllPages: true,
-            isInstanced: true);
+            isInstanced: true,
+            maxFarMainInstances: FoliageMaxFarMainInstances);
         _streams[(int)ClusterStreamId.CityKit] = new ClusterStream(
             ClusterStreamId.CityKit,
             KitMaterialShaderPath,
@@ -1068,6 +1084,7 @@ public sealed partial class ClusterLodRenderer : Node3D
             }
         }
 
+        _atmosphere = atmosphere;
         if (atmosphere.Sun is not null && GodotObject.IsInstanceValid(atmosphere.Sun))
         {
             _shadowMaxDistM = atmosphere.Sun.DirectionalShadowMaxDistance;
@@ -1939,9 +1956,15 @@ public sealed partial class ClusterLodRenderer : Node3D
         }
         else if (stream.Id == ClusterStreamId.Foliage)
         {
-            stream.ShadowMaterial = new ShaderMaterial { Shader = shader };
+            Shader foliageOpaqueShader = GD.Load<Shader>(FoliageOpaqueShaderPath)
+                ?? throw new InvalidOperationException($"ClusterLodRenderer: failed to load '{FoliageOpaqueShaderPath}'.");
+            stream.FarMaterial = new ShaderMaterial { Shader = foliageOpaqueShader };
+            stream.FarMaterial.SetShaderParameter("u_page_atlas", _pageAtlasTex2dRd!);
+
+            Shader foliageShadowShader = GD.Load<Shader>(FoliageShadowShaderPath)
+                ?? throw new InvalidOperationException($"ClusterLodRenderer: failed to load '{FoliageShadowShaderPath}'.");
+            stream.ShadowMaterial = new ShaderMaterial { Shader = foliageShadowShader };
             stream.ShadowMaterial.SetShaderParameter("u_page_atlas", _pageAtlasTex2dRd!);
-            stream.ShadowMaterial.SetShaderParameter("u_is_shadow_pass", true);
         }
         else if (stream.Id == ClusterStreamId.CityKit)
         {
@@ -1991,7 +2014,8 @@ public sealed partial class ClusterLodRenderer : Node3D
         if (stream.MaxFarMainInstances > 0)
         {
             stream.FarMmRid = RenderingServer.MultimeshCreate();
-            RenderingServer.MultimeshSetMesh(stream.FarMmRid, _farDummyMesh!.GetRid());
+            ArrayMesh farDummy = stream.Id == ClusterStreamId.Foliage ? _dummyMesh! : _farDummyMesh!;
+            RenderingServer.MultimeshSetMesh(stream.FarMmRid, farDummy.GetRid());
             RenderingServer.MultimeshAllocateData(
                 stream.FarMmRid,
                 stream.MaxFarMainInstances,
@@ -2005,7 +2029,9 @@ public sealed partial class ClusterLodRenderer : Node3D
         if (stream.MaxShadowInstances > 0)
         {
             stream.ShadowMmRid = RenderingServer.MultimeshCreate();
-            ArrayMesh shadowDummy = stream.MaxFarMainInstances > 0 ? _farDummyMesh! : _dummyMesh;
+            ArrayMesh shadowDummy = (stream.MaxFarMainInstances > 0 && stream.Id != ClusterStreamId.Foliage)
+                ? _farDummyMesh!
+                : _dummyMesh!;
             RenderingServer.MultimeshSetMesh(stream.ShadowMmRid, shadowDummy.GetRid());
             RenderingServer.MultimeshAllocateData(
                 stream.ShadowMmRid,
@@ -2037,7 +2063,8 @@ public sealed partial class ClusterLodRenderer : Node3D
             {
                 RenderingServer.InstanceSetScenario(stream.FarInstRid, scenarioRid);
             }
-            RenderingServer.InstanceGeometrySetMaterialOverride(stream.FarInstRid, stream.Material.GetRid());
+            Rid farMatRid = (stream.FarMaterial ?? stream.Material).GetRid();
+            RenderingServer.InstanceGeometrySetMaterialOverride(stream.FarInstRid, farMatRid);
             RenderingServer.InstanceGeometrySetCastShadowsSetting(stream.FarInstRid, RenderingServer.ShadowCastingSetting.Off);
             RenderingServer.InstanceSetVisible(stream.FarInstRid, false);
         }
@@ -2116,6 +2143,11 @@ public sealed partial class ClusterLodRenderer : Node3D
                 }
                 stream.Material.SetShaderParameter("u_has_tile_bounds", hasTileBounds);
             }
+        }
+        if (stream.FarMaterial is not null)
+        {
+            stream.FarMaterial.SetShaderParameter("u_bounds_min", bMin);
+            stream.FarMaterial.SetShaderParameter("u_bounds_size", bSize);
         }
         if (stream.ShadowMaterial is not null)
         {
@@ -2711,6 +2743,7 @@ public sealed partial class ClusterLodRenderer : Node3D
             return;
         }
         if (!stream.ClusterDescSsboRd.IsValid || !stream.MainCmdRd.IsValid || !stream.MainBufRd.IsValid
+            || !stream.FarCmdRd.IsValid || !stream.FarBufRd.IsValid
             || !stream.ShadowCmdRd.IsValid || !stream.ShadowBufRd.IsValid
             || !_foliageTreeSsboRd.IsValid || !_foliageArchetypeSsboRd.IsValid || !_foliageTreeStateSsboRd.IsValid
             || !_foliageNearWorklistSsboRd.IsValid || !_foliageStageBDispatchCmdRd.IsValid)
@@ -2718,14 +2751,39 @@ public sealed partial class ClusterLodRenderer : Node3D
             return;
         }
 
+        bool hasPrevHiZ = false;
+        Rid prevHiZRd = _fallbackHiZRid;
+        Vector2I hiZSize = new(1, 1);
+        int hiZMips = 1;
+        Projection prevVp = Projection.Identity;
+        Vector3 prevCamPos = p.CamPos;
+
+        if (stream.EnableHiZCulling &&
+            _hiZEffect is not null &&
+            _hiZEffect.TryGetPrevHiZState(out Rid candHiZ, out Vector2I candSize, out int candMips, out Projection candVp, out Vector3 candCamPos) &&
+            _rd.TextureIsValid(candHiZ))
+        {
+            hasPrevHiZ = true;
+            prevHiZRd = candHiZ;
+            hiZSize = candSize;
+            hiZMips = candMips;
+            prevVp = candVp;
+            prevCamPos = candCamPos;
+        }
+
         // Organic foliage crowns tolerate ~2.4px screen-space error while keeping mid/far telephoto
-        // crowns crisp (~65 clusters / ~2k tris at 500m @ 16deg) without overflowing FoliageMaxMainInstances.
+        // crowns crisp; split distant trees (> leafCutoutDistM) to opaque Early-Z FarMmRid.
         float foliageMainErrPx = p.MainErrorBudgetPx * 2.4f;
         float foliageShadowErrPx = MathF.Max(p.ShadowErrorBudgetPx * 1.5f, 6.0f);
-        float foliageShadowMaxDistM = MathF.Min(p.ShadowMaxDistM, 260f);
+        float foliageShadowMaxDistM = MathF.Min(p.ShadowMaxDistM, 160f);
+        float leafCutoutDistM = 85f * Math.Clamp(p.PxPerMeterAtUnitDist / 677f, 1f, 2.5f);
 
         var ubo = new FoliageCullUbo
         {
+            PrevVp0 = prevVp.X,
+            PrevVp1 = prevVp.Y,
+            PrevVp2 = prevVp.Z,
+            PrevVp3 = prevVp.W,
             Frustum0 = p.Frustum0,
             Frustum1 = p.Frustum1,
             Frustum2 = p.Frustum2,
@@ -2741,7 +2799,14 @@ public sealed partial class ClusterLodRenderer : Node3D
             MaxArchetypeChunks = (uint)_foliageMaxArchetypeChunks,
             PageCount = (uint)stream.UploadedPageCount,
             GroupCount = (uint)stream.UploadedGroupCount,
-            ArchetypeCount = (uint)_foliageArchetypeCount
+            ArchetypeCount = (uint)_foliageArchetypeCount,
+            HasPrevHiZ = hasPrevHiZ ? 1u : 0u,
+            HiZWidth = (uint)hiZSize.X,
+            HiZHeight = (uint)hiZSize.Y,
+            HiZMipCount = (uint)hiZMips,
+            PrevCamAndCutout = new Vector4(prevCamPos.X, prevCamPos.Y, prevCamPos.Z, leafCutoutDistM),
+            SunDirAndReach = new Vector4(p.SunDir.X, p.SunDir.Y, p.SunDir.Z, 45f),
+            MaxFarMainInstances = (uint)stream.MaxFarMainInstances
         };
         MemoryMarshal.Write(_foliageCullUboBytes.AsSpan(0, (int)FoliageCullUboBytes), in ubo);
         _rd.BufferUpdate(_foliageCullUboRid, 0u, FoliageCullUboBytes, _foliageCullUboBytes);
@@ -2761,6 +2826,9 @@ public sealed partial class ClusterLodRenderer : Node3D
             u.AddId(rid);
             return u;
         }
+        var uPrevHiZ = new RDUniform { UniformType = RenderingDevice.UniformType.SamplerWithTexture, Binding = 14 };
+        uPrevHiZ.AddId(_nearestMipSamplerRid);
+        uPrevHiZ.AddId(prevHiZRd);
 
         Rid uSetA = UniformSetCacheRD.GetCache(
             _foliageStageAShaderRid,
@@ -2778,7 +2846,10 @@ public sealed partial class ClusterLodRenderer : Node3D
                 MakeSsbo(8, stream.ShadowCmdRd),
                 MakeSsbo(9, stream.ShadowBufRd),
                 MakeSsbo(10, _foliageNearWorklistSsboRd),
-                MakeSsbo(11, _foliageStageBDispatchCmdRd)
+                MakeSsbo(11, _foliageStageBDispatchCmdRd),
+                MakeSsbo(12, stream.FarCmdRd),
+                MakeSsbo(13, stream.FarBufRd),
+                uPrevHiZ
             });
 
         Rid uSetB = UniformSetCacheRD.GetCache(
@@ -2797,7 +2868,9 @@ public sealed partial class ClusterLodRenderer : Node3D
                 MakeSsbo(8, stream.MainBufRd),
                 MakeSsbo(9, stream.ShadowCmdRd),
                 MakeSsbo(10, stream.ShadowBufRd),
-                MakeSsbo(11, _foliageNearWorklistSsboRd)
+                MakeSsbo(11, _foliageNearWorklistSsboRd),
+                MakeSsbo(12, stream.FarCmdRd),
+                MakeSsbo(13, stream.FarBufRd)
             });
 
         uint treeGroups = (uint)((_foliageUploadedTreeCount + 63) / 64);

@@ -28,11 +28,16 @@ layout(push_constant) uniform PushConstants {
 } pc;
 
 layout(set = 0, binding = 0, std140) uniform FoliageCullUbo {
+    mat4 prevViewProj;
     vec4 frustumPlanes[6];
     vec4 camPosAndNear;    // xyz = camPos, w = nearPlaneM
     vec4 lodParams;        // x = pxPerMeterAtUnitDist, y = mainErrorBudgetPx, z = shadowErrorBudgetPx, w = shadowMaxDistM
-    uvec4 counts;          // x = treeCount, y = maxMainInstances (196_608), z = maxShadowInstances (65_536), w = maxNearTrees (8_192)
+    uvec4 counts;          // x = treeCount, y = maxMainInstances (65_536), z = maxShadowInstances (65_536), w = maxNearTrees (8_192)
     uvec4 stageBParams;    // x = maxArchetypeChunks, y = pageCount, z = groupCount, w = archetypeCount
+    uvec4 hiZParams;       // x = hasPrevHiZ (0/1), y = hiZWidth, z = hiZHeight, w = hiZMipCount
+    vec4 prevCamAndCutout; // xyz = prevCamPos, w = leafCutoutDistM
+    vec4 sunDirAndReach;   // xyz = normalized sunDir (toward sun), w = shadowCastReachM (45.0)
+    uvec4 farCounts;       // x = maxFarMainInstances (131_072), y = 0, z = 0, w = 0
 } u_cull;
 
 layout(set = 0, binding = 1, std430) readonly buffer TreeBuf {
@@ -80,6 +85,14 @@ layout(set = 0, binding = 11, std430) readonly buffer NearWorklistBuf {
     uint _pad0;
     uvec2 items[];
 } b_near;
+
+layout(set = 0, binding = 12, std430) buffer FarCmdBuf {
+    uint farCmd[];
+} b_farCmd;
+
+layout(set = 0, binding = 13, std430) writeonly buffer FarInstBuf {
+    vec4 farInst[];
+} b_farInst;
 
 float projectErrorPx(vec3 center, float radius, float err, vec3 camPos, float pxPerM, float nearM) {
     if (err <= 0.0) {
@@ -155,6 +168,15 @@ void writeMainInst(uint slot, vec3 pos, float scale, float cyS, float syS, vec4 
     b_mainInst.mainInst[base + 4u] = vec4(float(meta.x), float(meta.y), float(meta.z), float(meta.w));
 }
 
+void writeFarInst(uint slot, vec3 pos, float scale, float cyS, float syS, vec4 col, uvec4 meta) {
+    uint base = slot * 5u;
+    b_farInst.farInst[base + 0u] = vec4( cyS, 0.0,  syS, pos.x);
+    b_farInst.farInst[base + 1u] = vec4( 0.0, scale, 0.0, pos.y);
+    b_farInst.farInst[base + 2u] = vec4(-syS, 0.0,  cyS, pos.z);
+    b_farInst.farInst[base + 3u] = col;
+    b_farInst.farInst[base + 4u] = vec4(float(meta.x), float(meta.y), float(meta.z), float(meta.w));
+}
+
 void writeShadowInst(uint slot, vec3 pos, float scale, float cyS, float syS, vec4 col, uvec4 meta) {
     uint base = slot * 5u;
     b_shadowInst.shadowInst[base + 0u] = vec4( cyS, 0.0,  syS, pos.x);
@@ -168,6 +190,7 @@ void main() {
     if (pc.u_mode == 2u) {
         if (gl_GlobalInvocationID.x == 0u && gl_GlobalInvocationID.y == 0u) {
             b_mainCmd.mainCmd[1] = min(b_mainCmd.mainCmd[1], u_cull.counts.y);
+            b_farCmd.farCmd[1] = min(b_farCmd.farCmd[1], u_cull.farCounts.x);
             b_shadowCmd.shadowCmd[1] = min(b_shadowCmd.shadowCmd[1], u_cull.counts.z);
         }
         return;
@@ -228,13 +251,26 @@ void main() {
     float nearM = max(0.01, u_cull.camPosAndNear.w);
     float pxPerM = u_cull.lodParams.x;
 
+    vec3 treeWorldCenter = vec3(pos.x, pos.y + arch.boundsErr.x * scale, pos.z);
+    float treeWorldRadius = arch.boundsErr.y * scale;
+    float treeDist = max(distance(camPos, treeWorldCenter) - treeWorldRadius, nearM);
+    bool useOpaqueFar = treeDist > u_cull.prevCamAndCutout.w;
+
     if ((queueMask & 1u) != 0u) {
         if (evalResidentDagCutScaled(c, worldCenter, worldRadius, worldParentCenter, worldParentRadius,
                                      scale, camPos, pxPerM, nearM, u_cull.lodParams.y)) {
             if (sphereInFrustum(worldCenter, worldRadius)) {
-                uint mSlot = atomicAdd(b_mainCmd.mainCmd[1], 1u);
-                if (mSlot < u_cull.counts.y) {
-                    writeMainInst(mSlot, pos, scale, cyS, syS, col, uvec4(atlasSlot, c.meta.y, c.meta.z, c.meta.w));
+                uvec4 meta = uvec4(atlasSlot, c.meta.y, c.meta.z, c.meta.w);
+                if (useOpaqueFar) {
+                    uint fSlot = atomicAdd(b_farCmd.farCmd[1], 1u);
+                    if (fSlot < u_cull.farCounts.x) {
+                        writeFarInst(fSlot, pos, scale, cyS, syS, col, meta);
+                    }
+                } else {
+                    uint mSlot = atomicAdd(b_mainCmd.mainCmd[1], 1u);
+                    if (mSlot < u_cull.counts.y) {
+                        writeMainInst(mSlot, pos, scale, cyS, syS, col, meta);
+                    }
                 }
             }
         }

@@ -28,11 +28,16 @@ layout(push_constant) uniform PushConstants {
 } pc;
 
 layout(set = 0, binding = 0, std140) uniform FoliageCullUbo {
+    mat4 prevViewProj;
     vec4 frustumPlanes[6];
     vec4 camPosAndNear;    // xyz = camPos, w = nearPlaneM
     vec4 lodParams;        // x = pxPerMeterAtUnitDist, y = mainErrorBudgetPx, z = shadowErrorBudgetPx, w = shadowMaxDistM
-    uvec4 counts;          // x = treeCount, y = maxMainInstances (196_608), z = maxShadowInstances (65_536), w = maxNearTrees (8_192)
+    uvec4 counts;          // x = treeCount, y = maxMainInstances (65_536), z = maxShadowInstances (65_536), w = maxNearTrees (8_192)
     uvec4 stageBParams;    // x = maxArchetypeChunks, y = pageCount, z = groupCount, w = archetypeCount
+    uvec4 hiZParams;       // x = hasPrevHiZ (0/1), y = hiZWidth, z = hiZHeight, w = hiZMipCount
+    vec4 prevCamAndCutout; // xyz = prevCamPos, w = leafCutoutDistM
+    vec4 sunDirAndReach;   // xyz = normalized sunDir (toward sun), w = shadowCastReachM (45.0)
+    uvec4 farCounts;       // x = maxFarMainInstances (131_072), y = 0, z = 0, w = 0
 } u_cull;
 
 layout(set = 0, binding = 1, std430) readonly buffer TreeBuf {
@@ -81,6 +86,16 @@ layout(set = 0, binding = 11, std430) buffer StageBDispatchBuf {
     uint dispatchCmd[]; // [0]=x, [1]=y, [2]=z
 } b_stageB;
 
+layout(set = 0, binding = 12, std430) buffer FarCmdBuf {
+    uint farCmd[];
+} b_farCmd;
+
+layout(set = 0, binding = 13, std430) writeonly buffer FarInstBuf {
+    vec4 farInst[];
+} b_farInst;
+
+layout(set = 0, binding = 14) uniform sampler2D u_prevHiZ;
+
 bool sphereInFrustum(vec3 center, float radius) {
     for (int i = 0; i < 6; ++i) {
         vec4 p = u_cull.frustumPlanes[i];
@@ -89,6 +104,79 @@ bool sphereInFrustum(vec3 center, float radius) {
         }
     }
     return true;
+}
+
+bool shadowVolumeInFrustum(vec3 center, float radius, vec3 sunDir, float castReachM) {
+    if (castReachM <= 0.0) {
+        return true;
+    }
+    vec3 p1 = center - sunDir * castReachM;
+    for (int i = 0; i < 6; ++i) {
+        vec4 p = u_cull.frustumPlanes[i];
+        float d0 = dot(p.xyz, center) + p.w;
+        float d1 = dot(p.xyz, p1) + p.w;
+        if (max(d0, d1) < -radius) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// Conservative velocity-margin previous-frame Reverse-Z min Hi-Z occlusion test
+bool isOccludedByPrevHiZ(vec3 center, float radius) {
+    if (u_cull.hiZParams.x == 0u) {
+        return false;
+    }
+    float nearM = max(0.01, u_cull.camPosAndNear.w);
+    if (distance(u_cull.prevCamAndCutout.xyz, center) <= radius + nearM * 2.0 + 4.0) {
+        return false;
+    }
+
+    vec3 bMin = center - vec3(radius);
+    vec3 bMax = center + vec3(radius);
+
+    vec2 uvMin = vec2(1.0);
+    vec2 uvMax = vec2(0.0);
+    float maxZ = 0.0;
+
+    for (int i = 0; i < 8; ++i) {
+        vec3 corner = vec3(
+            ((i & 1) != 0) ? bMax.x : bMin.x,
+            ((i & 2) != 0) ? bMax.y : bMin.y,
+            ((i & 4) != 0) ? bMax.z : bMin.z
+        );
+        vec4 clip = u_cull.prevViewProj * vec4(corner, 1.0);
+        if (clip.w <= 1e-4) {
+            return false;
+        }
+        vec3 ndc = clip.xyz / clip.w;
+        vec2 uv = ndc.xy * 0.5 + 0.5;
+        uvMin = min(uvMin, uv);
+        uvMax = max(uvMax, uv);
+        maxZ = max(maxZ, ndc.z);
+    }
+
+    if (uvMax.x < 0.0 || uvMax.y < 0.0 || uvMin.x > 1.0 || uvMin.y > 1.0) {
+        return false;
+    }
+
+    uvMin = clamp(uvMin, vec2(0.0), vec2(1.0));
+    uvMax = clamp(uvMax, vec2(0.0), vec2(1.0));
+
+    vec2 hiZSize = vec2(float(u_cull.hiZParams.y), float(u_cull.hiZParams.z));
+    vec2 rectPx = (uvMax - uvMin) * hiZSize;
+    float maxDim = max(rectPx.x, rectPx.y);
+    float mipF = (maxDim > 1.0) ? ceil(log2(maxDim)) : 0.0;
+    int maxMip = max(0, int(u_cull.hiZParams.w) - 1);
+    float mip = clamp(mipF, 0.0, float(maxMip));
+
+    float d00 = textureLod(u_prevHiZ, vec2(uvMin.x, uvMin.y), mip).r;
+    float d10 = textureLod(u_prevHiZ, vec2(uvMax.x, uvMin.y), mip).r;
+    float d01 = textureLod(u_prevHiZ, vec2(uvMin.x, uvMax.y), mip).r;
+    float d11 = textureLod(u_prevHiZ, vec2(uvMax.x, uvMax.y), mip).r;
+    float minDepth = min(min(d00, d10), min(d01, d11));
+
+    return maxZ < minDepth;
 }
 
 void writeMainInst(uint slot, vec3 pos, float scale, float yaw, vec4 col, uvec4 meta) {
@@ -100,6 +188,17 @@ void writeMainInst(uint slot, vec3 pos, float scale, float yaw, vec4 col, uvec4 
     b_mainInst.mainInst[base + 2u] = vec4(-sy, 0.0,  cy, pos.z);
     b_mainInst.mainInst[base + 3u] = col;
     b_mainInst.mainInst[base + 4u] = vec4(float(meta.x), float(meta.y), float(meta.z), float(meta.w));
+}
+
+void writeFarInst(uint slot, vec3 pos, float scale, float yaw, vec4 col, uvec4 meta) {
+    float cy = cos(yaw) * scale;
+    float sy = sin(yaw) * scale;
+    uint base = slot * 5u;
+    b_farInst.farInst[base + 0u] = vec4( cy, 0.0,  sy, pos.x);
+    b_farInst.farInst[base + 1u] = vec4(0.0, scale, 0.0, pos.y);
+    b_farInst.farInst[base + 2u] = vec4(-sy, 0.0,  cy, pos.z);
+    b_farInst.farInst[base + 3u] = col;
+    b_farInst.farInst[base + 4u] = vec4(float(meta.x), float(meta.y), float(meta.z), float(meta.w));
 }
 
 void writeShadowInst(uint slot, vec3 pos, float scale, float yaw, vec4 col, uvec4 meta) {
@@ -123,6 +222,12 @@ void main() {
             b_mainCmd.mainCmd[2] = 0u;
             b_mainCmd.mainCmd[3] = 0u;
             b_mainCmd.mainCmd[4] = 0u;
+
+            b_farCmd.farCmd[0] = 372u;
+            b_farCmd.farCmd[1] = 0u;
+            b_farCmd.farCmd[2] = 0u;
+            b_farCmd.farCmd[3] = 0u;
+            b_farCmd.farCmd[4] = 0u;
 
             b_shadowCmd.shadowCmd[0] = 372u;
             b_shadowCmd.shadowCmd[1] = 0u;
@@ -181,35 +286,51 @@ void main() {
     float rootErrPx = (arch.boundsErr.z * scale / dist) * u_cull.lodParams.x;
 
     bool inFrustum = sphereInFrustum(worldCenter, worldRadius);
+    bool useOpaqueFar = dist > u_cull.prevCamAndCutout.w;
     uint queueMask = 0u;
 
-    // 1. Main view test: scale Stage B distance cutoff linearly with angular magnification
-    // (pxPerMeterAtUnitDist / 677.0, where 677 = 56deg @ 720p) so normal 56deg gameplay stays fast
-    // up to 520m while telephoto overlooks (20.5deg..15.9deg -> 1520m..1970m) never hit a hard
-    // distance wall that collapses midground/hillside trees into 2-cluster origami root pyramids.
-    float stageBMaxDistM = 520.0 * clamp(u_cull.lodParams.x / 677.0, 1.0, 4.5);
+    // 1. Main view test: tightened Stage B distance cutoff + velocity-margin conservative PrevHiZ cull (> 45m)
+    // and split beyond leafCutoutDistM into FarCmdBuf (opaque Early-Z canopy, zero alpha-scissor).
+    float stageBMaxDistM = 360.0 * clamp(u_cull.lodParams.x / 677.0, 1.0, 2.5);
     if (inFrustum) {
-        if (rootErrPx <= u_cull.lodParams.y || dist > stageBMaxDistM) {
-            for (uint r = 0u; r < arch.slices.y; ++r) {
-                GpuClodCluster c = b_clusters.clusters[arch.slices.x + r];
-                uint pageId = c.meta.x;
-                uint atlasSlot = (pageId < u_cull.stageBParams.y) ? b_pageResident.slots[pageId] : 0xFFFFFFFFu;
-                if (atlasSlot != 0xFFFFFFFFu) {
-                    uint mSlot = atomicAdd(b_mainCmd.mainCmd[1], 1u);
-                    if (mSlot < u_cull.counts.y) {
-                        writeMainInst(mSlot, pos, scale, yaw, col, uvec4(atlasSlot, c.meta.y, c.meta.z, c.meta.w));
+        bool occluded = false;
+        if (dist > 45.0) {
+            float camMove = length(camPos - u_cull.prevCamAndCutout.xyz);
+            float hiZRadius = worldRadius + camMove + dist * 0.04 + 1.5;
+            occluded = isOccludedByPrevHiZ(worldCenter, hiZRadius);
+        }
+        if (!occluded) {
+            if (rootErrPx <= u_cull.lodParams.y || dist > stageBMaxDistM) {
+                for (uint r = 0u; r < arch.slices.y; ++r) {
+                    GpuClodCluster c = b_clusters.clusters[arch.slices.x + r];
+                    uint pageId = c.meta.x;
+                    uint atlasSlot = (pageId < u_cull.stageBParams.y) ? b_pageResident.slots[pageId] : 0xFFFFFFFFu;
+                    if (atlasSlot != 0xFFFFFFFFu) {
+                        uvec4 meta = uvec4(atlasSlot, c.meta.y, c.meta.z, c.meta.w);
+                        if (useOpaqueFar) {
+                            uint fSlot = atomicAdd(b_farCmd.farCmd[1], 1u);
+                            if (fSlot < u_cull.farCounts.x) {
+                                writeFarInst(fSlot, pos, scale, yaw, col, meta);
+                            }
+                        } else {
+                            uint mSlot = atomicAdd(b_mainCmd.mainCmd[1], 1u);
+                            if (mSlot < u_cull.counts.y) {
+                                writeMainInst(mSlot, pos, scale, yaw, col, meta);
+                            }
+                        }
                     }
                 }
+            } else {
+                queueMask |= 1u;
             }
-        } else {
-            queueMask |= 1u;
         }
     }
 
-    // 2. Shadow distance test (Soul Fix 2C: NO camera frustum reject so behind-camera trees still cast shadows!)
+    // 2. Shadow distance test with sun-extruded capsule frustum culling (keeps behind-camera up-sun casters!)
     float shadowDist = distance(camPos, worldCenter) - worldRadius;
-    if (shadowDist <= u_cull.lodParams.w) {
-        if (rootErrPx <= u_cull.lodParams.z || !inFrustum || shadowDist > 110.0) {
+    if (shadowDist <= u_cull.lodParams.w &&
+        shadowVolumeInFrustum(worldCenter, worldRadius, u_cull.sunDirAndReach.xyz, u_cull.sunDirAndReach.w)) {
+        if (rootErrPx <= u_cull.lodParams.z || !inFrustum || shadowDist > 55.0) {
             for (uint r = 0u; r < arch.slices.y; ++r) {
                 GpuClodCluster c = b_clusters.clusters[arch.slices.x + r];
                 uint pageId = c.meta.x;
@@ -237,16 +358,24 @@ void main() {
                 uint pageId = c.meta.x;
                 uint atlasSlot = (pageId < u_cull.stageBParams.y) ? b_pageResident.slots[pageId] : 0xFFFFFFFFu;
                 if (atlasSlot != 0xFFFFFFFFu) {
+                    uvec4 meta = uvec4(atlasSlot, c.meta.y, c.meta.z, c.meta.w);
                     if ((queueMask & 1u) != 0u) {
-                        uint mSlot = atomicAdd(b_mainCmd.mainCmd[1], 1u);
-                        if (mSlot < u_cull.counts.y) {
-                            writeMainInst(mSlot, pos, scale, yaw, col, uvec4(atlasSlot, c.meta.y, c.meta.z, c.meta.w));
+                        if (useOpaqueFar) {
+                            uint fSlot = atomicAdd(b_farCmd.farCmd[1], 1u);
+                            if (fSlot < u_cull.farCounts.x) {
+                                writeFarInst(fSlot, pos, scale, yaw, col, meta);
+                            }
+                        } else {
+                            uint mSlot = atomicAdd(b_mainCmd.mainCmd[1], 1u);
+                            if (mSlot < u_cull.counts.y) {
+                                writeMainInst(mSlot, pos, scale, yaw, col, meta);
+                            }
                         }
                     }
                     if ((queueMask & 2u) != 0u) {
                         uint sSlot = atomicAdd(b_shadowCmd.shadowCmd[1], 1u);
                         if (sSlot < u_cull.counts.z) {
-                            writeShadowInst(sSlot, pos, scale, yaw, col, uvec4(atlasSlot, c.meta.y, c.meta.z, c.meta.w));
+                            writeShadowInst(sSlot, pos, scale, yaw, col, meta);
                         }
                     }
                 }

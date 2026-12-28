@@ -4,7 +4,6 @@ render_mode cull_disabled, depth_draw_opaque;
 uniform usampler2D u_page_atlas : filter_nearest, repeat_disable;
 uniform vec3 u_bounds_min = vec3(-10.0, -1.0, -10.0);
 uniform vec3 u_bounds_size = vec3(20.0, 21.0, 20.0);
-uniform bool u_is_shadow_pass = false;
 
 global uniform vec4 rtd_weather_wind;    // xyz = windVel, w = windSpeedMps
 global uniform vec4 rtd_weather_surface; // x = wetness, y = snowCover, z = snowLineWorldY, w = elapsedTime
@@ -54,7 +53,8 @@ float sd_ovate_leaf(vec2 q, float half_w, float half_l, float serrate) {
 	float y_n = clamp(q.y / max(half_l, 1e-4), -1.0, 1.0);
 	// Broadest slightly below middle, tapering to pointed tip & rounded base
 	float profile = sin(clamp((y_n * 0.5 + 0.5), 0.0, 1.0) * 3.14159265);
-	profile = pow(max(profile, 0.0), 0.78) * (1.0 - 0.16 * y_n);
+	float p_pos = max(profile, 0.0);
+	profile = sqrt(p_pos * sqrt(p_pos)) * (1.0 - 0.16 * y_n);
 	float edge_w = half_w * profile + serrate * sin(y_n * 15.0) * smoothstep(-0.6, 0.8, y_n);
 	float dx = abs(q.x) - max(edge_w, 0.01);
 	float dy = abs(q.y) - half_l;
@@ -303,15 +303,13 @@ void vertex() {
 	v_inst_col = COLOR;
 	v_tree_xz = MODEL_MATRIX[3].xz;
 
-	// Finite 0-area degenerate collapse for padded triangles (never NaN)
+	// Finite 0-area degenerate collapse for padded triangles (never NaN, zero atlas fetch)
 	if (tri_idx >= tri_count) {
-		vec3 p0; vec3 n0; vec2 uv0; vec4 a0;
-		fetch_vertex(page_slot, base_texel, 0u, p0, n0, uv0, a0);
-		VERTEX = p0;
+		VERTEX = vec3(0.0);
 		NORMAL = vec3(0.0, 1.0, 0.0);
 		UV = vec2(0.0);
-		v_attr = a0;
-		v_world_pos = (MODEL_MATRIX * vec4(p0, 1.0)).xyz;
+		v_attr = vec4(1.0, 0.0, 0.0, 0.0);
+		v_world_pos = vec3(0.0);
 		v_world_ny = 1.0;
 	} else {
 		if (ccw_winding && corner != 0u) {
@@ -356,13 +354,6 @@ void vertex() {
 }
 
 void fragment() {
-	// Daria Rule 1: shadow pass casts 100% solid 3D botanical cluster shadows (zero screen-door alpha-scissor stippling!)
-	// Also skips procedural sprig SDF / bark / bump ALU during shadow map generation for faster GTX 1070 perf.
-	if (u_is_shadow_pass) {
-		ALBEDO = vec3(0.0);
-		ALPHA = 1.0;
-		ALPHA_SCISSOR_THRESHOLD = 0.5;
-	} else {
 	uint arch = v_mat_id >> 1u;
 	bool is_leaf = (v_mat_id & 1u) != 0u;
 	bool is_cedar = (arch == 7u);
@@ -385,7 +376,7 @@ void fragment() {
 	vec2 duv_x = dFdx(UV);
 	vec2 duv_y = dFdy(UV);
 	float uv_px = max(length(duv_x), length(duv_y));
-	float close_leaf = 1.0 - smoothstep(0.11, 0.34, uv_px);
+	float close_leaf = 1.0 - smoothstep(0.10, 0.24, uv_px);
 	float close_bark = 1.0 - smoothstep(0.05, 0.28, uv_px);
 
 	float alpha_out = 1.0;
@@ -775,5 +766,4 @@ void fragment() {
 	AO_LIGHT_AFFECT = ao_light_affect;
 
 	BACKLIGHT = backlight_out;
-	}
 }
