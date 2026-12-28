@@ -205,6 +205,23 @@ void sample_building_pbr_layer(
 	out_ormh = textureGrad(pbr_ormh_tex, vec3(uv, fl), ddx, ddy);
 }
 
+void sample_building_pbr_no_normal(
+	int layer,
+	vec2 uv_m,
+	vec2 ddx_m,
+	vec2 ddy_m,
+	out vec3 out_alb,
+	out vec4 out_ormh
+) {
+	float sc = max(0.25, pbr_layer_scales[layer]);
+	vec2 uv = uv_m / sc;
+	vec2 ddx = ddx_m / sc;
+	vec2 ddy = ddy_m / sc;
+	float fl = float(layer);
+	out_alb = textureGrad(pbr_albedo_tex, vec3(uv, fl), ddx, ddy).rgb;
+	out_ormh = textureGrad(pbr_ormh_tex, vec3(uv, fl), ddx, ddy);
+}
+
 float eval_pbr_layer_detail_factor(vec3 pbr_alb, int layer, float contrast_gain) {
 	vec3 layer_mean = max(pbr_layer_means[layer], vec3(0.035));
 	float pbr_lum = dot(pbr_alb, vec3(0.2126, 0.7152, 0.0722));
@@ -1079,9 +1096,8 @@ void apply_kit_slot_surface_cached(
 		float sh_ormh_ao = 1.0;
 		if (has_pbr_array > 0.5) {
 			vec3 t_alb;
-			vec2 t_n_rg;
 			vec4 t_ormh;
-			sample_building_pbr_layer(9, uv_m * 0.65, ddx_m * 0.65, ddy_m * 0.65, t_alb, t_n_rg, t_ormh);
+			sample_building_pbr_no_normal(9, uv_m * 0.65, ddx_m * 0.65, ddy_m * 0.65, t_alb, t_ormh);
 			paint_grain = eval_pbr_layer_detail_factor(t_alb, 9, 0.22);
 			sh_ormh_ao = clamp(t_ormh.r, 0.18, 1.0);
 		}
@@ -1118,16 +1134,18 @@ void apply_kit_slot_surface_cached(
 		float frame_ao = 1.0;
 		if (has_pbr_array > 0.5) {
 			vec3 f_alb;
-			vec2 f_n_rg;
+			vec2 f_n_rg = vec2(0.5, 0.5);
 			vec4 f_ormh;
-			sample_building_pbr_layer(2, uv_m, ddx_m, ddy_m, f_alb, f_n_rg, f_ormh);
+			if (n_fade > 0.01) {
+				sample_building_pbr_layer(2, uv_m, ddx_m, ddy_m, f_alb, f_n_rg, f_ormh);
+				surf_world_normal = apply_tangent_normal_rg(t_u, t_v, base_wn, f_n_rg, 0.55 * n_fade);
+				custom_normal = true;
+			} else {
+				sample_building_pbr_no_normal(2, uv_m, ddx_m, ddy_m, f_alb, f_ormh);
+			}
 			frame_detail = eval_pbr_layer_detail_factor(f_alb, 2, 0.85);
 			frame_rough = f_ormh.g;
 			frame_ao = f_ormh.r;
-			if (n_fade > 0.01) {
-				surf_world_normal = apply_tangent_normal_rg(t_u, t_v, base_wn, f_n_rg, 0.55 * n_fade);
-				custom_normal = true;
-			}
 		}
 		bool is_palais_mullion = (wp.x >= -350.0 && wp.x <= -290.0 && wp.z >= -165.0 && wp.z <= -120.0);
 		vec3 frame_base = is_palais_mullion ? vec3(0.20, 0.18, 0.16) : vec3(0.39, 0.37, 0.33);
@@ -1157,9 +1175,8 @@ void apply_kit_slot_surface_cached(
 		float cloth_ao = 1.0;
 		if (has_pbr_array > 0.5) {
 			vec3 a_alb;
-			vec2 a_n_rg;
 			vec4 a_ormh;
-			sample_building_pbr_layer(0, uv_m, ddx_m, ddy_m, a_alb, a_n_rg, a_ormh);
+			sample_building_pbr_no_normal(0, uv_m, ddx_m, ddy_m, a_alb, a_ormh);
 			cloth_detail = eval_pbr_layer_detail_factor(a_alb, 0, 1.45);
 			cloth_rough = a_ormh.g;
 			cloth_ao = clamp(a_ormh.r, 0.18, 1.0);
@@ -1186,8 +1203,7 @@ void apply_kit_slot_surface_cached(
 				c_alb = cached_pbr_alb;
 				c_ormh = cached_pbr_ormh;
 			} else {
-				vec2 c_n_rg;
-				sample_building_pbr_layer(2, uv_m, ddx_m, ddy_m, c_alb, c_n_rg, c_ormh);
+				sample_building_pbr_no_normal(2, uv_m, ddx_m, ddy_m, c_alb, c_ormh);
 			}
 			c_detail = eval_pbr_layer_detail_factor(c_alb, 2, 1.45);
 			c_rough = c_ormh.g;
@@ -1339,10 +1355,15 @@ void eval_sion_building_fragment_core(
 				sample_uv_m = cur_uv;
 			}
 
+			float n_fade = 1.0 - smoothstep(85.0, 195.0, cam_dist);
 			vec3 pbr_alb;
-			vec2 pbr_n_rg;
+			vec2 pbr_n_rg = vec2(0.5, 0.5);
 			vec4 pbr_ormh;
-			sample_building_pbr_layer(pbr_layer, sample_uv_m, ddx_m, ddy_m, pbr_alb, pbr_n_rg, pbr_ormh);
+			if (n_fade > 0.01) {
+				sample_building_pbr_layer(pbr_layer, sample_uv_m, ddx_m, ddy_m, pbr_alb, pbr_n_rg, pbr_ormh);
+			} else {
+				sample_building_pbr_no_normal(pbr_layer, sample_uv_m, ddx_m, ddy_m, pbr_alb, pbr_ormh);
+			}
 			if (sample_uv_m == uv_m) {
 				cached_pbr_layer = pbr_layer;
 				cached_pbr_alb = pbr_alb;
@@ -1364,7 +1385,6 @@ void eval_sion_building_fragment_core(
 			}
 			spec = mix(spec, pbr_ormh.b, 0.65);
 
-			float n_fade = 1.0 - smoothstep(85.0, 195.0, cam_dist);
 			if (n_fade > 0.01) {
 				vec3 pbr_wn = apply_tangent_normal_rg(t_u, t_v, base_wn, pbr_n_rg, n_strength * n_fade);
 				surf_world_normal = pbr_wn;
@@ -1548,9 +1568,8 @@ void eval_sion_building_fragment_core(
 				// 1.1m poured concrete industrial base dado
 				if (has_pbr_array > 0.5) {
 					vec3 dado_alb;
-					vec2 dado_n;
 					vec4 dado_ormh;
-					sample_building_pbr_layer(4, uv_m, ddx_m, ddy_m, dado_alb, dado_n, dado_ormh);
+					sample_building_pbr_no_normal(4, uv_m, ddx_m, ddy_m, dado_alb, dado_ormh);
 					albedo = blend_luminance_anchored_albedo(vec3(0.28, 0.27, 0.25), dado_alb, 4, 0.62);
 					rough = clamp(dado_ormh.g, 0.76, 0.96);
 					surf_ao = min(surf_ao, dado_ormh.r);

@@ -133,6 +133,7 @@ void sample_street_pbr(
 	vec2 ddx_m,
 	vec2 ddy_m,
 	float scale_mult,
+	bool fetch_normal,
 	out vec3 out_alb,
 	out vec2 out_n_rg,
 	out vec4 out_ormh
@@ -149,7 +150,7 @@ void sample_street_pbr(
 	vec2 ddy = ddy_m / sc;
 	float fl = float(layer);
 	out_alb = textureGrad(pbr_albedo_tex, vec3(uv, fl), ddx, ddy).rgb;
-	out_n_rg = textureGrad(pbr_normal_tex, vec3(uv, fl), ddx, ddy).xy;
+	out_n_rg = fetch_normal ? textureGrad(pbr_normal_tex, vec3(uv, fl), ddx, ddy).xy : vec2(0.5, 0.5);
 	out_ormh = textureGrad(pbr_ormh_tex, vec3(uv, fl), ddx, ddy);
 }
 
@@ -204,6 +205,7 @@ void fragment() {
 
 	float cam_dist = length(CAMERA_POSITION_WORLD - wp);
 	float normal_fade = 1.0 - smoothstep(65.0, 185.0, cam_dist);
+	bool need_normal = normal_fade > 0.01;
 	float px_m_y = max(0.008, fwidth(wp.y));
 	vec2 world_uv = clamp((wp.xz + map_size * 0.5) / max(1.0, map_size), vec2(0.0), vec2(1.0));
 	vec3 macro_ortho = (has_surface_tex > 0.5) ? texture(base_surface_tex, world_uv).rgb : vec3(0.11, 0.13, 0.07);
@@ -216,19 +218,18 @@ void fragment() {
 	float surf_h = 0.5;
 	vec3 world_normal = wn;
 
-	// Low-frequency rotated asphalt ORMH sample breaks up long-avenue tiling and feeds puddle pooling
-	vec3 macro_alb;
-	vec2 macro_n;
-	vec4 macro_ormh;
-	sample_street_pbr(4, macro_uv, dpx_macro, dpy_macro, 4.3, macro_alb, macro_n, macro_ormh);
-	float macro_h = macro_ormh.a;
+	// Low-frequency rotated asphalt height sample breaks up long-avenue tiling and feeds puddle pooling
+	float macro_sc = max(0.35, pbr_layer_scales[4] * 4.3);
+	float macro_h = (has_pbr_array > 0.5)
+		? textureGrad(pbr_ormh_tex, vec3(macro_uv / macro_sc, 4.0), dpx_macro / macro_sc, dpy_macro / macro_sc).a
+		: 0.5;
 
 	if (v_surf == 7) {
 		// Opaque mowed FC Sion Stade de Tourbillon turf + crisp white chalk pitch markings (zero discard hole)
 		vec3 t_alb;
 		vec2 t_n_rg;
 		vec4 t_ormh;
-		sample_street_pbr(1, wp.xz, dpx_xz, dpy_xz, 0.90, t_alb, t_n_rg, t_ormh);
+		sample_street_pbr(1, wp.xz, dpx_xz, dpy_xz, 0.90, need_normal, t_alb, t_n_rg, t_ormh);
 
 		float stripe_id = floor(u_m / 5.5);
 		float stripe_band = mod(stripe_id, 2.0);
@@ -272,7 +273,7 @@ void fragment() {
 			vec3 p_alb;
 			vec2 p_n_rg;
 			vec4 p_ormh;
-			sample_street_pbr(4, wp.xz, dpx_xz, dpy_xz, 1.0, p_alb, p_n_rg, p_ormh);
+			sample_street_pbr(4, wp.xz, dpx_xz, dpy_xz, 1.0, need_normal, p_alb, p_n_rg, p_ormh);
 
 			float curb_d = max(0.0, w_road - abs(v_m));
 			float lane_off = w_road * 0.50;
@@ -368,7 +369,7 @@ void fragment() {
 			vec3 p_alb;
 			vec2 p_n_rg;
 			vec4 p_ormh;
-			sample_street_pbr(3, wp.xz, dpx_xz, dpy_xz, 1.0, p_alb, p_n_rg, p_ormh);
+			sample_street_pbr(3, wp.xz, dpx_xz, dpy_xz, 1.0, need_normal, p_alb, p_n_rg, p_ormh);
 
 			vec3 target_pave = (v_surf == 4)
 				? vec3(0.212, 0.194, 0.180)
@@ -422,7 +423,7 @@ void fragment() {
 					vec3 g_alb;
 					vec2 g_n_rg;
 					vec4 g_ormh;
-					sample_street_pbr(0, wp.xz, dpx_xz, dpy_xz, 0.42, g_alb, g_n_rg, g_ormh);
+					sample_street_pbr(0, wp.xz, dpx_xz, dpy_xz, 0.42, need_normal, g_alb, g_n_rg, g_ormh);
 					vec3 granite_hue = mix(vec3(0.96, 0.96, 0.99), vec3(1.04, 1.00, 0.95), smoothstep(0.92, 1.07, slab_tint));
 					// Restraint: cohesive grey-warm dressed Valais granite aligned gently with the porphyry cobble value
 					vec3 granite_col = anchor_pbr_albedo(vec3(0.242, 0.232, 0.218) * slab_tint * granite_hue, g_alb, 0, (v_surf == 4) ? 0.38 : 0.24);
@@ -444,7 +445,7 @@ void fragment() {
 			vec3 asph_alb;
 			vec2 asph_n_rg;
 			vec4 asph_ormh;
-			sample_street_pbr(4, wp.xz, dpx_xz, dpy_xz, 0.60, asph_alb, asph_n_rg, asph_ormh);
+			sample_street_pbr(4, wp.xz, dpx_xz, dpy_xz, 0.60, need_normal, asph_alb, asph_n_rg, asph_ormh);
 
 			vec3 fine_alb = anchor_pbr_albedo(vec3(0.146, 0.149, 0.155), asph_alb, 4, 0.38);
 			float sw_stain = vnoise2(wp.xz * 0.24 + vec2(3.7, 9.1)) * 0.58 + macro_h * 0.42;
@@ -478,7 +479,7 @@ void fragment() {
 			vec3 g_alb;
 			vec2 g_n_rg;
 			vec4 g_ormh;
-			sample_street_pbr(0, curb_uv, curb_ddx, curb_ddy, 0.52, g_alb, g_n_rg, g_ormh);
+			sample_street_pbr(0, curb_uv, curb_ddx, curb_ddy, 0.52, need_normal, g_alb, g_n_rg, g_ormh);
 
 			float ju = fract(u_m);
 			float j_dist = min(ju, 1.0 - ju);
@@ -501,7 +502,7 @@ void fragment() {
 			vec3 b_alb;
 			vec2 b_n_rg;
 			vec4 b_ormh;
-			sample_street_pbr(2, wp.xz, dpx_xz, dpy_xz, 0.64, b_alb, b_n_rg, b_ormh);
+			sample_street_pbr(2, wp.xz, dpx_xz, dpy_xz, 0.64, need_normal, b_alb, b_n_rg, b_ormh);
 
 			alb = anchor_pbr_albedo(vec3(0.118, 0.114, 0.110), b_alb, 2, 0.52);
 			rough = clamp(max(0.84, b_ormh.g), 0.80, 0.98);
@@ -534,12 +535,12 @@ void fragment() {
 			vec3 grav_alb;
 			vec2 grav_n_rg;
 			vec4 grav_ormh;
-			sample_street_pbr(2, wp.xz, dpx_xz, dpy_xz, 0.60, grav_alb, grav_n_rg, grav_ormh);
+			sample_street_pbr(2, wp.xz, dpx_xz, dpy_xz, 0.60, need_normal, grav_alb, grav_n_rg, grav_ormh);
 
 			vec3 turf_alb;
 			vec2 turf_n_rg;
 			vec4 turf_ormh;
-			sample_street_pbr(1, wp.xz, dpx_xz, dpy_xz, 0.85, turf_alb, turf_n_rg, turf_ormh);
+			sample_street_pbr(1, wp.xz, dpx_xz, dpy_xz, 0.85, need_normal, turf_alb, turf_n_rg, turf_ormh);
 
 			float bed_n = vnoise2(wp.xz * 0.65) * 0.65 + vnoise2(wp.xz * 2.15 + vec2(4.2, -7.1)) * 0.35;
 			float collar_w = smoothstep(0.92, 0.84, v_ao);
@@ -563,11 +564,11 @@ void fragment() {
 			vec3 t1_alb;
 			vec2 t1_n_rg;
 			vec4 t1_ormh;
-			sample_street_pbr(1, wp.xz, dpx_xz, dpy_xz, 1.0, t1_alb, t1_n_rg, t1_ormh);
+			sample_street_pbr(1, wp.xz, dpx_xz, dpy_xz, 1.0, need_normal, t1_alb, t1_n_rg, t1_ormh);
 			vec3 t2_alb;
 			vec2 t2_n_rg;
 			vec4 t2_ormh;
-			sample_street_pbr(1, macro_uv, dpx_macro, dpy_macro, 3.1, t2_alb, t2_n_rg, t2_ormh);
+			sample_street_pbr(1, macro_uv, dpx_macro, dpy_macro, 3.1, need_normal, t2_alb, t2_n_rg, t2_ormh);
 
 			float anti_w = smoothstep(0.28, 0.72, vnoise2(wp.xz * 0.045 + vec2(2.3, -6.1)));
 			vec3 turf_pbr = mix(t1_alb, t2_alb, anti_w * 0.48);
@@ -612,7 +613,7 @@ void fragment() {
 				vec3 sc_alb;
 				vec2 sc_n_rg;
 				vec4 sc_ormh;
-				sample_street_pbr(2, wp.xz, dpx_xz, dpy_xz, 0.85, sc_alb, sc_n_rg, sc_ormh);
+				sample_street_pbr(2, wp.xz, dpx_xz, dpy_xz, 0.85, need_normal, sc_alb, sc_n_rg, sc_ormh);
 				vec3 scree_col = anchor_pbr_albedo(vec3(0.168, 0.164, 0.156) * mix(0.88, 1.12, macro_h), sc_alb, 2, 0.42);
 				alb = mix(alb, scree_col, scree_w);
 				rough = mix(rough, clamp(sc_ormh.g, 0.82, 0.96), scree_w);
@@ -625,11 +626,11 @@ void fragment() {
 			vec3 t_alb;
 			vec2 t_n_rg;
 			vec4 t_ormh;
-			sample_street_pbr(1, wp.xz, dpx_xz, dpy_xz, 1.1, t_alb, t_n_rg, t_ormh);
+			sample_street_pbr(1, wp.xz, dpx_xz, dpy_xz, 1.1, need_normal, t_alb, t_n_rg, t_ormh);
 			vec3 s_alb;
 			vec2 s_n_rg;
 			vec4 s_ormh;
-			sample_street_pbr(2, wp.xz, dpx_xz, dpy_xz, 0.78, s_alb, s_n_rg, s_ormh);
+			sample_street_pbr(2, wp.xz, dpx_xz, dpy_xz, 0.78, need_normal, s_alb, s_n_rg, s_ormh);
 
 			float v_mac = vnoise2(wp.xz * 0.0055 + vec2(3.1, 7.7));
 			float v_mid = vnoise2(wp.xz * 0.019 + vec2(11.4, 2.9));
@@ -678,11 +679,11 @@ void fragment() {
 			vec3 t_alb;
 			vec2 t_n_rg;
 			vec4 t_ormh;
-			sample_street_pbr(1, wp.xz, dpx_xz, dpy_xz, 1.15, t_alb, t_n_rg, t_ormh);
+			sample_street_pbr(1, wp.xz, dpx_xz, dpy_xz, 1.15, need_normal, t_alb, t_n_rg, t_ormh);
 			vec3 s_alb;
 			vec2 s_n_rg;
 			vec4 s_ormh;
-			sample_street_pbr(2, wp.xz, dpx_xz, dpy_xz, 0.90, s_alb, s_n_rg, s_ormh);
+			sample_street_pbr(2, wp.xz, dpx_xz, dpy_xz, 0.90, need_normal, s_alb, s_n_rg, s_ormh);
 
 			float litter_w = smoothstep(0.32, 0.74, vnoise2(wp.xz * 0.16 + vec2(-5.4, 3.8)));
 			vec4 veg_d = (has_veg_density > 0.5) ? texture(veg_density_tex, world_uv) : vec4(0.45, 0.45, 0.45, 1.0);
@@ -711,7 +712,7 @@ void fragment() {
 			vec3 r_alb;
 			vec2 r_n_rg;
 			vec4 r_ormh;
-			sample_street_pbr(0, rock_uv, rock_ddx, rock_ddy, 1.05, r_alb, r_n_rg, r_ormh);
+			sample_street_pbr(0, rock_uv, rock_ddx, rock_ddy, 1.05, need_normal, r_alb, r_n_rg, r_ormh);
 
 			float strata = 0.5 + 0.5 * sin(wp.y * 1.45 + vnoise2(wp.xz * 0.04) * 5.2);
 			vec3 rock_target = mix(vec3(0.185, 0.180, 0.174), vec3(0.275, 0.268, 0.256), strata) * mix(0.88, 1.12, macro_h);
@@ -733,7 +734,7 @@ void fragment() {
 				vec3 sc_alb;
 				vec2 sc_n_rg;
 				vec4 sc_ormh;
-				sample_street_pbr(2, wp.xz, dpx_xz, dpy_xz, 0.85, sc_alb, sc_n_rg, sc_ormh);
+				sample_street_pbr(2, wp.xz, dpx_xz, dpy_xz, 0.85, false, sc_alb, sc_n_rg, sc_ormh);
 				alb = mix(alb, anchor_pbr_albedo(vec3(0.21, 0.20, 0.19), sc_alb, 2, 0.48), ledge_w * 0.65);
 				rough = mix(rough, clamp(sc_ormh.g, 0.82, 0.96), ledge_w * 0.65);
 			}
@@ -742,7 +743,7 @@ void fragment() {
 			vec3 sh_alb;
 			vec2 sh_n_rg;
 			vec4 sh_ormh;
-			sample_street_pbr(5, wp.xz, dpx_xz, dpy_xz, 0.90, sh_alb, sh_n_rg, sh_ormh);
+			sample_street_pbr(5, wp.xz, dpx_xz, dpy_xz, 0.90, need_normal, sh_alb, sh_n_rg, sh_ormh);
 
 			vec3 sh_target = (has_surface_tex > 0.5)
 				? mix(vec3(0.165, 0.162, 0.156), macro_ortho, 0.55)
@@ -767,7 +768,7 @@ void fragment() {
 			vec3 w_alb;
 			vec2 w_n_rg;
 			vec4 w_ormh;
-			sample_street_pbr(0, wall_uv, wall_ddx, wall_ddy, 0.58, w_alb, w_n_rg, w_ormh);
+			sample_street_pbr(0, wall_uv, wall_ddx, wall_ddy, 0.58, need_normal, w_alb, w_n_rg, w_ormh);
 
 			float course_h = 0.38;
 			float block_w = 0.78;
@@ -801,15 +802,6 @@ void fragment() {
 		} else if (v_surf == 15) {
 			// SetbackGravel: urban lawns, grassy embankments & compacted Swiss mineral courtyard stone
 			// Uses base_surface_tex + veg_density_tex + embankment slope so park lawns & road banks read as lush Valais turf, never bleached sand.
-			vec3 g_alb;
-			vec2 g_n_rg;
-			vec4 g_ormh;
-			sample_street_pbr(2, wp.xz, dpx_xz, dpy_xz, 0.62, g_alb, g_n_rg, g_ormh);
-			vec3 t_alb;
-			vec2 t_n_rg;
-			vec4 t_ormh;
-			sample_street_pbr(1, wp.xz, dpx_xz, dpy_xz, 0.95, t_alb, t_n_rg, t_ormh);
-
 			vec4 veg_d = (has_veg_density > 0.5) ? texture(veg_density_tex, world_uv) : vec4(0.0);
 			float veg_grass = (has_veg_density > 0.5 && veg_d.a > 0.5) ? smoothstep(0.05, 0.30, max(veg_d.r, max(veg_d.g, veg_d.b))) : 0.0;
 			float canopy_sh = (has_veg_density > 0.5 && veg_d.a > 0.5) ? clamp(veg_d.b * 0.68 + veg_d.g * 0.25, 0.0, 1.0) : 0.0;
@@ -821,6 +813,19 @@ void fragment() {
 				: 0.0;
 			float bank_slope = smoothstep(0.06, 0.22, 1.0 - wn.y);
 			float turf_w = clamp(max(max(ortho_green * 0.95, olive_lawn * 0.90), max(veg_grass * 0.92, bank_slope * 0.94)), 0.0, 1.0);
+
+			vec3 g_alb = vec3(0.14);
+			vec2 g_n_rg = vec2(0.5, 0.5);
+			vec4 g_ormh = vec4(1.0, 0.88, 0.42, 0.5);
+			if (turf_w < 0.99) {
+				sample_street_pbr(2, wp.xz, dpx_xz, dpy_xz, 0.62, need_normal, g_alb, g_n_rg, g_ormh);
+			}
+			vec3 t_alb = vec3(0.14);
+			vec2 t_n_rg = vec2(0.5, 0.5);
+			vec4 t_ormh = vec4(1.0, 0.86, 0.30, 0.5);
+			if (turf_w > 0.01) {
+				sample_street_pbr(1, wp.xz, dpx_xz, dpy_xz, 0.95, need_normal, t_alb, t_n_rg, t_ormh);
+			}
 
 			float lawn_n = vnoise2(wp.xz * 0.032 + vec2(3.1, -7.4)) * 0.58 + vnoise2(wp.xz * 0.14 + vec2(-5.2, 8.9)) * 0.42;
 			float scrub_n = vnoise2(wp.xz * 0.26 + vec2(9.1, -3.7));
@@ -977,7 +982,7 @@ void fragment() {
 				vec3 sn_alb;
 				vec2 sn_n_rg;
 				vec4 sn_ormh;
-				sample_street_pbr(6, wp.xz, dpx_xz, dpy_xz, 1.0, sn_alb, sn_n_rg, sn_ormh);
+				sample_street_pbr(6, wp.xz, dpx_xz, dpy_xz, 1.0, need_normal, sn_alb, sn_n_rg, sn_ormh);
 				alb = mix(alb, sn_alb, snow_amt * 0.92);
 				rough = mix(rough, sn_ormh.g, snow_amt);
 				spec_val = mix(spec_val, sn_ormh.b, snow_amt * 0.65);

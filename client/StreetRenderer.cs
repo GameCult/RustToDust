@@ -26,12 +26,7 @@ public partial class StreetRenderer : Node3D
         public Vector3 BoundsMin;
         public Vector3 BoundsMax;
         public MeshInstance3D Instance = null!;
-        public ShaderMaterial Material = null!;
         public ArrayMesh? Mesh;
-        public Texture? BoundSurfaceTex;
-        public bool HasSurfaceTex;
-        public Texture? BoundVegTex;
-        public bool HasVegTex;
     }
 
     private readonly List<StreetTileEntry> _tiles = new(256);
@@ -40,6 +35,11 @@ public partial class StreetRenderer : Node3D
     private readonly Godot.Collections.Array _reusableArrays = CreateSurfaceTemplate();
     private long _stagingGeneration = 1;
     private Shader? _shader;
+    private ShaderMaterial? _sharedMaterial;
+    private Texture? _boundSurfaceTex;
+    private bool _hasSurfaceTex;
+    private Texture? _boundVegTex;
+    private bool _hasVegTex;
     private TerrainPbrAssets? _pbrAssets;
     private string? _builtForDir;
     private bool _useGroundCatalog;
@@ -124,11 +124,49 @@ public partial class StreetRenderer : Node3D
         }
     }
 
+    private void EnsureSharedMaterial()
+    {
+        if (_sharedMaterial is not null)
+        {
+            return;
+        }
+        _sharedMaterial = new ShaderMaterial { Shader = _shader };
+        ApplyTerrainPbrParams(_sharedMaterial);
+    }
+
     private void SyncInternal(SionMapData sionMap, TerrainRenderer terrainRenderer, Vector3 camPos)
     {
         _shader ??= GD.Load<Shader>("res://urban_street.gdshader")
             ?? throw new InvalidOperationException("Failed to load res://urban_street.gdshader");
         _pbrAssets ??= TerrainPbrLibrary.LoadOrFallback();
+        EnsureSharedMaterial();
+
+        Texture? surfTex = terrainRenderer.SionSurfaceTex;
+        bool hasSurfTex = surfTex is not null;
+        if (!ReferenceEquals(_boundSurfaceTex, surfTex) || _hasSurfaceTex != hasSurfTex)
+        {
+            if (surfTex is not null)
+            {
+                _sharedMaterial!.SetShaderParameter("base_surface_tex", surfTex);
+            }
+            _sharedMaterial!.SetShaderParameter("has_surface_tex", hasSurfTex ? 1f : 0f);
+            _sharedMaterial!.SetShaderParameter("map_size", terrainRenderer.MapSizeMeters);
+            _boundSurfaceTex = surfTex;
+            _hasSurfaceTex = hasSurfTex;
+        }
+
+        Texture? vegTex = terrainRenderer.SionVegDensityTex;
+        bool hasVegTex = vegTex is not null;
+        if (!ReferenceEquals(_boundVegTex, vegTex) || _hasVegTex != hasVegTex)
+        {
+            if (vegTex is not null)
+            {
+                _sharedMaterial!.SetShaderParameter("veg_density_tex", vegTex);
+            }
+            _sharedMaterial!.SetShaderParameter("has_veg_density", hasVegTex ? 1f : 0f);
+            _boundVegTex = vegTex;
+            _hasVegTex = hasVegTex;
+        }
 
         Visible = true;
         bool wantGround = sionMap.Ground.PopulatedTileCount > 0;
@@ -234,33 +272,6 @@ public partial class StreetRenderer : Node3D
                 continue;
             }
 
-            Texture? surfTex = terrainRenderer.SionSurfaceTex;
-            bool hasSurfTex = surfTex is not null;
-            if (!ReferenceEquals(t.BoundSurfaceTex, surfTex) || t.HasSurfaceTex != hasSurfTex)
-            {
-                if (surfTex is not null)
-                {
-                    t.Material.SetShaderParameter("base_surface_tex", surfTex);
-                }
-                t.Material.SetShaderParameter("has_surface_tex", hasSurfTex ? 1f : 0f);
-                t.Material.SetShaderParameter("map_size", terrainRenderer.MapSizeMeters);
-                t.BoundSurfaceTex = surfTex;
-                t.HasSurfaceTex = hasSurfTex;
-            }
-
-            Texture? vegTex = terrainRenderer.SionVegDensityTex;
-            bool hasVegTex = vegTex is not null;
-            if (!ReferenceEquals(t.BoundVegTex, vegTex) || t.HasVegTex != hasVegTex)
-            {
-                if (vegTex is not null)
-                {
-                    t.Material.SetShaderParameter("veg_density_tex", vegTex);
-                }
-                t.Material.SetShaderParameter("has_veg_density", hasVegTex ? 1f : 0f);
-                t.BoundVegTex = vegTex;
-                t.HasVegTex = hasVegTex;
-            }
-
             if (!t.Instance.Visible)
             {
                 t.Instance.Visible = true;
@@ -297,12 +308,10 @@ public partial class StreetRenderer : Node3D
                     continue;
                 }
                 int tileIdx = tz * tileGrid + tx;
-                var mat = new ShaderMaterial { Shader = _shader };
-                ApplyTerrainPbrParams(mat);
                 var mi = new MeshInstance3D
                 {
                     Name = $"StreetTile_{tx}_{tz}",
-                    MaterialOverride = mat,
+                    MaterialOverride = _sharedMaterial,
                     CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
                     Visible = false
                 };
@@ -312,8 +321,7 @@ public partial class StreetRenderer : Node3D
                     Tx = tx,
                     Tz = tz,
                     TileIdx = tileIdx,
-                    Instance = mi,
-                    Material = mat
+                    Instance = mi
                 };
                 _tiles.Add(entry);
                 _tileByIdx[tileIdx] = entry;
